@@ -17,6 +17,7 @@ from typing import Any
 import websockets
 from websockets.asyncio.server import Server, ServerConnection
 
+from game_2048_adapter import Game2048Adapter
 from game_core import INITIAL_DICE, PROTOCOL_VERSION, LiarsDiceGame
 
 logging.basicConfig(
@@ -35,11 +36,11 @@ class GameJackServer:
         host: str = "127.0.0.1",
         port: int = 8765,
         initial_dice: int = INITIAL_DICE,
-        game: LiarsDiceGame | None = None,
+        game: Any | None = None,
     ) -> None:
         self.host = host
         self.port = port
-        self.game = game or LiarsDiceGame(initial_dice=initial_dice)
+        self.game: Any = game or LiarsDiceGame(initial_dice=initial_dice)
         self._lock = asyncio.Lock()
         self._ws_server: Server | None = None
         self._connections: dict[str, ServerConnection] = {}  # seat_id -> ws
@@ -111,7 +112,7 @@ class GameJackServer:
             async with self._lock:
                 if self.game.is_full:
                     await self._send_json(
-                        ws, {"type": "error", "msg": "房间已满（最多 2 人）。"}
+                        ws, {"type": "error", "msg": "房间已满。"}
                     )
                     return
 
@@ -135,7 +136,7 @@ class GameJackServer:
                 if self.game.is_full:
                     frames = self.game.start_game()
                     await self._push_frames(frames)
-                    logger.info("双人已齐，对局自动开始！")
+                    logger.info("玩家已齐，对局自动开始！")
                 else:
                     waiting_frame = self.game.build_waiting_frame(seat_id)
                     await self._send_json(ws, waiting_frame)
@@ -199,8 +200,15 @@ class GameJackServer:
                         del self._connections[seat_id]
 
 
-async def _run_cli(host: str, port: int, initial_dice: int) -> None:
-    server = GameJackServer(host=host, port=port, initial_dice=initial_dice)
+async def _run_cli(host: str, port: int, game_name: str, initial_dice: int, goal: int) -> None:
+    if game_name == "2048":
+        game: Any = Game2048Adapter(goal=goal)
+    elif game_name == "liars_dice":
+        game = LiarsDiceGame(initial_dice=initial_dice)
+    else:
+        raise ValueError(f"不支持的游戏: {game_name}")
+
+    server = GameJackServer(host=host, port=port, game=game)
     await server.start()
     try:
         await asyncio.Future()  # Run forever until Ctrl+C
@@ -212,12 +220,19 @@ async def _run_cli(host: str, port: int, initial_dice: int) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="GameJack v0.1 WebSocket Server")
+    parser.add_argument(
+        "--game",
+        choices=["2048", "liars_dice"],
+        default="2048",
+        help="Game adapter to host (default: 2048)",
+    )
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
-    parser.add_argument("--dice", type=int, default=INITIAL_DICE, help="Initial dice per player (default: 5)")
+    parser.add_argument("--dice", type=int, default=INITIAL_DICE, help="Initial dice for liars_dice (default: 5)")
+    parser.add_argument("--goal", type=int, default=2048, help="Target tile for 2048 (default: 2048)")
     args = parser.parse_args()
     try:
-        asyncio.run(_run_cli(args.host, args.port, args.dice))
+        asyncio.run(_run_cli(args.host, args.port, args.game, args.dice, args.goal))
     except KeyboardInterrupt:
         pass
 

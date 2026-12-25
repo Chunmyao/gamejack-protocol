@@ -16,6 +16,7 @@ from typing import Any, AsyncIterator
 import websockets
 
 from ai_driver import format_events_safely, run_ai_driver
+from game_2048_adapter import Game2048Adapter
 from game_core import LiarsDiceGame
 from server import GameJackServer
 
@@ -25,7 +26,7 @@ ALLOWED_URGENCIES = {"interrupt", "normal", "background"}
 @asynccontextmanager
 async def running_server(
     initial_dice: int = 5,
-    game: LiarsDiceGame | None = None,
+    game: Any | None = None,
 ) -> AsyncIterator[tuple[GameJackServer, str]]:
     server = GameJackServer(host="127.0.0.1", port=0, initial_dice=initial_dice, game=game)
     await server.start()
@@ -301,8 +302,56 @@ async def test_4_full_end_to_end_match() -> None:
         assert server.game.players[winner].dice_count > 0
 
         print(
-            f"PASS [4/4] 双端通用 AI 完整对局测试 "
+            f"PASS [4/5] 双端通用 AI 完整对局测试 "
             f"(共 {server.game.round_num} 轮，胜者: {winner} 剩余 {server.game.players[winner].dice_count} 颗骰子)"
+        )
+
+
+async def test_5_zero_edit_2048_adapter() -> None:
+    """Zero-edit client check: unmodified `ai_driver` plays open-source `term2048`."""
+    # A. Reject illegal and stale actions without mutating board state
+    fresh = Game2048Adapter(goal=2048)
+    seat = fresh.add_player("Checker")
+    start_frames = fresh.start_game()
+    start_fid = start_frames[seat]["frame_id"]
+    board_before = [row[:] for row in fresh.board.cells]
+
+    ok_bad, bad_frames = fresh.apply_action(seat, start_fid, "diagonal", {})
+    assert ok_bad is False
+    assert bad_frames[seat]["last_action"]["ok"] is False
+    assert fresh.board.cells == board_before
+
+    ok_stale, stale_frames = fresh.apply_action(seat, start_fid, "up", {})
+    assert ok_stale is False
+    assert stale_frames[seat]["last_action"]["ok"] is False
+    assert fresh.board.cells == board_before
+
+    # B. Run unmodified ai_driver --mock over live WebSocket until game finishes
+    adapter = Game2048Adapter(goal=2048)
+    async with running_server(game=adapter) as (server, uri):
+        final_frame = await asyncio.wait_for(
+            run_ai_driver(
+                uri=uri,
+                name="Agent-2048",
+                force_mock=True,
+                delay=0.0,
+                seed=7,
+                quiet=True,
+            ),
+            timeout=15.0,
+        )
+        assert final_frame is not None
+        assert final_frame["world"]["status"] == "finished"
+        assert final_frame["world"]["game"] == "2048"
+        assert final_frame["world"]["score"] > 0
+        assert final_frame["world"]["turn"] > 1
+        assert final_frame["available_actions"] == []
+        assert not server.game.board.canMove() or server.game.board.won()
+
+        print(
+            f"PASS [5/5] 2048 开源适配零改动 AI 对局测试 "
+            f"(共 {final_frame['world']['turn']} 步，最终分数: {final_frame['world']['score']}，"
+            f"最大方块: {final_frame['world']['max_tile']})"
         )
 
 
@@ -311,7 +360,8 @@ async def run_all() -> None:
     await test_2_out_of_turn_and_illegal_input()
     await test_3_prompt_injection_trust_boundary()
     await test_4_full_end_to_end_match()
-    print("\nALL CHECKS PASSED (4/4) — GameJack v0.1 协议质检 100% 通过！")
+    await test_5_zero_edit_2048_adapter()
+    print("\nALL CHECKS PASSED (5/5) — GameJack v0.1 协议质检 100% 通过！")
 
 
 if __name__ == "__main__":
