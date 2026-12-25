@@ -367,13 +367,74 @@ async def test_5_zero_edit_2048_adapter() -> None:
         )
 
 
+async def test_6_spectator_mode() -> None:
+    """Read-only spectator mode receives live sanitized frames and cannot submit actions."""
+    adapter = Game2048Adapter(goal=2048)
+    async with running_server(game=adapter) as (_server, uri):
+        received: list[dict[str, Any]] = []
+        async with websockets.connect(uri, proxy=None) as spec_ws:
+            await spec_ws.send(json.dumps({"type": "spectate", "name": "Watcher"}))
+            ack = json.loads(await spec_ws.recv())
+            assert ack["type"] == "spectating", f"Expected spectating, got {ack}"
+            assert ack["role"] == "spectator"
+
+            # Spectator must NOT be able to submit actions
+            await spec_ws.send(
+                json.dumps(
+                    {
+                        "type": "semantic_action",
+                        "seat_token": "tok_fake",
+                        "frame_id": 1,
+                        "action": "up",
+                        "params": {},
+                    }
+                )
+            )
+            err = json.loads(await spec_ws.recv())
+            assert err["type"] == "error", f"Expected error for spectator action, got {err}"
+
+            async def collect_frames() -> None:
+                async for raw in spec_ws:
+                    msg = json.loads(raw)
+                    if msg.get("type") == "semantic_frame":
+                        received.append(msg)
+                        if (msg.get("world") or {}).get("status") == "finished":
+                            break
+
+            collector = asyncio.create_task(collect_frames())
+            ai_task = asyncio.create_task(
+                run_ai_driver(
+                    uri=uri,
+                    name="Agent-2048",
+                    force_mock=True,
+                    delay=0.0,
+                    seed=11,
+                    quiet=True,
+                )
+            )
+            await asyncio.wait_for(asyncio.gather(ai_task, collector), timeout=15.0)
+
+        assert len(received) >= 3, f"Expected >=3 spectator frames, got {len(received)}"
+        for frame in received:
+            assert frame.get("spectator") is True
+            assert frame.get("available_actions") == []
+            assert frame.get("self", {}).get("private") == {}
+        assert received[-1]["world"]["status"] == "finished"
+
+        print(
+            f"PASS [6/6] 只读旁观模式测试 "
+            f"(共实时收到 {len(received)} 帧，越权动作已拦截，最终分数: {received[-1]['world']['score']})"
+        )
+
+
 async def run_all() -> None:
     await test_1_anti_leak_view_isolation()
     await test_2_out_of_turn_and_illegal_input()
     await test_3_prompt_injection_trust_boundary()
     await test_4_full_end_to_end_match()
     await test_5_zero_edit_2048_adapter()
-    print("\nALL CHECKS PASSED (5/5) — GameJack v0.1 协议质检 100% 通过！")
+    await test_6_spectator_mode()
+    print("\nALL CHECKS PASSED (6/6) — GameJack v0.1 协议质检 100% 通过！")
 
 
 if __name__ == "__main__":

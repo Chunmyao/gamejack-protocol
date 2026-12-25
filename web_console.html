@@ -655,6 +655,7 @@
         <input id="nameInput" type="text" value="Player" maxlength="32" autocomplete="off" aria-label="玩家昵称">
       </label>
       <button id="connectBtn" class="primary" type="button">连接 / 开始</button>
+      <button id="spectateBtn" type="button">👁️ 旁观模式</button>
       <button id="disconnectBtn" class="danger" type="button" disabled>断开 / 重开</button>
       <span id="statusPill" class="status-pill" aria-live="polite">
         <span class="dot"></span>
@@ -704,13 +705,10 @@
       <div class="subhead">GJ 统一协议接口（共 5 条，AI / 语音 / 网页共用）</div>
       <div id="gjApiList" style="display:flex;flex-direction:column;gap:8px;"></div>
 
-      <div class="subhead">GUI 专属接口（0 个）</div>
+      <div class="subhead">GUI 旁观专属接口（2 条，只读不动手）</div>
+      <div id="guiApiList" style="display:flex;flex-direction:column;gap:8px;"></div>
       <div class="api-card">
-        <div class="api-head">
-          <span class="api-name">无私有 GUI API</span>
-          <span class="badge muted">0 个专属接口</span>
-        </div>
-        <div class="api-desc">本网页和 AI 用的是完全同一套接口。画面只是把 <code>semantic_frame</code> 里的字段画出来：</div>
+        <div class="api-desc">界面字段映射（来自 <code>semantic_frame</code>）：</div>
         <ul class="mapping-list">
           <li><span>棋盘画面</span><span>◀ world.board</span></li>
           <li><span>私有手牌 / 对手</span><span>◀ self.private / world.opponents</span></li>
@@ -752,11 +750,13 @@
       const MAX_EVENTS = 30;
 
       const API_DEFS = [
-        { type: "join", dir: "in", label: "输入 Client→Server", desc: "敲门入座：报上昵称，申请加入当前游戏房间。" },
-        { type: "semantic_action", dir: "in", label: "输入 Client→Server", desc: "提交出招：携带门禁卡 seat_token、frame_id、动作名与参数。" },
-        { type: "joined", dir: "out", label: "输出 Server→Client", desc: "入座回执：返回座位号 seat_id、防伪门禁卡 seat_token 和协议版本。" },
-        { type: "semantic_frame", dir: "out", label: "输出 Server→Client", desc: "最新局势纸条：包含盘面、手牌、事件和当前所有合法动作表。" },
-        { type: "error", dir: "out", label: "输出 Server→Client", desc: "异常拦截：比如房间已满或握手消息格式错误时的提示。" }
+        { type: "join", dir: "in", group: "gj", label: "输入 Client→Server", desc: "敲门入座：报上昵称，申请加入当前游戏房间。" },
+        { type: "semantic_action", dir: "in", group: "gj", label: "输入 Client→Server", desc: "提交出招：携带门禁卡 seat_token、frame_id、动作名与参数。" },
+        { type: "joined", dir: "out", group: "gj", label: "输出 Server→Client", desc: "入座回执：返回座位号 seat_id、防伪门禁卡 seat_token 和协议版本。" },
+        { type: "semantic_frame", dir: "out", group: "gj", label: "输出 Server→Client", desc: "最新局势纸条：包含盘面、手牌、事件和当前所有合法动作表。" },
+        { type: "error", dir: "out", group: "gj", label: "输出 Server→Client", desc: "异常拦截：比如房间已满或握手消息格式错误时的提示。" },
+        { type: "spectate", dir: "in", group: "gui", label: "输入 Client→Server", desc: "申请旁观：不占玩家座位，仅订阅公开局势与 AI 动作。" },
+        { type: "spectating", dir: "out", group: "gui", label: "输出 Server→Client", desc: "旁观回执：确认进入只读旁观模式，不发放 seat_token。" }
       ];
 
       const apiCounts = Object.fromEntries(API_DEFS.map(a => [a.type, 0]));
@@ -766,6 +766,7 @@
       let ws = null;
       let seatToken = null;
       let seatId = null;
+      let isSpectator = false;
       let latestFrame = null;
       let currentFilter = "all";
       let ioEntries = [];
@@ -775,6 +776,7 @@
       const wsUrlInput = document.getElementById("wsUrlInput");
       const nameInput = document.getElementById("nameInput");
       const connectBtn = document.getElementById("connectBtn");
+      const spectateBtn = document.getElementById("spectateBtn");
       const disconnectBtn = document.getElementById("disconnectBtn");
       const statusPill = document.getElementById("statusPill");
       const statusText = document.getElementById("statusText");
@@ -785,6 +787,7 @@
       const kbdHint = document.getElementById("kbdHint");
       const eventsArea = document.getElementById("eventsArea");
       const gjApiList = document.getElementById("gjApiList");
+      const guiApiList = document.getElementById("guiApiList");
       const dynamicActionsSchema = document.getElementById("dynamicActionsSchema");
       const ioLog = document.getElementById("ioLog");
       const ioCountLabel = document.getElementById("ioCountLabel");
@@ -806,9 +809,10 @@
         statusText.textContent = text;
       }
 
-      // Build static GJ API cards
+      // Build static GJ and GUI API cards
       function initApiMap() {
         gjApiList.replaceChildren();
+        guiApiList.replaceChildren();
         for (const api of API_DEFS) {
           const card = el("div", "api-card");
           const head = el("div", "api-head");
@@ -819,7 +823,11 @@
           const countEl = el("span", "api-count", "0");
           head.append(left, countEl);
           card.append(head, el("div", "api-desc", api.desc));
-          gjApiList.appendChild(card);
+          if (api.group === "gui") {
+            guiApiList.appendChild(card);
+          } else {
+            gjApiList.appendChild(card);
+          }
           apiCardEls[api.type] = card;
           apiCountEls[api.type] = countEl;
         }
@@ -848,6 +856,8 @@
         const t = payload.type;
         if (t === "join") return `申请加入，昵称: "${payload.name ?? ""}"`;
         if (t === "joined") return `已分配座位 ${payload.seat_id} (${payload.protocol})`;
+        if (t === "spectate") return `申请旁观，昵称: "${payload.name ?? ""}"`;
+        if (t === "spectating") return `已进入只读旁观模式 (${payload.protocol})`;
         if (t === "semantic_action") {
           const p = payload.params && Object.keys(payload.params).length
             ? " " + JSON.stringify(payload.params)
@@ -856,9 +866,15 @@
         }
         if (t === "semantic_frame") {
           const la = payload.last_action || {};
-          const actCount = Array.isArray(payload.available_actions) ? payload.available_actions.length : 0;
+          const actList = payload.spectator
+            ? (payload.active_available_actions || [])
+            : (payload.available_actions || []);
+          const actCount = Array.isArray(actList) ? actList.length : 0;
           const okText = la.ok === false ? "✗ 拒绝" : "✓ 正常";
-          return `frame#${payload.frame_id} | ${okText}: ${la.msg ?? ""} | 可选动作: ${actCount}`;
+          const obs = payload.observed_action
+            ? ` | 刚执行: ${payload.observed_action.action}`
+            : "";
+          return `frame#${payload.frame_id} | ${okText}: ${la.msg ?? ""}${obs} | 可选动作: ${actCount}`;
         }
         if (t === "error") return payload.msg || "服务端报错";
         return `${dir === "in" ? "发送" : "接收"}消息`;
@@ -1018,32 +1034,15 @@
         ws.send(JSON.stringify(msg));
       }
 
-      function renderActions(frame) {
-        actionsArea.replaceChildren();
+      function renderActionSchemaCards(actions) {
         dynamicActionsSchema.replaceChildren();
-        const actions = Array.isArray(frame.available_actions) ? frame.available_actions : [];
-
-        if (actions.length === 0) {
-          const hint = (frame.world && frame.world.status === "finished")
-            ? "对局已结束。可点击右上角“断开 / 重开”开始新一局。"
-            : "当前暂无可执行动作（等待对手操作或游戏初始化中）。";
-          actionsArea.appendChild(el("div", "empty-hint", hint));
+        if (!Array.isArray(actions) || actions.length === 0) {
           dynamicActionsSchema.appendChild(el("div", "empty-hint", "available_actions 为空数组 []（非当前回合或已结束）。"));
-          kbdHint.hidden = true;
           return;
         }
-
-        // Check if Arrow/WASD shortcuts apply
-        const names = new Set(actions.map(a => a.action));
-        const hasDir = ["up", "down", "left", "right"].some(d => names.has(d));
-        kbdHint.hidden = !hasDir;
-
-        const btnGroup = el("div", "actions-buttons");
         for (const act of actions) {
           const paramSpecs = act.params && typeof act.params === "object" ? act.params : {};
           const paramKeys = Object.keys(paramSpecs);
-
-          // Middle-column schema card
           const sCard = el("div", "api-card");
           const sHead = el("div", "api-head");
           sHead.appendChild(el("span", "api-name", act.action));
@@ -1064,6 +1063,53 @@
             sCard.appendChild(el("div", "badge muted", pText));
           }
           dynamicActionsSchema.appendChild(sCard);
+        }
+      }
+
+      function renderActions(frame) {
+        actionsArea.replaceChildren();
+        const spectatorView = isSpectator || Boolean(frame.spectator);
+
+        if (spectatorView) {
+          const activeActions = Array.isArray(frame.active_available_actions)
+            ? frame.active_available_actions
+            : [];
+          const banner = el("div", "summary-box");
+          let text = "👁️ 旁观模式（只看不动手）";
+          if (frame.world && frame.world.status === "finished") {
+            text += " — 本局已结束，等待新一局开始。";
+          } else if (frame.observed_action && frame.observed_action.action) {
+            const who = frame.observed_action.from || "AI/玩家";
+            text += ` — ${who} 刚执行: ${frame.observed_action.action}`;
+          }
+          banner.textContent = text;
+          actionsArea.appendChild(banner);
+          kbdHint.hidden = true;
+          renderActionSchemaCards(activeActions);
+          return;
+        }
+
+        const actions = Array.isArray(frame.available_actions) ? frame.available_actions : [];
+        renderActionSchemaCards(actions);
+
+        if (actions.length === 0) {
+          const hint = (frame.world && frame.world.status === "finished")
+            ? "对局已结束。可点击右上角“断开 / 重开”开始新一局。"
+            : "当前暂无可执行动作（等待对手操作或游戏初始化中）。";
+          actionsArea.appendChild(el("div", "empty-hint", hint));
+          kbdHint.hidden = true;
+          return;
+        }
+
+        // Check if Arrow/WASD shortcuts apply
+        const names = new Set(actions.map(a => a.action));
+        const hasDir = ["up", "down", "left", "right"].some(d => names.has(d));
+        kbdHint.hidden = !hasDir;
+
+        const btnGroup = el("div", "actions-buttons");
+        for (const act of actions) {
+          const paramSpecs = act.params && typeof act.params === "object" ? act.params : {};
+          const paramKeys = Object.keys(paramSpecs);
 
           // Left-column interactive control
           if (paramKeys.length === 0) {
@@ -1168,20 +1214,23 @@
         renderEvents(frame.events || []);
 
         if (frame.world && frame.world.status === "finished") {
-          setStatus("finished", `对局结束 · ${seatId || ""}`);
+          setStatus("finished", isSpectator ? "旁观 · 对局结束" : `对局结束 · ${seatId || ""}`);
+        } else if (isSpectator || frame.spectator) {
+          setStatus("connected", "旁观中 · 只读");
         } else {
           setStatus("connected", `已连接 · ${seatId || "已入座"}`);
         }
       }
 
-      function connect() {
+      function connect(mode) {
         if (ws) disconnect(true);
         const url = wsUrlInput.value.trim();
-        const playerName = nameInput.value.trim() || "Player";
+        const playerName = nameInput.value.trim() || (mode === "spectate" ? "Spectator" : "Player");
         eventHistory = [];
         latestFrame = null;
         seatToken = null;
         seatId = null;
+        isSpectator = mode === "spectate";
 
         try {
           ws = new WebSocket(url);
@@ -1192,13 +1241,16 @@
         }
 
         connectBtn.disabled = true;
+        spectateBtn.disabled = true;
         disconnectBtn.disabled = false;
         setStatus("", "连接中...");
 
         ws.addEventListener("open", () => {
-          const joinMsg = { type: "join", name: playerName };
-          recordIo("in", joinMsg);
-          ws.send(JSON.stringify(joinMsg));
+          const helloMsg = isSpectator
+            ? { type: "spectate", name: playerName }
+            : { type: "join", name: playerName };
+          recordIo("in", helloMsg);
+          ws.send(JSON.stringify(helloMsg));
         });
 
         ws.addEventListener("message", (event) => {
@@ -1212,7 +1264,13 @@
           if (payload.type === "joined") {
             seatToken = payload.seat_token;
             seatId = payload.seat_id;
+            isSpectator = false;
             setStatus("connected", `已连接 · ${seatId}`);
+          } else if (payload.type === "spectating") {
+            isSpectator = true;
+            setStatus("connected", "旁观中 · 只读");
+            summaryBox.textContent = "已进入旁观模式，等待玩家或 AI 接入...";
+            actionsArea.replaceChildren(el("div", "empty-hint", "👁️ 旁观模式（只看不动手）"));
           } else if (payload.type === "semantic_frame") {
             handleSemanticFrame(payload);
           } else if (payload.type === "error") {
@@ -1223,6 +1281,7 @@
         ws.addEventListener("close", () => {
           ws = null;
           connectBtn.disabled = false;
+          spectateBtn.disabled = false;
           disconnectBtn.disabled = true;
           if (!latestFrame || !latestFrame.world || latestFrame.world.status !== "finished") {
             setStatus("", "已断开");
@@ -1242,7 +1301,9 @@
           old.close();
         }
         connectBtn.disabled = false;
+        spectateBtn.disabled = false;
         disconnectBtn.disabled = true;
+        isSpectator = false;
         if (!silent) {
           setStatus("", "已断开（可点“连接 / 开始”重开）");
           kbdHint.hidden = true;
@@ -1251,6 +1312,7 @@
 
       // Keyboard shortcut listener for direction-based actions (generic)
       document.addEventListener("keydown", (e) => {
+        if (isSpectator) return;
         if (!latestFrame || !ws || ws.readyState !== WebSocket.OPEN) return;
         const tag = (e.target && e.target.tagName || "").toLowerCase();
         if (tag === "input" || tag === "textarea" || tag === "select") return;
@@ -1294,7 +1356,8 @@
         renderIoLog();
       });
 
-      connectBtn.addEventListener("click", connect);
+      connectBtn.addEventListener("click", () => connect("join"));
+      spectateBtn.addEventListener("click", () => connect("spectate"));
       disconnectBtn.addEventListener("click", () => disconnect(false));
 
       initApiMap();

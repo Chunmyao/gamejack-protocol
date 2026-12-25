@@ -55,6 +55,8 @@ class GameJackServer:
         self._connections: dict[str, ServerConnection] = {}  # seat_id -> ws
         self._token_to_seat: dict[str, str] = {}  # seat_token -> seat_id
         self._seat_to_token: dict[str, str] = {}  # seat_id -> seat_token
+        self._spectators: set[ServerConnection] = set()
+        self._last_spectator_frame: dict[str, Any] | None = None
 
     async def _process_request(self, _connection: ServerConnection, request: Any) -> Response | None:
         """Serve web_console.html on plain HTTP requests to the same port."""
@@ -111,20 +113,102 @@ class GameJackServer:
         except websockets.ConnectionClosed:
             pass
 
-    async def _push_frames(self, frames: dict[str, dict[str, Any]]) -> None:
+    def _build_spectator_frame(
+        self,
+        frames: dict[str, dict[str, Any]],
+        observed_action: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        if not frames:
+            return None
+        # Prefer the currently active seat's frame so active_available_actions is populated
+        rep_frame: dict[str, Any] | None = None
+        for f in frames.values():
+            w = f.get("world") or {}
+            if w.get("active_seat") and f.get("self", {}).get("id") == w.get("active_seat"):
+                rep_frame = f
+                break
+        if rep_frame is None:
+            rep_frame = next(iter(frames.values()))
+
+        world = rep_frame.get("world") or {}
+        if world.get("game") == "2048":
+            summary_text = rep_frame.get("summary_text", "")
+        else:
+            status = world.get("status", "")
+            parts = ["旁观视图"]
+            if world.get("round") is not None:
+                parts.append(f"第 {world['round']} 轮")
+            if world.get("turn") is not None:
+                parts.append(f"第 {world['turn']} 手")
+            if world.get("active_seat"):
+                parts.append(f"当前行动: {world['active_seat']}")
+            elif status == "finished":
+                winner = world.get("winner")
+                parts.append(f"已结束（胜者: {winner}）" if winner else "已结束")
+            bid = world.get("current_bid")
+            if isinstance(bid, dict) and "quantity" in bid and "face" in bid:
+                parts.append(f"当前叫点: {bid['quantity']}个{bid['face']}")
+            opps = world.get("opponents")
+            if isinstance(opps, list) and opps:
+                parts.append(f"在场人数: {len(opps) + 1}")
+            summary_text = " | ".join(parts)
+
+        # In hidden-info games, sanitize events so a player's private hand never leaks to spectators
+        if world.get("game") == "2048":
+            events = list(rep_frame.get("events") or [])
+        else:
+            events = [
+                ev for ev in (rep_frame.get("events") or [])
+                if "你的手牌" not in str(ev.get("text", ""))
+                and "新牌" not in str(ev.get("text", ""))
+            ]
+
+        spec_frame: dict[str, Any] = {
+            "type": rep_frame.get("type", "semantic_frame"),
+            "protocol": rep_frame.get("protocol", PROTOCOL_VERSION),
+            "frame_id": rep_frame.get("frame_id", 0),
+            "spectator": True,
+            "summary_text": summary_text,
+            "self": {"id": "spectator", "private": {}, "public": {}},
+            "world": world,
+            "last_action": rep_frame.get("last_action", {"ok": True, "msg": ""}),
+            "events": events,
+            "available_actions": [],
+            "active_available_actions": list(rep_frame.get("available_actions") or []),
+        }
+        if observed_action is not None:
+            spec_frame["observed_action"] = observed_action
+        return spec_frame
+
+    async def _push_frames(
+        self,
+        frames: dict[str, dict[str, Any]],
+        *,
+        broadcast_spectators: bool = True,
+        observed_action: dict[str, Any] | None = None,
+    ) -> None:
         tasks = []
         for seat_id, frame in frames.items():
             ws = self._connections.get(seat_id)
             if ws is not None:
                 tasks.append(self._send_json(ws, frame))
+
+        if broadcast_spectators:
+            spec_frame = self._build_spectator_frame(frames, observed_action=observed_action)
+            if spec_frame is not None:
+                self._last_spectator_frame = spec_frame
+                for spec_ws in list(self._spectators):
+                    tasks.append(self._send_json(spec_ws, spec_frame))
+
         if tasks:
             await asyncio.gather(*tasks)
 
     async def _handle_client(self, ws: ServerConnection) -> None:
         seat_id: str | None = None
         seat_token: str | None = None
+        is_spectator = False
         try:
-            # 1. Handshake: expect {"type": "join", "name": "..."}
+            # 1. Handshake: expect {"type": "join" | "spectate", "name": "..."}
             raw_join = await ws.recv()
             try:
                 join_msg = json.loads(raw_join)
@@ -134,13 +218,37 @@ class GameJackServer:
                 )
                 return
 
-            if not isinstance(join_msg, dict) or join_msg.get("type") != "join":
+            if not isinstance(join_msg, dict) or join_msg.get("type") not in ("join", "spectate"):
                 await self._send_json(
-                    ws, {"type": "error", "msg": "首条消息必须是 type='join'。"}
+                    ws, {"type": "error", "msg": "首条消息必须是 type='join' 或 type='spectate'。"}
                 )
                 return
 
             player_name = str(join_msg.get("name", "")).strip() or "Anonymous"
+
+            if join_msg.get("type") == "spectate":
+                is_spectator = True
+                async with self._lock:
+                    self._spectators.add(ws)
+                    await self._send_json(
+                        ws,
+                        {
+                            "type": "spectating",
+                            "protocol": PROTOCOL_VERSION,
+                            "role": "spectator",
+                        },
+                    )
+                    logger.info("旁观者加入: %s (当前旁观 %d 人)", player_name, len(self._spectators))
+                    if self._last_spectator_frame is not None:
+                        await self._send_json(ws, self._last_spectator_frame)
+
+                # Spectators are strictly read-only
+                async for _raw_msg in ws:
+                    await self._send_json(
+                        ws,
+                        {"type": "error", "msg": "旁观模式仅支持只读观看，不能提交动作。"},
+                    )
+                return
 
             async with self._lock:
                 if self.game.is_full:
@@ -168,11 +276,11 @@ class GameJackServer:
 
                 if self.game.is_full:
                     frames = self.game.start_game()
-                    await self._push_frames(frames)
+                    await self._push_frames(frames, broadcast_spectators=True)
                     logger.info("玩家已齐，对局自动开始！")
                 else:
                     waiting_frame = self.game.build_waiting_frame(seat_id)
-                    await self._send_json(ws, waiting_frame)
+                    await self._push_frames({seat_id: waiting_frame}, broadcast_spectators=True)
 
             # 2. Main loop: process semantic_action messages
             async for raw_msg in ws:
@@ -181,7 +289,7 @@ class GameJackServer:
                 except (TypeError, json.JSONDecodeError):
                     async with self._lock:
                         err_frame = self.game._reject(seat_id, "消息不是合法的 JSON 格式。")
-                        await self._push_frames(err_frame)
+                        await self._push_frames(err_frame, broadcast_spectators=False)
                     continue
 
                 if not isinstance(msg, dict) or msg.get("type") != "semantic_action":
@@ -189,7 +297,7 @@ class GameJackServer:
                         err_frame = self.game._reject(
                             seat_id, "仅支持 type='semantic_action' 消息。"
                         )
-                        await self._push_frames(err_frame)
+                        await self._push_frames(err_frame, broadcast_spectators=False)
                     continue
 
                 provided_token = msg.get("seat_token")
@@ -198,7 +306,7 @@ class GameJackServer:
                         err_frame = self.game._reject(
                             seat_id, "seat_token 校验失败，拒绝越权操作。"
                         )
-                        await self._push_frames(err_frame)
+                        await self._push_frames(err_frame, broadcast_spectators=False)
                     continue
 
                 async with self._lock:
@@ -215,6 +323,15 @@ class GameJackServer:
                             msg.get("action"),
                             msg.get("params", {}),
                         )
+                        await self._push_frames(
+                            frames,
+                            broadcast_spectators=True,
+                            observed_action={
+                                "from": seat_id,
+                                "action": msg.get("action"),
+                                "params": msg.get("params", {}),
+                            },
+                        )
                     else:
                         logger.warning(
                             "动作拦截 [%s]: %s -> %s",
@@ -222,12 +339,15 @@ class GameJackServer:
                             msg.get("action"),
                             frames[seat_id]["last_action"]["msg"],
                         )
-                    await self._push_frames(frames)
+                        await self._push_frames(frames, broadcast_spectators=False)
 
         except websockets.ConnectionClosed:
-            logger.info("连接断开: %s", seat_id or "未入座客户端")
+            logger.info("连接断开: %s", "旁观者" if is_spectator else (seat_id or "未入座客户端"))
         finally:
-            if seat_id is not None:
+            if is_spectator:
+                async with self._lock:
+                    self._spectators.discard(ws)
+            elif seat_id is not None:
                 async with self._lock:
                     if self._connections.get(seat_id) is ws:
                         del self._connections[seat_id]
@@ -235,6 +355,7 @@ class GameJackServer:
                         self.game = self._game_factory()
                         self._token_to_seat.clear()
                         self._seat_to_token.clear()
+                        self._last_spectator_frame = None
                         logger.info("所有连接已断开，房间已自动重置。")
 
 
