@@ -1262,12 +1262,20 @@
         };
         const dir = keyMap[e.key];
         if (!dir) return;
-        const legal = (latestFrame.available_actions || []).find(
+        const actions = latestFrame.available_actions || [];
+        const hasAnyDir = actions.some(a => ["up", "down", "left", "right"].includes(a.action));
+        if (!hasAnyDir) return;
+        if (e.key.startsWith("Arrow")) {
+          e.preventDefault();
+        }
+        const legal = actions.find(
           a => a.action === dir && (!a.params || Object.keys(a.params).length === 0)
         );
         if (legal) {
-          e.preventDefault();
+          kbdHint.textContent = "提示：可用键盘方向键（↑ ↓ ← →）或 WASD 直接操作。";
           sendAction(dir, {});
+        } else {
+          kbdHint.textContent = `当前无法向 ${dir} 滑动（该方向无变化，已自动屏蔽）。`;
         }
       });
 
