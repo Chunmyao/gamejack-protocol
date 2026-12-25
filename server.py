@@ -1,0 +1,226 @@
+"""GameJack v0.1 — Unified WebSocket Game Server.
+
+Hosts a 2-player Liar's Dice room on a single WebSocket port (default
+ws://127.0.0.1:8765) so AI agents and accessibility voice shells connect
+to the exact same endpoint.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+import secrets
+from typing import Any
+
+import websockets
+from websockets.asyncio.server import Server, ServerConnection
+
+from game_core import INITIAL_DICE, PROTOCOL_VERSION, LiarsDiceGame
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="[%(asctime)s] %(levelname)s %(message)s",
+    datefmt="%H:%M:%S",
+)
+logger = logging.getLogger("gamejack.server")
+
+
+class GameJackServer:
+    """WebSocket server managing one GameJack 2-player table."""
+
+    def __init__(
+        self,
+        host: str = "127.0.0.1",
+        port: int = 8765,
+        initial_dice: int = INITIAL_DICE,
+        game: LiarsDiceGame | None = None,
+    ) -> None:
+        self.host = host
+        self.port = port
+        self.game = game or LiarsDiceGame(initial_dice=initial_dice)
+        self._lock = asyncio.Lock()
+        self._ws_server: Server | None = None
+        self._connections: dict[str, ServerConnection] = {}  # seat_id -> ws
+        self._token_to_seat: dict[str, str] = {}  # seat_token -> seat_id
+        self._seat_to_token: dict[str, str] = {}  # seat_id -> seat_token
+
+    @property
+    def bound_port(self) -> int:
+        if self._ws_server is None or not self._ws_server.sockets:
+            return self.port
+        return self._ws_server.sockets[0].getsockname()[1]
+
+    async def start(self) -> None:
+        self._ws_server = await websockets.serve(
+            self._handle_client,
+            self.host,
+            self.port,
+        )
+        logger.info(
+            "GameJack v0.1 服务端已启动: ws://%s:%d",
+            self.host,
+            self.bound_port,
+        )
+
+    async def stop(self) -> None:
+        if self._ws_server is not None:
+            self._ws_server.close()
+            await self._ws_server.wait_closed()
+            self._ws_server = None
+            logger.info("GameJack 服务端已关闭。")
+
+    async def _send_json(self, ws: ServerConnection, payload: dict[str, Any]) -> None:
+        try:
+            await ws.send(json.dumps(payload, ensure_ascii=False))
+        except websockets.ConnectionClosed:
+            pass
+
+    async def _push_frames(self, frames: dict[str, dict[str, Any]]) -> None:
+        tasks = []
+        for seat_id, frame in frames.items():
+            ws = self._connections.get(seat_id)
+            if ws is not None:
+                tasks.append(self._send_json(ws, frame))
+        if tasks:
+            await asyncio.gather(*tasks)
+
+    async def _handle_client(self, ws: ServerConnection) -> None:
+        seat_id: str | None = None
+        seat_token: str | None = None
+        try:
+            # 1. Handshake: expect {"type": "join", "name": "..."}
+            raw_join = await ws.recv()
+            try:
+                join_msg = json.loads(raw_join)
+            except (TypeError, json.JSONDecodeError):
+                await self._send_json(
+                    ws, {"type": "error", "msg": "握手消息必须是合法 JSON。"}
+                )
+                return
+
+            if not isinstance(join_msg, dict) or join_msg.get("type") != "join":
+                await self._send_json(
+                    ws, {"type": "error", "msg": "首条消息必须是 type='join'。"}
+                )
+                return
+
+            player_name = str(join_msg.get("name", "")).strip() or "Anonymous"
+
+            async with self._lock:
+                if self.game.is_full:
+                    await self._send_json(
+                        ws, {"type": "error", "msg": "房间已满（最多 2 人）。"}
+                    )
+                    return
+
+                seat_id = self.game.add_player(player_name)
+                seat_token = f"tok_{secrets.token_urlsafe(16)}"
+                self._connections[seat_id] = ws
+                self._token_to_seat[seat_token] = seat_id
+                self._seat_to_token[seat_id] = seat_token
+
+                await self._send_json(
+                    ws,
+                    {
+                        "type": "joined",
+                        "seat_token": seat_token,
+                        "seat_id": seat_id,
+                        "protocol": PROTOCOL_VERSION,
+                    },
+                )
+                logger.info("玩家加入: %s -> %s", player_name, seat_id)
+
+                if self.game.is_full:
+                    frames = self.game.start_game()
+                    await self._push_frames(frames)
+                    logger.info("双人已齐，对局自动开始！")
+                else:
+                    waiting_frame = self.game.build_waiting_frame(seat_id)
+                    await self._send_json(ws, waiting_frame)
+
+            # 2. Main loop: process semantic_action messages
+            async for raw_msg in ws:
+                try:
+                    msg = json.loads(raw_msg)
+                except (TypeError, json.JSONDecodeError):
+                    async with self._lock:
+                        err_frame = self.game._reject(seat_id, "消息不是合法的 JSON 格式。")
+                        await self._push_frames(err_frame)
+                    continue
+
+                if not isinstance(msg, dict) or msg.get("type") != "semantic_action":
+                    async with self._lock:
+                        err_frame = self.game._reject(
+                            seat_id, "仅支持 type='semantic_action' 消息。"
+                        )
+                        await self._push_frames(err_frame)
+                    continue
+
+                provided_token = msg.get("seat_token")
+                if provided_token != seat_token:
+                    async with self._lock:
+                        err_frame = self.game._reject(
+                            seat_id, "seat_token 校验失败，拒绝越权操作。"
+                        )
+                        await self._push_frames(err_frame)
+                    continue
+
+                async with self._lock:
+                    ok, frames = self.game.apply_action(
+                        seat_id=seat_id,
+                        frame_id=msg.get("frame_id"),
+                        action=msg.get("action"),
+                        params=msg.get("params", {}),
+                    )
+                    if ok:
+                        logger.info(
+                            "动作生效 [%s]: %s %s",
+                            seat_id,
+                            msg.get("action"),
+                            msg.get("params", {}),
+                        )
+                    else:
+                        logger.warning(
+                            "动作拦截 [%s]: %s -> %s",
+                            seat_id,
+                            msg.get("action"),
+                            frames[seat_id]["last_action"]["msg"],
+                        )
+                    await self._push_frames(frames)
+
+        except websockets.ConnectionClosed:
+            logger.info("连接断开: %s", seat_id or "未入座客户端")
+        finally:
+            if seat_id is not None:
+                async with self._lock:
+                    if self._connections.get(seat_id) is ws:
+                        del self._connections[seat_id]
+
+
+async def _run_cli(host: str, port: int, initial_dice: int) -> None:
+    server = GameJackServer(host=host, port=port, initial_dice=initial_dice)
+    await server.start()
+    try:
+        await asyncio.Future()  # Run forever until Ctrl+C
+    except asyncio.CancelledError:
+        pass
+    finally:
+        await server.stop()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="GameJack v0.1 WebSocket Server")
+    parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
+    parser.add_argument("--dice", type=int, default=INITIAL_DICE, help="Initial dice per player (default: 5)")
+    args = parser.parse_args()
+    try:
+        asyncio.run(_run_cli(args.host, args.port, args.dice))
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
