@@ -1,0 +1,1296 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GameJack v0.1 — 通用游戏控制台 & API 全景图</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0c1017;
+      --surface: #141b26;
+      --surface-2: #1c2635;
+      --border: #2a374b;
+      --text: #e6edf6;
+      --muted: #8fa1b9;
+      --accent: #38bdf8;
+      --in-bg: rgba(16, 185, 129, 0.16);
+      --in-fg: #34d399;
+      --in-bd: rgba(52, 211, 153, 0.4);
+      --out-bg: rgba(245, 158, 11, 0.16);
+      --out-fg: #fbbf24;
+      --out-bd: rgba(251, 191, 36, 0.4);
+      --err-bg: rgba(239, 68, 68, 0.16);
+      --err-fg: #f87171;
+      --err-bd: rgba(248, 113, 113, 0.4);
+      --speech-bg: rgba(168, 85, 247, 0.16);
+      --speech-fg: #c084fc;
+      --radius: 12px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Focus visibility */
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    /* Top bar */
+    header.topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      padding: 12px 18px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-right: auto;
+    }
+
+    .brand-mark {
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(135deg, #0ea5e9, #6366f1);
+      font-weight: 800;
+      font-size: 14px;
+      color: #fff;
+      letter-spacing: -0.5px;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+    }
+
+    .brand small {
+      display: block;
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .conn-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .conn-controls label {
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    input[type="text"],
+    input[type="number"] {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 13px;
+      font-family: inherit;
+    }
+
+    #wsUrlInput { width: 220px; font-family: var(--mono); font-size: 12px; }
+    #nameInput { width: 110px; }
+
+    button {
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 7px 13px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s, transform 0.08s;
+    }
+
+    button:hover:not(:disabled) {
+      background: #253347;
+      border-color: #3f5370;
+    }
+
+    button:active:not(:disabled) { transform: translateY(1px); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    button.primary {
+      background: #0284c7;
+      border-color: #38bdf8;
+      color: #fff;
+    }
+
+    button.primary:hover:not(:disabled) { background: #0369a1; }
+
+    button.danger {
+      background: rgba(239, 68, 68, 0.14);
+      border-color: rgba(248, 113, 113, 0.45);
+      color: #fca5a5;
+    }
+
+    button.danger:hover:not(:disabled) { background: rgba(239, 68, 68, 0.25); }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--muted);
+    }
+
+    .status-pill .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #64748b;
+    }
+
+    .status-pill.connected {
+      color: var(--in-fg);
+      border-color: var(--in-bd);
+      background: var(--in-bg);
+    }
+    .status-pill.connected .dot { background: var(--in-fg); }
+
+    .status-pill.finished {
+      color: var(--out-fg);
+      border-color: var(--out-bd);
+      background: var(--out-bg);
+    }
+    .status-pill.finished .dot { background: var(--out-fg); }
+
+    /* 3-column layout */
+    main.grid {
+      flex: 1;
+      display: grid;
+      grid-template-columns: minmax(320px, 1.05fr) minmax(320px, 1fr) minmax(320px, 1fr);
+      gap: 14px;
+      padding: 14px 18px 18px;
+      align-items: start;
+    }
+
+    @media (max-width: 1180px) {
+      main.grid { grid-template-columns: 1fr 1fr; }
+      section.col-io { grid-column: 1 / -1; }
+    }
+
+    @media (max-width: 780px) {
+      main.grid { grid-template-columns: 1fr; }
+    }
+
+    section.panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .panel-header h2 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 700;
+    }
+
+    .panel-header span.sub {
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .summary-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 13px;
+      color: var(--text);
+    }
+
+    .metrics {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .metric {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 5px 10px;
+      font-size: 12px;
+    }
+
+    .metric b { color: var(--accent); margin-left: 4px; }
+
+    /* Generic 2D grid (2048-friendly) */
+    .board-grid {
+      display: grid;
+      gap: 8px;
+      background: #090d13;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px;
+      max-width: 360px;
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    .board-cell {
+      aspect-ratio: 1;
+      border-radius: 8px;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 20px;
+      background: #1a2330;
+      color: #64748b;
+      user-select: none;
+    }
+
+    .tile-0 { background: #161f2c; color: transparent; }
+    .tile-2 { background: #334155; color: #f8fafc; }
+    .tile-4 { background: #475569; color: #f8fafc; }
+    .tile-8 { background: #c2410c; color: #fff; }
+    .tile-16 { background: #ea580c; color: #fff; }
+    .tile-32 { background: #dc2626; color: #fff; }
+    .tile-64 { background: #b91c1c; color: #fff; }
+    .tile-128 { background: #ca8a04; color: #fff; font-size: 18px; }
+    .tile-256 { background: #eab308; color: #111827; font-size: 18px; }
+    .tile-512 { background: #84cc16; color: #111827; font-size: 18px; }
+    .tile-1024 { background: #06b6d4; color: #082f49; font-size: 15px; }
+    .tile-2048 { background: #38bdf8; color: #082f49; font-size: 15px; box-shadow: 0 0 14px rgba(56, 189, 248, 0.55); }
+    .tile-other { background: #4f46e5; color: #fff; font-size: 14px; }
+
+    /* Non-grid state cards */
+    .state-card {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 13px;
+    }
+
+    .state-card h3 {
+      margin: 0 0 6px;
+      font-size: 12px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+
+    .kv-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-family: var(--mono);
+      font-size: 12px;
+      word-break: break-word;
+    }
+
+    /* Dynamic action controls */
+    .actions-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .actions-buttons {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .action-btn {
+      flex: 1 1 100px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      padding: 10px 12px;
+      background: #172536;
+      border-color: #335073;
+    }
+
+    .action-btn:hover:not(:disabled) {
+      background: #1e3550;
+      border-color: var(--accent);
+    }
+
+    .action-btn .act-label { font-size: 14px; }
+    .action-btn .act-code { font-size: 11px; font-family: var(--mono); color: var(--muted); }
+
+    .action-form {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .action-form-title {
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .action-form-desc {
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .form-fields {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: flex-end;
+    }
+
+    .field-group {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      flex: 1 1 90px;
+    }
+
+    .field-group label {
+      font-size: 11px;
+      color: var(--muted);
+      font-family: var(--mono);
+    }
+
+    .kbd-hint {
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    /* Event feed */
+    .event-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 210px;
+      overflow-y: auto;
+    }
+
+    .event-item {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .event-item.urgency-interrupt { border-left: 3px solid var(--out-fg); }
+    .event-item.urgency-normal { border-left: 3px solid var(--accent); }
+    .event-item.urgency-background { border-left: 3px solid #475569; opacity: 0.85; }
+
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      align-items: center;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 700;
+      font-family: var(--mono);
+      border: 1px solid var(--border);
+    }
+
+    .badge.in { background: var(--in-bg); color: var(--in-fg); border-color: var(--in-bd); }
+    .badge.out { background: var(--out-bg); color: var(--out-fg); border-color: var(--out-bd); }
+    .badge.err { background: var(--err-bg); color: var(--err-fg); border-color: var(--err-bd); }
+    .badge.speech { background: var(--speech-bg); color: var(--speech-fg); border-color: rgba(192, 132, 252, 0.45); }
+    .badge.sys { background: rgba(56, 189, 248, 0.14); color: var(--accent); border-color: rgba(56, 189, 248, 0.35); }
+    .badge.muted { background: var(--surface-2); color: var(--muted); }
+
+    /* Middle column: API Map */
+    .api-card {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      transition: border-color 0.25s, box-shadow 0.25s;
+    }
+
+    .api-card.flash-in {
+      border-color: var(--in-fg);
+      box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.25);
+    }
+
+    .api-card.flash-out {
+      border-color: var(--out-fg);
+      box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.25);
+    }
+
+    .api-card.flash-err {
+      border-color: var(--err-fg);
+      box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.25);
+    }
+
+    .api-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .api-name {
+      font-family: var(--mono);
+      font-size: 13px;
+      font-weight: 700;
+      color: #fff;
+    }
+
+    .api-count {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+      background: var(--surface-2);
+      border-radius: 999px;
+      padding: 1px 7px;
+      min-width: 24px;
+      text-align: center;
+    }
+
+    .api-desc {
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .mapping-list {
+      margin: 4px 0 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 12px;
+    }
+
+    .mapping-list li {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 4px 8px;
+      border-radius: 6px;
+      background: var(--surface);
+      font-family: var(--mono);
+      font-size: 11px;
+    }
+
+    .subhead {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--muted);
+      margin: 2px 0 0;
+    }
+
+    /* Right column: I/O stream */
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .filter-btn {
+      font-size: 11px;
+      padding: 4px 9px;
+      border-radius: 999px;
+    }
+
+    .filter-btn.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #082f49;
+    }
+
+    .io-log {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: calc(100vh - 200px);
+      min-height: 260px;
+      overflow-y: auto;
+    }
+
+    .io-entry {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 12px;
+    }
+
+    .io-entry.dir-in { border-left: 3px solid var(--in-fg); }
+    .io-entry.dir-out { border-left: 3px solid var(--out-fg); }
+    .io-entry.is-error { border-left-color: var(--err-fg); }
+
+    .io-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+
+    .io-time {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+      margin-left: auto;
+    }
+
+    .io-summary {
+      font-size: 12px;
+      color: var(--text);
+      margin-bottom: 4px;
+      word-break: break-word;
+    }
+
+    details summary {
+      cursor: pointer;
+      font-size: 11px;
+      color: var(--accent);
+      user-select: none;
+    }
+
+    pre.json-pre {
+      margin: 6px 0 0;
+      padding: 8px;
+      background: #080b10;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-family: var(--mono);
+      font-size: 11px;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      color: #cbd5e1;
+    }
+
+    .empty-hint {
+      font-size: 12px;
+      color: var(--muted);
+      padding: 12px;
+      text-align: center;
+      border: 1px dashed var(--border);
+      border-radius: 8px;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">GJ</div>
+      <div>
+        <h1>GameJack v0.1 控制台</h1>
+        <small>同一个 WebSocket 端口：既能玩游戏，又能看清所有 API 和输入输出</small>
+      </div>
+    </div>
+
+    <div class="conn-controls">
+      <label>
+        地址
+        <input id="wsUrlInput" type="text" autocomplete="off" aria-label="WebSocket 地址">
+      </label>
+      <label>
+        昵称
+        <input id="nameInput" type="text" value="Player" maxlength="32" autocomplete="off" aria-label="玩家昵称">
+      </label>
+      <button id="connectBtn" class="primary" type="button">连接 / 开始</button>
+      <button id="disconnectBtn" class="danger" type="button" disabled>断开 / 重开</button>
+      <span id="statusPill" class="status-pill" aria-live="polite">
+        <span class="dot"></span>
+        <span id="statusText">未连接</span>
+      </span>
+    </div>
+  </header>
+
+  <main class="grid">
+    <!-- Left Column: Playable generic UI -->
+    <section class="panel" aria-label="游戏游玩区">
+      <div class="panel-header">
+        <h2>🎮 游戏游玩区（通用）</h2>
+        <span class="sub">零游戏规则写死</span>
+      </div>
+
+      <div id="summaryBox" class="summary-box">点击右上角“连接 / 开始”接入当前 GameJack 服务端。</div>
+      <div id="metricsRow" class="metrics"></div>
+
+      <div id="visualArea">
+        <div class="empty-hint">连接后将根据 <code>world.board</code> 或 <code>self.private</code> 自动渲染画面。</div>
+      </div>
+
+      <div>
+        <div class="subhead" style="margin-bottom:6px;">可用操作（来自 <code>available_actions</code>）</div>
+        <div id="actionsArea" class="actions-wrap">
+          <div class="empty-hint">暂无可执行动作</div>
+        </div>
+        <div id="kbdHint" class="kbd-hint" style="margin-top:6px;" hidden>提示：可用键盘方向键（↑ ↓ ← →）或 WASD 直接操作。</div>
+      </div>
+
+      <div>
+        <div class="subhead" style="margin-bottom:6px;">最近事件（来自 <code>events</code>）</div>
+        <div id="eventsArea" class="event-list" aria-live="polite">
+          <div class="empty-hint">等待事件推送...</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Middle Column: API Overview (GJ vs GUI) -->
+    <section class="panel" aria-label="API 全景图">
+      <div class="panel-header">
+        <h2>🔌 API 全景图（GJ vs GUI）</h2>
+        <span class="sub">区分输入 / 输出与归属</span>
+      </div>
+
+      <div class="subhead">GJ 统一协议接口（共 5 条，AI / 语音 / 网页共用）</div>
+      <div id="gjApiList" style="display:flex;flex-direction:column;gap:8px;"></div>
+
+      <div class="subhead">GUI 专属接口（0 个）</div>
+      <div class="api-card">
+        <div class="api-head">
+          <span class="api-name">无私有 GUI API</span>
+          <span class="badge muted">0 个专属接口</span>
+        </div>
+        <div class="api-desc">本网页和 AI 用的是完全同一套接口。画面只是把 <code>semantic_frame</code> 里的字段画出来：</div>
+        <ul class="mapping-list">
+          <li><span>棋盘画面</span><span>◀ world.board</span></li>
+          <li><span>私有手牌 / 对手</span><span>◀ self.private / world.opponents</span></li>
+          <li><span>按钮 / 输入框</span><span>◀ available_actions</span></li>
+          <li><span>事件播报条</span><span>◀ events</span></li>
+          <li><span>顶部摘要</span><span>◀ summary_text</span></li>
+        </ul>
+      </div>
+
+      <div class="subhead">当前游戏动态开放的动作（自动发现）</div>
+      <div id="dynamicActionsSchema" style="display:flex;flex-direction:column;gap:6px;">
+        <div class="empty-hint">连接并轮到操作后，会自动列出所有动作及其参数类型。</div>
+      </div>
+    </section>
+
+    <!-- Right Column: Live I/O Inspector -->
+    <section class="panel col-io" aria-label="实时输入输出流">
+      <div class="panel-header">
+        <h2>📡 实时输入 / 输出流</h2>
+        <span class="sub" id="ioCountLabel">0 条记录</span>
+      </div>
+
+      <div class="filter-bar">
+        <button class="filter-btn active" type="button" data-filter="all">全部</button>
+        <button class="filter-btn" type="button" data-filter="in">输入 (Client→Server)</button>
+        <button class="filter-btn" type="button" data-filter="out">输出 (Server→Client)</button>
+        <button id="clearLogBtn" class="filter-btn" type="button" style="margin-left:auto;">清空</button>
+      </div>
+
+      <div id="ioLog" class="io-log">
+        <div class="empty-hint">连接后，每一条 JSON 消息的输入与输出都会实时显示在这里。</div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (() => {
+      const MAX_IO_LOGS = 100;
+      const MAX_EVENTS = 30;
+
+      const API_DEFS = [
+        { type: "join", dir: "in", label: "输入 Client→Server", desc: "敲门入座：报上昵称，申请加入当前游戏房间。" },
+        { type: "semantic_action", dir: "in", label: "输入 Client→Server", desc: "提交出招：携带门禁卡 seat_token、frame_id、动作名与参数。" },
+        { type: "joined", dir: "out", label: "输出 Server→Client", desc: "入座回执：返回座位号 seat_id、防伪门禁卡 seat_token 和协议版本。" },
+        { type: "semantic_frame", dir: "out", label: "输出 Server→Client", desc: "最新局势纸条：包含盘面、手牌、事件和当前所有合法动作表。" },
+        { type: "error", dir: "out", label: "输出 Server→Client", desc: "异常拦截：比如房间已满或握手消息格式错误时的提示。" }
+      ];
+
+      const apiCounts = Object.fromEntries(API_DEFS.map(a => [a.type, 0]));
+      const apiCardEls = {};
+      const apiCountEls = {};
+
+      let ws = null;
+      let seatToken = null;
+      let seatId = null;
+      let latestFrame = null;
+      let currentFilter = "all";
+      let ioEntries = [];
+      let eventHistory = [];
+
+      // DOM refs
+      const wsUrlInput = document.getElementById("wsUrlInput");
+      const nameInput = document.getElementById("nameInput");
+      const connectBtn = document.getElementById("connectBtn");
+      const disconnectBtn = document.getElementById("disconnectBtn");
+      const statusPill = document.getElementById("statusPill");
+      const statusText = document.getElementById("statusText");
+      const summaryBox = document.getElementById("summaryBox");
+      const metricsRow = document.getElementById("metricsRow");
+      const visualArea = document.getElementById("visualArea");
+      const actionsArea = document.getElementById("actionsArea");
+      const kbdHint = document.getElementById("kbdHint");
+      const eventsArea = document.getElementById("eventsArea");
+      const gjApiList = document.getElementById("gjApiList");
+      const dynamicActionsSchema = document.getElementById("dynamicActionsSchema");
+      const ioLog = document.getElementById("ioLog");
+      const ioCountLabel = document.getElementById("ioCountLabel");
+      const clearLogBtn = document.getElementById("clearLogBtn");
+
+      // Default WebSocket URL based on current page host
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      wsUrlInput.value = location.host ? `${proto}//${location.host}` : "ws://127.0.0.1:8765";
+
+      function el(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined && text !== null) node.textContent = String(text);
+        return node;
+      }
+
+      function setStatus(state, text) {
+        statusPill.className = "status-pill" + (state ? " " + state : "");
+        statusText.textContent = text;
+      }
+
+      // Build static GJ API cards
+      function initApiMap() {
+        gjApiList.replaceChildren();
+        for (const api of API_DEFS) {
+          const card = el("div", "api-card");
+          const head = el("div", "api-head");
+          const left = el("div", "badge-row");
+          left.appendChild(el("span", "api-name", api.type));
+          const badgeClass = api.type === "error" ? "badge err" : (api.dir === "in" ? "badge in" : "badge out");
+          left.appendChild(el("span", badgeClass, api.label));
+          const countEl = el("span", "api-count", "0");
+          head.append(left, countEl);
+          card.append(head, el("div", "api-desc", api.desc));
+          gjApiList.appendChild(card);
+          apiCardEls[api.type] = card;
+          apiCountEls[api.type] = countEl;
+        }
+      }
+
+      function bumpApiCounter(msgType) {
+        if (!(msgType in apiCounts)) return;
+        apiCounts[msgType] += 1;
+        apiCountEls[msgType].textContent = String(apiCounts[msgType]);
+        const card = apiCardEls[msgType];
+        const api = API_DEFS.find(a => a.type === msgType);
+        const flashCls = msgType === "error" ? "flash-err" : (api.dir === "in" ? "flash-in" : "flash-out");
+        card.classList.remove("flash-in", "flash-out", "flash-err");
+        // Force reflow to restart highlight cleanly
+        void card.offsetWidth;
+        card.classList.add(flashCls);
+        setTimeout(() => card.classList.remove(flashCls), 450);
+      }
+
+      function formatTime(d) {
+        return d.toTimeString().slice(0, 8) + "." + String(d.getMilliseconds()).padStart(3, "0");
+      }
+
+      function summarizePayload(dir, payload) {
+        if (!payload || typeof payload !== "object") return String(payload);
+        const t = payload.type;
+        if (t === "join") return `申请加入，昵称: "${payload.name ?? ""}"`;
+        if (t === "joined") return `已分配座位 ${payload.seat_id} (${payload.protocol})`;
+        if (t === "semantic_action") {
+          const p = payload.params && Object.keys(payload.params).length
+            ? " " + JSON.stringify(payload.params)
+            : " (无参数)";
+          return `frame#${payload.frame_id} 执行 ${payload.action}${p}`;
+        }
+        if (t === "semantic_frame") {
+          const la = payload.last_action || {};
+          const actCount = Array.isArray(payload.available_actions) ? payload.available_actions.length : 0;
+          const okText = la.ok === false ? "✗ 拒绝" : "✓ 正常";
+          return `frame#${payload.frame_id} | ${okText}: ${la.msg ?? ""} | 可选动作: ${actCount}`;
+        }
+        if (t === "error") return payload.msg || "服务端报错";
+        return `${dir === "in" ? "发送" : "接收"}消息`;
+      }
+
+      function recordIo(dir, payload) {
+        const msgType = payload && payload.type ? String(payload.type) : "unknown";
+        bumpApiCounter(msgType);
+
+        const entry = {
+          dir,
+          type: msgType,
+          isError: msgType === "error" || (payload && payload.last_action && payload.last_action.ok === false),
+          time: formatTime(new Date()),
+          summary: summarizePayload(dir, payload),
+          raw: JSON.stringify(payload, null, 2)
+        };
+        ioEntries.unshift(entry);
+        if (ioEntries.length > MAX_IO_LOGS) ioEntries.pop();
+        renderIoLog();
+      }
+
+      function renderIoLog() {
+        const filtered = currentFilter === "all"
+          ? ioEntries
+          : ioEntries.filter(e => e.dir === currentFilter);
+        ioCountLabel.textContent = `${filtered.length} / ${ioEntries.length} 条记录`;
+        ioLog.replaceChildren();
+        if (filtered.length === 0) {
+          ioLog.appendChild(el("div", "empty-hint", "当前筛选下暂无消息记录。"));
+          return;
+        }
+        for (const item of filtered) {
+          const row = el("div", `io-entry dir-${item.dir}${item.isError ? " is-error" : ""}`);
+          const meta = el("div", "io-meta");
+          const dirBadge = el(
+            "span",
+            item.isError && item.type === "error" ? "badge err" : (item.dir === "in" ? "badge in" : "badge out"),
+            item.dir === "in" ? "输入 ▶" : "◀ 输出"
+          );
+          meta.appendChild(dirBadge);
+          meta.appendChild(el("span", "badge muted", item.type));
+          meta.appendChild(el("span", "io-time", item.time));
+
+          const sum = el("div", "io-summary", item.summary);
+          const details = document.createElement("details");
+          details.appendChild(el("summary", "", "查看原始 JSON"));
+          details.appendChild(el("pre", "json-pre", item.raw));
+
+          row.append(meta, sum, details);
+          ioLog.appendChild(row);
+        }
+      }
+
+      function tileClass(val) {
+        if (val === 0) return "tile-0";
+        const known = [2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048];
+        return known.includes(val) ? `tile-${val}` : "tile-other";
+      }
+
+      function renderVisual(frame) {
+        visualArea.replaceChildren();
+        const world = frame.world || {};
+        const selfObj = frame.self || {};
+
+        // Generic 2D grid renderer (e.g. 2048)
+        if (
+          Array.isArray(world.board) &&
+          world.board.length > 0 &&
+          world.board.every(r => Array.isArray(r) && r.length > 0)
+        ) {
+          const cols = world.board[0].length;
+          const grid = el("div", "board-grid");
+          grid.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
+          for (const row of world.board) {
+            for (const cell of row) {
+              const cls = typeof cell === "number" ? tileClass(cell) : "tile-other";
+              const text = cell === 0 ? "" : String(cell);
+              grid.appendChild(el("div", `board-cell ${cls}`, text));
+            }
+          }
+          visualArea.appendChild(grid);
+          return;
+        }
+
+        // Generic private/public state cards (e.g. Liar's Dice or any card/table game)
+        const wrap = el("div", "actions-wrap");
+        const priv = selfObj.private || {};
+        const privKeys = Object.keys(priv);
+        if (privKeys.length > 0) {
+          const card = el("div", "state-card");
+          card.appendChild(el("h3", "", `我的私有状态（仅 ${selfObj.id || "self"} 可见）`));
+          const list = el("div", "kv-list");
+          for (const k of privKeys) {
+            list.appendChild(el("div", "", `${k}: ${JSON.stringify(priv[k])}`));
+          }
+          card.appendChild(list);
+          wrap.appendChild(card);
+        }
+
+        if (world.current_bid !== undefined && world.current_bid !== null) {
+          const bidCard = el("div", "state-card");
+          bidCard.appendChild(el("h3", "", "当前公开叫点"));
+          bidCard.appendChild(el("div", "kv-list", JSON.stringify(world.current_bid)));
+          wrap.appendChild(bidCard);
+        }
+
+        if (Array.isArray(world.opponents) && world.opponents.length > 0) {
+          const oppCard = el("div", "state-card");
+          oppCard.appendChild(el("h3", "", "对手公开信息（暗牌已隔离）"));
+          const list = el("div", "kv-list");
+          for (const opp of world.opponents) {
+            list.appendChild(el("div", "", JSON.stringify(opp)));
+          }
+          oppCard.appendChild(list);
+          wrap.appendChild(oppCard);
+        }
+
+        if (wrap.children.length === 0) {
+          wrap.appendChild(el("div", "empty-hint", "当前游戏无二维棋盘或私有牌面字段。"));
+        }
+        visualArea.appendChild(wrap);
+      }
+
+      function renderMetrics(frame) {
+        metricsRow.replaceChildren();
+        const world = frame.world || {};
+        const pairs = [
+          ["frame", frame.frame_id],
+          ["状态", world.status],
+          ["步/手", world.turn],
+          ["分数", world.score],
+          ["最大", world.max_tile],
+          ["目标", world.goal],
+          ["空位", world.empty_cells],
+          ["轮次", world.round],
+          ["当前行动", world.active_seat]
+        ];
+        for (const [label, val] of pairs) {
+          if (val === undefined || val === null) continue;
+          const m = el("span", "metric", label);
+          m.appendChild(el("b", "", String(val)));
+          metricsRow.appendChild(m);
+        }
+      }
+
+      function sendAction(actionName, params) {
+        if (!ws || ws.readyState !== WebSocket.OPEN || !latestFrame || !seatToken) return;
+        const msg = {
+          type: "semantic_action",
+          seat_token: seatToken,
+          frame_id: latestFrame.frame_id,
+          action: actionName,
+          params: params || {}
+        };
+        recordIo("in", msg);
+        ws.send(JSON.stringify(msg));
+      }
+
+      function renderActions(frame) {
+        actionsArea.replaceChildren();
+        dynamicActionsSchema.replaceChildren();
+        const actions = Array.isArray(frame.available_actions) ? frame.available_actions : [];
+
+        if (actions.length === 0) {
+          const hint = (frame.world && frame.world.status === "finished")
+            ? "对局已结束。可点击右上角“断开 / 重开”开始新一局。"
+            : "当前暂无可执行动作（等待对手操作或游戏初始化中）。";
+          actionsArea.appendChild(el("div", "empty-hint", hint));
+          dynamicActionsSchema.appendChild(el("div", "empty-hint", "available_actions 为空数组 []（非当前回合或已结束）。"));
+          kbdHint.hidden = true;
+          return;
+        }
+
+        // Check if Arrow/WASD shortcuts apply
+        const names = new Set(actions.map(a => a.action));
+        const hasDir = ["up", "down", "left", "right"].some(d => names.has(d));
+        kbdHint.hidden = !hasDir;
+
+        const btnGroup = el("div", "actions-buttons");
+        for (const act of actions) {
+          const paramSpecs = act.params && typeof act.params === "object" ? act.params : {};
+          const paramKeys = Object.keys(paramSpecs);
+
+          // Middle-column schema card
+          const sCard = el("div", "api-card");
+          const sHead = el("div", "api-head");
+          sHead.appendChild(el("span", "api-name", act.action));
+          sHead.appendChild(el("span", "badge in", paramKeys.length ? `${paramKeys.length} 个参数` : "无参数"));
+          sCard.appendChild(sHead);
+          if (act.label || act.desc) {
+            sCard.appendChild(el("div", "api-desc", `${act.label || ""}${act.desc ? " — " + act.desc : ""}`));
+          }
+          if (paramKeys.length > 0) {
+            const pText = paramKeys.map(k => {
+              const sp = paramSpecs[k] || {};
+              const range = (sp.min !== undefined || sp.max !== undefined)
+                ? ` [${sp.min ?? ""}..${sp.max ?? ""}]`
+                : "";
+              const opt = sp.optional ? " (可选)" : "";
+              return `${k}: ${sp.type || "any"}${range}${opt}`;
+            }).join(" | ");
+            sCard.appendChild(el("div", "badge muted", pText));
+          }
+          dynamicActionsSchema.appendChild(sCard);
+
+          // Left-column interactive control
+          if (paramKeys.length === 0) {
+            const btn = el("button", "action-btn");
+            btn.type = "button";
+            btn.appendChild(el("span", "act-label", act.label || act.action));
+            btn.appendChild(el("span", "act-code", act.action));
+            if (act.desc) btn.title = act.desc;
+            btn.addEventListener("click", () => sendAction(act.action, {}));
+            btnGroup.appendChild(btn);
+          } else {
+            const form = el("form", "action-form");
+            form.appendChild(el("div", "action-form-title", `${act.label || act.action} (${act.action})`));
+            if (act.desc) form.appendChild(el("div", "action-form-desc", act.desc));
+            const fieldsRow = el("div", "form-fields");
+            const getters = {};
+            for (const key of paramKeys) {
+              const sp = paramSpecs[key] || {};
+              const grp = el("div", "field-group");
+              const inputId = `field_${act.action}_${key}`;
+              const lbl = el("label", "", key + (sp.optional ? " (可选)" : ""));
+              lbl.htmlFor = inputId;
+              const inp = document.createElement("input");
+              inp.id = inputId;
+              if (sp.type === "int") {
+                inp.type = "number";
+                inp.step = "1";
+                if (sp.min !== undefined) {
+                  inp.min = String(sp.min);
+                  inp.value = String(sp.min);
+                }
+                if (sp.max !== undefined) inp.max = String(sp.max);
+                inp.required = !sp.optional;
+                getters[key] = () => inp.value === "" ? undefined : parseInt(inp.value, 10);
+              } else {
+                inp.type = "text";
+                inp.placeholder = sp.optional ? "可留空" : "请输入";
+                inp.required = !sp.optional;
+                getters[key] = () => inp.value.trim() === "" ? undefined : inp.value.trim();
+              }
+              grp.append(lbl, inp);
+              fieldsRow.appendChild(grp);
+            }
+            const submitBtn = el("button", "primary", "发送动作");
+            submitBtn.type = "submit";
+            fieldsRow.appendChild(submitBtn);
+            form.appendChild(fieldsRow);
+            form.addEventListener("submit", (e) => {
+              e.preventDefault();
+              const params = {};
+              for (const k of paramKeys) {
+                const v = getters[k]();
+                if (v !== undefined && !(typeof v === "number" && Number.isNaN(v))) {
+                  params[k] = v;
+                }
+              }
+              sendAction(act.action, params);
+            });
+            actionsArea.appendChild(form);
+          }
+        }
+        if (btnGroup.children.length > 0) {
+          actionsArea.prepend(btnGroup);
+        }
+      }
+
+      function renderEvents(newEvents) {
+        if (Array.isArray(newEvents)) {
+          for (const ev of newEvents) {
+            eventHistory.unshift(ev);
+          }
+          if (eventHistory.length > MAX_EVENTS) {
+            eventHistory = eventHistory.slice(0, MAX_EVENTS);
+          }
+        }
+        eventsArea.replaceChildren();
+        if (eventHistory.length === 0) {
+          eventsArea.appendChild(el("div", "empty-hint", "等待事件推送..."));
+          return;
+        }
+        for (const ev of eventHistory) {
+          const urg = String(ev.urgency || "normal").toLowerCase();
+          const item = el("div", `event-item urgency-${urg}`);
+          const badges = el("div", "badge-row");
+          badges.appendChild(el("span", urg === "interrupt" ? "badge out" : "badge muted", urg.toUpperCase()));
+          if (ev.trust === "player_speech") {
+            badges.appendChild(el("span", "badge speech", `发言 · ${ev.from || "unknown"}`));
+          } else {
+            badges.appendChild(el("span", "badge sys", "SYSTEM"));
+          }
+          item.append(badges, el("div", "", ev.text || ""));
+          eventsArea.appendChild(item);
+        }
+      }
+
+      function handleSemanticFrame(frame) {
+        latestFrame = frame;
+        summaryBox.textContent = frame.summary_text || "（无摘要）";
+        renderMetrics(frame);
+        renderVisual(frame);
+        renderActions(frame);
+        renderEvents(frame.events || []);
+
+        if (frame.world && frame.world.status === "finished") {
+          setStatus("finished", `对局结束 · ${seatId || ""}`);
+        } else {
+          setStatus("connected", `已连接 · ${seatId || "已入座"}`);
+        }
+      }
+
+      function connect() {
+        if (ws) disconnect(true);
+        const url = wsUrlInput.value.trim();
+        const playerName = nameInput.value.trim() || "Player";
+        eventHistory = [];
+        latestFrame = null;
+        seatToken = null;
+        seatId = null;
+
+        try {
+          ws = new WebSocket(url);
+        } catch (err) {
+          setStatus("", "地址无效");
+          summaryBox.textContent = `无法连接：${err.message}`;
+          return;
+        }
+
+        connectBtn.disabled = true;
+        disconnectBtn.disabled = false;
+        setStatus("", "连接中...");
+
+        ws.addEventListener("open", () => {
+          const joinMsg = { type: "join", name: playerName };
+          recordIo("in", joinMsg);
+          ws.send(JSON.stringify(joinMsg));
+        });
+
+        ws.addEventListener("message", (event) => {
+          let payload;
+          try {
+            payload = JSON.parse(event.data);
+          } catch {
+            return;
+          }
+          recordIo("out", payload);
+          if (payload.type === "joined") {
+            seatToken = payload.seat_token;
+            seatId = payload.seat_id;
+            setStatus("connected", `已连接 · ${seatId}`);
+          } else if (payload.type === "semantic_frame") {
+            handleSemanticFrame(payload);
+          } else if (payload.type === "error") {
+            summaryBox.textContent = `服务端提示：${payload.msg || "未知错误"}`;
+          }
+        });
+
+        ws.addEventListener("close", () => {
+          ws = null;
+          connectBtn.disabled = false;
+          disconnectBtn.disabled = true;
+          if (!latestFrame || !latestFrame.world || latestFrame.world.status !== "finished") {
+            setStatus("", "已断开");
+          }
+        });
+
+        ws.addEventListener("error", () => {
+          summaryBox.textContent = "WebSocket 连接出错，请确认 server.py 正在运行。";
+          setStatus("", "连接错误");
+        });
+      }
+
+      function disconnect(silent) {
+        if (ws) {
+          const old = ws;
+          ws = null;
+          old.close();
+        }
+        connectBtn.disabled = false;
+        disconnectBtn.disabled = true;
+        if (!silent) {
+          setStatus("", "已断开（可点“连接 / 开始”重开）");
+          kbdHint.hidden = true;
+        }
+      }
+
+      // Keyboard shortcut listener for direction-based actions (generic)
+      document.addEventListener("keydown", (e) => {
+        if (!latestFrame || !ws || ws.readyState !== WebSocket.OPEN) return;
+        const tag = (e.target && e.target.tagName || "").toLowerCase();
+        if (tag === "input" || tag === "textarea" || tag === "select") return;
+        const keyMap = {
+          ArrowUp: "up", w: "up", W: "up",
+          ArrowDown: "down", s: "down", S: "down",
+          ArrowLeft: "left", a: "left", A: "left",
+          ArrowRight: "right", d: "right", D: "right"
+        };
+        const dir = keyMap[e.key];
+        if (!dir) return;
+        const legal = (latestFrame.available_actions || []).find(
+          a => a.action === dir && (!a.params || Object.keys(a.params).length === 0)
+        );
+        if (legal) {
+          e.preventDefault();
+          sendAction(dir, {});
+        }
+      });
+
+      // Filter buttons
+      document.querySelectorAll(".filter-btn[data-filter]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          currentFilter = btn.dataset.filter;
+          document.querySelectorAll(".filter-btn[data-filter]").forEach(b => b.classList.remove("active"));
+          btn.classList.add("active");
+          renderIoLog();
+        });
+      });
+
+      clearLogBtn.addEventListener("click", () => {
+        ioEntries = [];
+        renderIoLog();
+      });
+
+      connectBtn.addEventListener("click", connect);
+      disconnectBtn.addEventListener("click", () => disconnect(false));
+
+      initApiMap();
+    })();
+  </script>
+</body>
+</html>

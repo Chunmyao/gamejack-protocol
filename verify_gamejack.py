@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import random
+import urllib.request
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
 
@@ -329,6 +330,17 @@ async def test_5_zero_edit_2048_adapter() -> None:
     # B. Run unmodified ai_driver --mock over live WebSocket until game finishes
     adapter = Game2048Adapter(goal=2048)
     async with running_server(game=adapter) as (server, uri):
+        # Verify the same port serves web_console.html over plain HTTP
+        http_url = f"http://127.0.0.1:{server.bound_port}/"
+        def _fetch_console() -> tuple[int, str]:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(http_url, timeout=5) as resp:
+                return resp.status, resp.read().decode("utf-8")
+
+        status_code, html = await asyncio.to_thread(_fetch_console)
+        assert status_code == 200
+        assert "GameJack" in html
+
         final_frame = await asyncio.wait_for(
             run_ai_driver(
                 uri=uri,

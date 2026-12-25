@@ -12,13 +12,18 @@ import asyncio
 import json
 import logging
 import secrets
-from typing import Any
+from pathlib import Path
+from typing import Any, Callable
 
 import websockets
 from websockets.asyncio.server import Server, ServerConnection
+from websockets.datastructures import Headers
+from websockets.http11 import Response
 
 from game_2048_adapter import Game2048Adapter
 from game_core import INITIAL_DICE, PROTOCOL_VERSION, LiarsDiceGame
+
+WEB_CONSOLE_PATH = Path(__file__).with_name("web_console.html")
 
 logging.basicConfig(
     level=logging.INFO,
@@ -37,15 +42,40 @@ class GameJackServer:
         port: int = 8765,
         initial_dice: int = INITIAL_DICE,
         game: Any | None = None,
+        game_factory: Callable[[], Any] | None = None,
     ) -> None:
         self.host = host
         self.port = port
-        self.game: Any = game or LiarsDiceGame(initial_dice=initial_dice)
+        self._game_factory = game_factory
+        self.game: Any = game or (
+            game_factory() if game_factory is not None else LiarsDiceGame(initial_dice=initial_dice)
+        )
         self._lock = asyncio.Lock()
         self._ws_server: Server | None = None
         self._connections: dict[str, ServerConnection] = {}  # seat_id -> ws
         self._token_to_seat: dict[str, str] = {}  # seat_token -> seat_id
         self._seat_to_token: dict[str, str] = {}  # seat_id -> seat_token
+
+    async def _process_request(self, _connection: ServerConnection, request: Any) -> Response | None:
+        """Serve web_console.html on plain HTTP requests to the same port."""
+        if request.headers.get("Upgrade", "").lower() == "websocket":
+            return None
+        path = request.path.split("?", 1)[0]
+        if path in ("/", "/index.html"):
+            if WEB_CONSOLE_PATH.is_file():
+                body = WEB_CONSOLE_PATH.read_bytes()
+                return Response(
+                    200,
+                    "OK",
+                    Headers([("Content-Type", "text/html; charset=utf-8")]),
+                    body,
+                )
+        return Response(
+            404,
+            "Not Found",
+            Headers([("Content-Type", "text/plain; charset=utf-8")]),
+            b"Not Found",
+        )
 
     @property
     def bound_port(self) -> int:
@@ -58,9 +88,12 @@ class GameJackServer:
             self._handle_client,
             self.host,
             self.port,
+            process_request=self._process_request,
         )
         logger.info(
-            "GameJack v0.1 服务端已启动: ws://%s:%d",
+            "GameJack v0.1 已启动 | 网页控制台: http://%s:%d/ | WebSocket: ws://%s:%d",
+            self.host,
+            self.bound_port,
             self.host,
             self.bound_port,
         )
@@ -198,17 +231,22 @@ class GameJackServer:
                 async with self._lock:
                     if self._connections.get(seat_id) is ws:
                         del self._connections[seat_id]
+                    if not self._connections and self._game_factory is not None:
+                        self.game = self._game_factory()
+                        self._token_to_seat.clear()
+                        self._seat_to_token.clear()
+                        logger.info("所有连接已断开，房间已自动重置。")
 
 
 async def _run_cli(host: str, port: int, game_name: str, initial_dice: int, goal: int) -> None:
     if game_name == "2048":
-        game: Any = Game2048Adapter(goal=goal)
+        factory: Callable[[], Any] = lambda: Game2048Adapter(goal=goal)
     elif game_name == "liars_dice":
-        game = LiarsDiceGame(initial_dice=initial_dice)
+        factory = lambda: LiarsDiceGame(initial_dice=initial_dice)
     else:
         raise ValueError(f"不支持的游戏: {game_name}")
 
-    server = GameJackServer(host=host, port=port, game=game)
+    server = GameJackServer(host=host, port=port, game_factory=factory)
     await server.start()
     try:
         await asyncio.Future()  # Run forever until Ctrl+C
