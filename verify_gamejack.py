@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import random
+import sys
 import urllib.request
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
@@ -427,6 +428,82 @@ async def test_6_spectator_mode() -> None:
         )
 
 
+async def test_7_mcp_bridge_e2e() -> None:
+    """MCP stdio bridge lets any MCP client discover tools, join, and play 2048."""
+    adapter = Game2048Adapter(goal=2048)
+    async with running_server(game=adapter) as (_server, uri):
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "mcp_bridge.py",
+            "--uri",
+            uri,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        assert proc.stdin is not None and proc.stdout is not None
+
+        async def rpc(req: dict[str, Any]) -> dict[str, Any]:
+            assert proc.stdin is not None and proc.stdout is not None
+            proc.stdin.write((json.dumps(req) + "\n").encode("utf-8"))
+            await proc.stdin.drain()
+            raw = await asyncio.wait_for(proc.stdout.readline(), timeout=10.0)
+            assert raw, "MCP bridge closed stdout unexpectedly"
+            return json.loads(raw.decode("utf-8"))
+
+        try:
+            init_resp = await rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+            assert init_resp["result"]["serverInfo"]["name"] == "gamejack-mcp"
+
+            list_resp = await rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+            tool_names = {t["name"] for t in list_resp["result"]["tools"]}
+            assert tool_names == {"gamejack_join", "gamejack_get_state", "gamejack_act", "gamejack_leave"}
+
+            join_resp = await rpc(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {"name": "gamejack_join", "arguments": {"name": "MCP-Agent"}},
+                }
+            )
+            assert join_resp["result"]["isError"] is False
+            join_data = json.loads(join_resp["result"]["content"][0]["text"])
+            assert join_data["frame"]["world"]["game"] == "2048"
+            legal_actions = join_data["available_actions"]
+            assert len(legal_actions) > 0
+
+            first_action = legal_actions[0]["action"]
+            act_resp = await rpc(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools/call",
+                    "params": {"name": "gamejack_act", "arguments": {"action": first_action, "params": {}}},
+                }
+            )
+            assert act_resp["result"]["isError"] is False
+            act_data = json.loads(act_resp["result"]["content"][0]["text"])
+            assert act_data["last_action"]["ok"] is True
+            assert act_data["frame"]["world"]["turn"] == 2
+
+            leave_resp = await rpc(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "tools/call",
+                    "params": {"name": "gamejack_leave", "arguments": {}},
+                }
+            )
+            assert leave_resp["result"]["isError"] is False
+        finally:
+            if proc.stdin is not None:
+                proc.stdin.close()
+            await asyncio.wait_for(proc.wait(), timeout=5.0)
+
+        print(f"PASS [7/7] MCP stdio 桥接测试 (initialize/tools/list/join/act '{first_action}'/leave 全部通过)")
+
+
 async def run_all() -> None:
     await test_1_anti_leak_view_isolation()
     await test_2_out_of_turn_and_illegal_input()
@@ -434,7 +511,8 @@ async def run_all() -> None:
     await test_4_full_end_to_end_match()
     await test_5_zero_edit_2048_adapter()
     await test_6_spectator_mode()
-    print("\nALL CHECKS PASSED (6/6) — GameJack v0.1 协议质检 100% 通过！")
+    await test_7_mcp_bridge_e2e()
+    print("\nALL CHECKS PASSED (7/7) — GameJack v0.1 协议质检 100% 通过！")
 
 
 if __name__ == "__main__":

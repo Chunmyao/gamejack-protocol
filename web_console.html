@@ -456,6 +456,222 @@
     .badge.sys { background: rgba(56, 189, 248, 0.14); color: var(--accent); border-color: rgba(56, 189, 248, 0.35); }
     .badge.muted { background: var(--surface-2); color: var(--muted); }
 
+    /* Spotlight ring for hover-to-highlight ("指哪亮哪") */
+    .spotlight {
+      outline: 2px solid var(--accent) !important;
+      outline-offset: 4px;
+      box-shadow: 0 0 0 6px rgba(56, 189, 248, 0.22), 0 0 24px rgba(56, 189, 248, 0.28) !important;
+      border-radius: 10px;
+      transition: box-shadow 0.18s ease, outline-color 0.18s ease;
+    }
+
+    /* Middle column: Visual Data-Flow Diagram */
+    .flow-diagram {
+      background: #0b1018;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .flow-top-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .flow-node {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 10px;
+      text-align: center;
+      transition: border-color 0.22s, box-shadow 0.22s, transform 0.15s;
+    }
+
+    .flow-node-title {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .flow-node-sub {
+      font-size: 10px;
+      color: var(--muted);
+      font-family: var(--mono);
+      margin-top: 2px;
+      line-height: 1.3;
+    }
+
+    .flow-node.hub {
+      background: linear-gradient(135deg, rgba(14, 165, 233, 0.16), rgba(99, 102, 241, 0.16));
+      border-color: rgba(56, 189, 248, 0.55);
+      padding: 10px 12px;
+    }
+
+    .flow-node.hub.pulse-in {
+      border-color: var(--in-fg);
+      box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.25);
+    }
+
+    .flow-node.hub.pulse-out {
+      border-color: var(--out-fg);
+      box-shadow: 0 0 0 3px rgba(251, 191, 36, 0.25);
+    }
+
+    .flow-node.hub.pulse-err {
+      border-color: var(--err-fg);
+      box-shadow: 0 0 0 3px rgba(248, 113, 113, 0.25);
+    }
+
+    .flow-node.engine {
+      background: var(--surface-2);
+      border-style: dashed;
+    }
+
+    .flow-arrows {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      gap: 14px;
+      font-size: 11px;
+      font-family: var(--mono);
+      color: var(--muted);
+      padding: 1px 0;
+    }
+
+    .flow-arrow-pill {
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-size: 10px;
+      font-weight: 700;
+      transition: transform 0.15s, box-shadow 0.2s, border-color 0.2s;
+    }
+
+    .flow-arrow-pill.in { color: var(--in-fg); border-color: var(--in-bd); background: var(--in-bg); }
+    .flow-arrow-pill.out { color: var(--out-fg); border-color: var(--out-bd); background: var(--out-bg); }
+    .flow-arrow-pill.active-pulse {
+      transform: scale(1.08);
+      box-shadow: 0 0 12px currentColor;
+    }
+
+    /* Interactive hover-to-highlight mapping cards */
+    .map-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 7px;
+    }
+
+    .map-card {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 7px 9px;
+      cursor: pointer;
+      transition: border-color 0.18s, background 0.18s, transform 0.1s;
+    }
+
+    .map-card:hover,
+    .map-card:focus-visible {
+      border-color: var(--accent);
+      background: rgba(56, 189, 248, 0.08);
+      transform: translateY(-1px);
+    }
+
+    .map-card-ui {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .map-card-src {
+      font-family: var(--mono);
+      font-size: 10px;
+      color: var(--accent);
+      margin-top: 2px;
+      word-break: break-word;
+    }
+
+    /* Compact side-by-side API Pill Grid */
+    .pill-groups {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .pill-col {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .pill-col-title {
+      font-size: 11px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .pill-col-title.in { color: var(--in-fg); }
+    .pill-col-title.out { color: var(--out-fg); }
+
+    .api-pill {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      transition: border-color 0.25s, box-shadow 0.25s;
+    }
+
+    .api-pill.flash-in {
+      border-color: var(--in-fg);
+      box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.28);
+    }
+
+    .api-pill.flash-out {
+      border-color: var(--out-fg);
+      box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.28);
+    }
+
+    .api-pill.flash-err {
+      border-color: var(--err-fg);
+      box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.28);
+    }
+
+    .api-pill-info {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .api-pill-zh {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .api-pill-code {
+      font-family: var(--mono);
+      font-size: 10px;
+      color: var(--muted);
+    }
+
     /* Middle column: API Map */
     .api-card {
       background: var(--bg);
@@ -695,27 +911,78 @@
       </div>
     </section>
 
-    <!-- Middle Column: API Overview (GJ vs GUI) -->
-    <section class="panel" aria-label="API 全景图">
+    <!-- Middle Column: Visual Data-Flow & API Overview -->
+    <section class="panel" aria-label="架构与 API 全景图">
       <div class="panel-header">
-        <h2>🔌 API 全景图（GJ vs GUI）</h2>
-        <span class="sub">区分输入 / 输出与归属</span>
+        <h2>🔌 一眼看懂：数据流 &amp; 接口关系</h2>
+        <span class="sub">悬停卡片可“指哪亮哪”</span>
       </div>
 
-      <div class="subhead">GJ 统一协议接口（共 5 条，AI / 语音 / 网页共用）</div>
-      <div id="gjApiList" style="display:flex;flex-direction:column;gap:8px;"></div>
+      <!-- Visual Data-Flow Architecture Diagram -->
+      <div class="flow-diagram" aria-label="GameJack 数据流图">
+        <div class="flow-top-row">
+          <div class="flow-node">
+            <div class="flow-node-title">🤖 AI / MCP Agent</div>
+            <div class="flow-node-sub">mcp_bridge.py (4工具)<br>join · get_state · act · leave</div>
+          </div>
+          <div class="flow-node">
+            <div class="flow-node-title">🖥️ 网页 GUI（你正在看）</div>
+            <div class="flow-node-sub">游玩：直连 GJ 协议<br>旁观：spectate 只读</div>
+          </div>
+        </div>
 
-      <div class="subhead">GUI 旁观专属接口（2 条，只读不动手）</div>
-      <div id="guiApiList" style="display:flex;flex-direction:column;gap:8px;"></div>
-      <div class="api-card">
-        <div class="api-desc">界面字段映射（来自 <code>semantic_frame</code>）：</div>
-        <ul class="mapping-list">
-          <li><span>棋盘画面</span><span>◀ world.board</span></li>
-          <li><span>私有手牌 / 对手</span><span>◀ self.private / world.opponents</span></li>
-          <li><span>按钮 / 输入框</span><span>◀ available_actions</span></li>
-          <li><span>事件播报条</span><span>◀ events</span></li>
-          <li><span>顶部摘要</span><span>◀ summary_text</span></li>
-        </ul>
+        <div class="flow-arrows" aria-hidden="true">
+          <span id="pulseInArrow" class="flow-arrow-pill in">▼ 输入 IN (发给游戏)</span>
+          <span id="pulseOutArrow" class="flow-arrow-pill out">▲ 输出 OUT (游戏发回)</span>
+        </div>
+
+        <div id="flowHubNode" class="flow-node hub">
+          <div class="flow-node-title">🔌 GJ 统一插孔（WebSocket :8765）</div>
+          <div class="flow-node-sub">同一端口，不区分人或 AI — 全靠 semantic_frame 和 semantic_action 交流</div>
+        </div>
+
+        <div class="flow-arrows" aria-hidden="true">
+          <span>⇅ 内部翻译适配器（Adapter）</span>
+        </div>
+
+        <div class="flow-node engine">
+          <div class="flow-node-title" id="flowEngineTitle">🎮 游戏引擎（2048 / 吹牛骰子）</div>
+          <div class="flow-node-sub">负责真实规则与暗牌隔离，客户端零写死逻辑</div>
+        </div>
+      </div>
+
+      <!-- Interactive "指哪亮哪" field mapping -->
+      <div class="subhead">指哪亮哪（鼠标放上去，左栏对应区域会发光 ✨）</div>
+      <div class="map-grid">
+        <button class="map-card" type="button" data-highlight="visualArea">
+          <div class="map-card-ui">🟩 棋盘 / 牌面</div>
+          <div class="map-card-src">◀ world.board / self.private</div>
+        </button>
+        <button class="map-card" type="button" data-highlight="actionsArea">
+          <div class="map-card-ui">🎛️ 操作按钮</div>
+          <div class="map-card-src">◀ available_actions</div>
+        </button>
+        <button class="map-card" type="button" data-highlight="eventsArea">
+          <div class="map-card-ui">📢 事件播报</div>
+          <div class="map-card-src">◀ events</div>
+        </button>
+        <button class="map-card" type="button" data-highlight="summaryBox,metricsRow">
+          <div class="map-card-ui">📊 顶部摘要</div>
+          <div class="map-card-src">◀ summary_text + world</div>
+        </button>
+      </div>
+
+      <!-- Compact side-by-side API Pills -->
+      <div class="subhead">全部接口一览（发消息时会实时闪烁 +1）</div>
+      <div class="pill-groups">
+        <div class="pill-col">
+          <div class="pill-col-title in">🟢 输入 IN（发给游戏）</div>
+          <div id="inApiList" style="display:flex;flex-direction:column;gap:6px;"></div>
+        </div>
+        <div class="pill-col">
+          <div class="pill-col-title out">🟠 输出 OUT（游戏发回）</div>
+          <div id="outApiList" style="display:flex;flex-direction:column;gap:6px;"></div>
+        </div>
       </div>
 
       <div class="subhead">当前游戏动态开放的动作（自动发现）</div>
@@ -750,13 +1017,13 @@
       const MAX_EVENTS = 30;
 
       const API_DEFS = [
-        { type: "join", dir: "in", group: "gj", label: "输入 Client→Server", desc: "敲门入座：报上昵称，申请加入当前游戏房间。" },
-        { type: "semantic_action", dir: "in", group: "gj", label: "输入 Client→Server", desc: "提交出招：携带门禁卡 seat_token、frame_id、动作名与参数。" },
-        { type: "joined", dir: "out", group: "gj", label: "输出 Server→Client", desc: "入座回执：返回座位号 seat_id、防伪门禁卡 seat_token 和协议版本。" },
-        { type: "semantic_frame", dir: "out", group: "gj", label: "输出 Server→Client", desc: "最新局势纸条：包含盘面、手牌、事件和当前所有合法动作表。" },
-        { type: "error", dir: "out", group: "gj", label: "输出 Server→Client", desc: "异常拦截：比如房间已满或握手消息格式错误时的提示。" },
-        { type: "spectate", dir: "in", group: "gui", label: "输入 Client→Server", desc: "申请旁观：不占玩家座位，仅订阅公开局势与 AI 动作。" },
-        { type: "spectating", dir: "out", group: "gui", label: "输出 Server→Client", desc: "旁观回执：确认进入只读旁观模式，不发放 seat_token。" }
+        { type: "join", dir: "in", group: "gj", zh: "敲门入座", desc: "报上昵称，申请加入当前游戏房间（GJ 通用）。" },
+        { type: "semantic_action", dir: "in", group: "gj", zh: "提交出招", desc: "携带门禁卡、frame_id 和动作参数（GJ 通用）。" },
+        { type: "spectate", dir: "in", group: "gui", zh: "申请旁观 (GUI)", desc: "不占座位，仅订阅公开局势与 AI 动作（只读）。" },
+        { type: "joined", dir: "out", group: "gj", zh: "入座回执", desc: "返回座位号和防伪门禁卡 seat_token（GJ 通用）。" },
+        { type: "semantic_frame", dir: "out", group: "gj", zh: "局势纸条", desc: "含盘面、手牌、事件和当前所有合法动作表（GJ 通用）。" },
+        { type: "spectating", dir: "out", group: "gui", zh: "旁观回执 (GUI)", desc: "确认进入只读旁观模式，不发门禁卡。" },
+        { type: "error", dir: "out", group: "gj", zh: "异常拦截", desc: "房间已满、格式错误或越权操作时的提示。" }
       ];
 
       const apiCounts = Object.fromEntries(API_DEFS.map(a => [a.type, 0]));
@@ -786,8 +1053,12 @@
       const actionsArea = document.getElementById("actionsArea");
       const kbdHint = document.getElementById("kbdHint");
       const eventsArea = document.getElementById("eventsArea");
-      const gjApiList = document.getElementById("gjApiList");
-      const guiApiList = document.getElementById("guiApiList");
+      const inApiList = document.getElementById("inApiList");
+      const outApiList = document.getElementById("outApiList");
+      const flowHubNode = document.getElementById("flowHubNode");
+      const pulseInArrow = document.getElementById("pulseInArrow");
+      const pulseOutArrow = document.getElementById("pulseOutArrow");
+      const flowEngineTitle = document.getElementById("flowEngineTitle");
       const dynamicActionsSchema = document.getElementById("dynamicActionsSchema");
       const ioLog = document.getElementById("ioLog");
       const ioCountLabel = document.getElementById("ioCountLabel");
@@ -809,26 +1080,26 @@
         statusText.textContent = text;
       }
 
-      // Build static GJ and GUI API cards
+      // Build compact side-by-side IN / OUT API pills
       function initApiMap() {
-        gjApiList.replaceChildren();
-        guiApiList.replaceChildren();
+        inApiList.replaceChildren();
+        outApiList.replaceChildren();
         for (const api of API_DEFS) {
-          const card = el("div", "api-card");
-          const head = el("div", "api-head");
-          const left = el("div", "badge-row");
-          left.appendChild(el("span", "api-name", api.type));
-          const badgeClass = api.type === "error" ? "badge err" : (api.dir === "in" ? "badge in" : "badge out");
-          left.appendChild(el("span", badgeClass, api.label));
+          const pill = el("div", "api-pill");
+          pill.title = api.desc;
+          const info = el("div", "api-pill-info");
+          info.append(
+            el("span", "api-pill-zh", api.zh),
+            el("span", "api-pill-code", api.type)
+          );
           const countEl = el("span", "api-count", "0");
-          head.append(left, countEl);
-          card.append(head, el("div", "api-desc", api.desc));
-          if (api.group === "gui") {
-            guiApiList.appendChild(card);
+          pill.append(info, countEl);
+          if (api.dir === "in") {
+            inApiList.appendChild(pill);
           } else {
-            gjApiList.appendChild(card);
+            outApiList.appendChild(pill);
           }
-          apiCardEls[api.type] = card;
+          apiCardEls[api.type] = pill;
           apiCountEls[api.type] = countEl;
         }
       }
@@ -837,15 +1108,44 @@
         if (!(msgType in apiCounts)) return;
         apiCounts[msgType] += 1;
         apiCountEls[msgType].textContent = String(apiCounts[msgType]);
-        const card = apiCardEls[msgType];
+        const pill = apiCardEls[msgType];
         const api = API_DEFS.find(a => a.type === msgType);
         const flashCls = msgType === "error" ? "flash-err" : (api.dir === "in" ? "flash-in" : "flash-out");
-        card.classList.remove("flash-in", "flash-out", "flash-err");
-        // Force reflow to restart highlight cleanly
-        void card.offsetWidth;
-        card.classList.add(flashCls);
-        setTimeout(() => card.classList.remove(flashCls), 450);
+        pill.classList.remove("flash-in", "flash-out", "flash-err");
+        void pill.offsetWidth;
+        pill.classList.add(flashCls);
+        setTimeout(() => pill.classList.remove(flashCls), 450);
+
+        // Pulse the central flow hub & arrow
+        const hubCls = msgType === "error" ? "pulse-err" : (api.dir === "in" ? "pulse-in" : "pulse-out");
+        flowHubNode.classList.remove("pulse-in", "pulse-out", "pulse-err");
+        void flowHubNode.offsetWidth;
+        flowHubNode.classList.add(hubCls);
+        setTimeout(() => flowHubNode.classList.remove(hubCls), 420);
+
+        const arrowEl = api.dir === "in" ? pulseInArrow : pulseOutArrow;
+        arrowEl.classList.remove("active-pulse");
+        void arrowEl.offsetWidth;
+        arrowEl.classList.add("active-pulse");
+        setTimeout(() => arrowEl.classList.remove("active-pulse"), 350);
       }
+
+      // Bind interactive "指哪亮哪" hover-to-highlight cards
+      document.querySelectorAll(".map-card[data-highlight]").forEach(card => {
+        const ids = card.dataset.highlight.split(",").map(s => s.trim()).filter(Boolean);
+        const activate = () => ids.forEach(id => {
+          const target = document.getElementById(id);
+          if (target) target.classList.add("spotlight");
+        });
+        const deactivate = () => ids.forEach(id => {
+          const target = document.getElementById(id);
+          if (target) target.classList.remove("spotlight");
+        });
+        card.addEventListener("mouseenter", activate);
+        card.addEventListener("mouseleave", deactivate);
+        card.addEventListener("focus", activate);
+        card.addEventListener("blur", deactivate);
+      });
 
       function formatTime(d) {
         return d.toTimeString().slice(0, 8) + "." + String(d.getMilliseconds()).padStart(3, "0");
@@ -1207,6 +1507,11 @@
 
       function handleSemanticFrame(frame) {
         latestFrame = frame;
+        if (frame.world && frame.world.game === "2048") {
+          flowEngineTitle.textContent = "🎮 游戏引擎（2048 · term2048）";
+        } else if (frame.world && frame.world.current_bid !== undefined) {
+          flowEngineTitle.textContent = "🎮 游戏引擎（吹牛骰子）";
+        }
         summaryBox.textContent = frame.summary_text || "（无摘要）";
         renderMetrics(frame);
         renderVisual(frame);
