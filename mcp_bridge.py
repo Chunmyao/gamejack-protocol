@@ -19,6 +19,7 @@ import asyncio
 import json
 import logging
 import os
+import secrets
 import sys
 from collections import deque
 from typing import Any
@@ -51,7 +52,11 @@ TOOLS: list[dict[str, Any]] = [
                 "name": {
                     "type": "string",
                     "description": "Optional display name for this AI agent (default: MCP-Agent).",
-                }
+                },
+                "uri": {
+                    "type": "string",
+                    "description": "Optional GameJack WebSocket URI override (e.g. ws://127.0.0.1:8766).",
+                },
             },
             "additionalProperties": False,
         },
@@ -87,10 +92,10 @@ TOOLS: list[dict[str, Any]] = [
                 },
                 "thought": {
                     "type": "string",
-                    "description": "Required: 1-2 short sentences explaining your reasoning for this move (shown live to spectators only, never sent to opponents).",
+                    "description": "Optional (used on v0.1 broadcast servers only; omitted on v0.2 servers).",
                 },
             },
-            "required": ["action", "thought"],
+            "required": ["action"],
             "additionalProperties": False,
         },
     },
@@ -176,7 +181,14 @@ class GameJackMCPBridge:
         self._seat_id: str | None = None
         self._latest_frame: dict[str, Any] | None = None
         self._events: deque[dict[str, Any]] = deque(maxlen=EVENT_WINDOW_SIZE)
+        self._unread_events: deque[dict[str, Any]] = deque(maxlen=60)
+        self._had_started_playing: bool = False
         self._frame_seq: int = 0
+        self._ack_seq: int = 0
+        self._last_ack: dict[str, Any] | None = None
+        self._last_seen_frame_id: int = -1
+        self._is_v02: bool = False
+        self._rules_summary: str | None = None
         self._frame_cond = asyncio.Condition()
         self._last_error: str | None = None
         self._closed: bool = False
@@ -194,13 +206,28 @@ class GameJackMCPBridge:
                 if mtype == "semantic_frame":
                     async with self._frame_cond:
                         self._latest_frame = msg
-                        for ev in msg.get("events") or []:
-                            self._events.append(ev)
+                        if (msg.get("world") or {}).get("status") == "playing":
+                            self._had_started_playing = True
+                        fid = msg.get("frame_id")
+                        is_dup = isinstance(fid, int) and fid == self._last_seen_frame_id
+                        if isinstance(fid, int):
+                            self._last_seen_frame_id = fid
+                        if not is_dup:
+                            for ev in msg.get("events") or []:
+                                self._events.append(ev)
+                                self._unread_events.append(ev)
                         self._frame_seq += 1
+                        self._frame_cond.notify_all()
+                elif mtype == "action_ack":
+                    async with self._frame_cond:
+                        self._last_ack = msg
+                        self._ack_seq += 1
                         self._frame_cond.notify_all()
                 elif mtype == "error":
                     async with self._frame_cond:
-                        self._last_error = str(msg.get("msg", "Unknown server error"))
+                        self._last_error = str(
+                            msg.get("detail") or msg.get("msg") or msg.get("error") or "Unknown server error"
+                        )
                         self._frame_cond.notify_all()
         except websockets.ConnectionClosed:
             logger.info("WebSocket connection closed.")
@@ -226,10 +253,26 @@ class GameJackMCPBridge:
         except TimeoutError:
             return self._latest_frame
 
+    async def _wait_for_ack(self, after_ack_seq: int, timeout: float = 5.0) -> dict[str, Any] | None:
+        async def _inner() -> dict[str, Any] | None:
+            async with self._frame_cond:
+                await self._frame_cond.wait_for(
+                    lambda: self._ack_seq > after_ack_seq or self._last_error is not None or self._closed
+                )
+                return self._last_ack if self._ack_seq > after_ack_seq else None
+
+        try:
+            return await asyncio.wait_for(_inner(), timeout=timeout)
+        except TimeoutError:
+            return None
+
     def _is_actionable(self, frame: dict[str, Any] | None) -> bool:
         if frame is None:
             return False
-        if (frame.get("world") or {}).get("status") == "finished":
+        world_status = (frame.get("world") or {}).get("status")
+        if world_status == "finished":
+            return True
+        if self._had_started_playing and world_status == "waiting":
             return True
         if (frame.get("last_action") or {}).get("ok") is False:
             return True
@@ -272,6 +315,7 @@ class GameJackMCPBridge:
         extra: dict[str, Any] | None = None,
         *,
         include_recent_events: bool = False,
+        drain_unread: bool = False,
     ) -> dict[str, Any]:
         frame = self._latest_frame
         if frame is None:
@@ -280,13 +324,28 @@ class GameJackMCPBridge:
                 payload.update(extra)
             return payload
 
-        world = frame.get("world") or {}
+        raw_world = frame.get("world")
+        if isinstance(raw_world, dict):
+            # Strip UI-only display translation maps so agents save tokens
+            world = {k: v for k, v in raw_world.items() if k != "labels"}
+        else:
+            world = raw_world or {}
+
+        last_action = frame.get("last_action")
+        if last_action is None and self._is_v02 and self._last_ack is not None:
+            last_action = {"ok": bool(self._last_ack.get("ok"))}
+            if self._last_ack.get("error"):
+                last_action["error"] = self._last_ack["error"]
+            if self._last_ack.get("detail"):
+                last_action["detail"] = self._last_ack["detail"]
+
         payload = {
             "seat_id": self._seat_id,
             "frame_id": frame.get("frame_id"),
             "status": world.get("status"),
+            "turn_phase": world.get("turn_phase"),
             "summary": frame.get("summary_text"),
-            "last_action": frame.get("last_action"),
+            "last_action": last_action,
             "world": world,
             "available_actions": self._compact_actions(frame.get("available_actions") or []),
         }
@@ -297,6 +356,13 @@ class GameJackMCPBridge:
         cur_events = frame.get("events") or []
         if include_recent_events:
             payload["recent_events_safe"] = format_events_safely(list(self._events))
+        elif drain_unread:
+            drained = list(self._unread_events)
+            self._unread_events.clear()
+            if drained:
+                payload["events_safe"] = format_events_safely(drained)
+            elif cur_events:
+                payload["events_safe"] = format_events_safely(cur_events)
         elif cur_events:
             payload["events_safe"] = format_events_safely(cur_events)
 
@@ -309,18 +375,26 @@ class GameJackMCPBridge:
             await self.tool_leave()
 
         name = str(args.get("name") or "MCP-Agent").strip() or "MCP-Agent"
+        target_uri = str(args.get("uri") or "").strip() or self.uri
         self._last_error = None
         self._events.clear()
+        self._unread_events.clear()
+        self._had_started_playing = False
         self._latest_frame = None
         self._frame_seq = 0
+        self._ack_seq = 0
+        self._last_ack = None
+        self._last_seen_frame_id = -1
+        self._is_v02 = False
+        self._rules_summary = None
 
         try:
-            ws = await websockets.connect(self.uri, proxy=None)
+            ws = await websockets.connect(target_uri, proxy=None)
         except Exception as exc:
-            return True, {"error": f"无法连接到 GameJack 服务端 ({self.uri}): {exc}"}
+            return True, {"error": f"无法连接到 GameJack 服务端 ({target_uri}): {exc}"}
 
         try:
-            await ws.send(json.dumps({"type": "join", "name": name}, ensure_ascii=False))
+            await ws.send(json.dumps({"type": "join", "protocol": "0.2", "name": name}, ensure_ascii=False))
             raw_ack = await asyncio.wait_for(ws.recv(), timeout=5.0)
             ack = json.loads(raw_ack)
         except Exception as exc:
@@ -329,11 +403,13 @@ class GameJackMCPBridge:
 
         if ack.get("type") != "joined":
             await ws.close()
-            return True, {"error": ack.get("msg") or f"无法加入房间: {ack}"}
+            return True, {"error": ack.get("detail") or ack.get("msg") or ack.get("error") or f"无法加入房间: {ack}"}
 
         self._ws = ws
         self._seat_token = ack["seat_token"]
         self._seat_id = ack["seat_id"]
+        self._is_v02 = str(ack.get("protocol", "")).startswith("0.")
+        self._rules_summary = ack.get("rules_summary") if isinstance(ack.get("rules_summary"), str) else None
         self._closed = False
         self._recv_task = asyncio.create_task(self._recv_loop(ws))
 
@@ -343,13 +419,15 @@ class GameJackMCPBridge:
             await self.tool_leave()
             return True, {"error": err}
 
-        extra: dict[str, Any] = {"protocol": ack.get("protocol")}
+        extra: dict[str, Any] = {"protocol": ack.get("protocol"), "uri": target_uri}
+        if self._rules_summary:
+            extra["rules_summary"] = self._rules_summary
         if not self._is_actionable(frame):
             frame, timed_out = await self._wait_until_actionable(timeout=60.0)
             if timed_out:
                 extra["waiting_for_opponent"] = True
 
-        return False, self._format_state_payload(extra)
+        return False, self._format_state_payload(extra, drain_unread=True)
 
     async def tool_get_state(self) -> tuple[bool, dict[str, Any]]:
         if self._ws is None and self._latest_frame is None:
@@ -365,6 +443,7 @@ class GameJackMCPBridge:
         assert self._ws is not None and self._seat_token is not None and self._latest_frame is not None
         self._last_error = None
         seq_before = self._frame_seq
+        ack_seq_before = self._ack_seq
         outbound: dict[str, Any] = {
             "type": "semantic_action",
             "seat_token": self._seat_token,
@@ -372,12 +451,25 @@ class GameJackMCPBridge:
             "action": action,
             "params": params,
         }
-        if isinstance(raw_thought, str) and raw_thought.strip():
+        if self._is_v02:
+            outbound["action_id"] = f"act_{secrets.token_hex(6)}"
+        elif isinstance(raw_thought, str) and raw_thought.strip():
             outbound["thought"] = raw_thought.strip()[:500]
         try:
             await self._ws.send(json.dumps(outbound, ensure_ascii=False))
         except Exception as exc:
             return False, None, f"发送动作失败: {exc}"
+
+        if self._is_v02:
+            ack = await self._wait_for_ack(ack_seq_before, timeout=5.0)
+            if ack is None:
+                return False, None, self._last_error or "等待 action_ack 超时"
+            if ack.get("ok") is False:
+                return False, self._latest_frame, None
+            frame = await self._wait_for_frame(after_seq=seq_before, timeout=5.0)
+            if frame is None and self._last_error:
+                return False, None, self._last_error
+            return True, frame, None
 
         frame = await self._wait_for_frame(after_seq=seq_before, timeout=5.0)
         if frame is None and self._last_error:
@@ -404,12 +496,12 @@ class GameJackMCPBridge:
         if err is not None:
             return True, {"error": err}
 
-        extra: dict[str, Any] = {}
+        extra: dict[str, Any] = {"action_accepted": ok}
         if ok and not self._is_actionable(frame):
             _frame, timed_out = await self._wait_until_actionable(timeout=60.0)
             if timed_out:
                 extra["waiting_for_opponent"] = True
-        return False, self._format_state_payload(extra or None)
+        return False, self._format_state_payload(extra, drain_unread=True)
 
     async def tool_wait_turn(self, args: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
         if self._ws is None or self._seat_token is None:
@@ -421,7 +513,7 @@ class GameJackMCPBridge:
             timeout_sec = 60
         _frame, timed_out = await self._wait_until_actionable(timeout=float(timeout_sec))
         extra: dict[str, Any] = {"waiting_for_opponent": True} if timed_out else {}
-        return False, self._format_state_payload(extra or None, include_recent_events=True)
+        return False, self._format_state_payload(extra or None, drain_unread=True)
 
     async def tool_act_batch(self, args: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
         if self._ws is None or self._seat_token is None:
@@ -469,7 +561,9 @@ class GameJackMCPBridge:
             if delay_ms > 0 and idx < len(moves) - 1:
                 await asyncio.sleep(delay_ms / 1000.0)
 
-        return False, self._format_state_payload({"executed": len(trace), "trace": trace})
+        return False, self._format_state_payload(
+            {"executed": len(trace), "trace": trace}, drain_unread=True
+        )
 
     async def tool_leave(self) -> tuple[bool, dict[str, Any]]:
         if self._recv_task is not None:

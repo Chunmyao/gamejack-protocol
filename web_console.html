@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>GameJack v0.1 — 通用游戏控制台 & API 全景图</title>
+  <title>GameJack 通用控制台 — 协议调试与观战</title>
   <style>
     :root {
       color-scheme: dark;
@@ -956,6 +956,76 @@
       font-weight: 600;
     }
 
+    /* Elite-Poker table & playing cards */
+    .poker-board {
+      background: radial-gradient(circle at 50% 45%, #124034, #0b241f);
+      border: 1px solid #2b6b57;
+      border-radius: 14px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .poker-pot-banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 700;
+      color: #ecfdf5;
+    }
+
+    .poker-cards-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .poker-card {
+      width: 42px;
+      height: 58px;
+      border-radius: 7px;
+      background: #f8fafc;
+      color: #0f172a;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 15px;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+      user-select: none;
+      letter-spacing: -0.5px;
+    }
+
+    .poker-card.red { color: #dc2626; }
+
+    .poker-card.hidden {
+      background: repeating-linear-gradient(
+        135deg,
+        #1e293b,
+        #1e293b 5px,
+        #334155 5px,
+        #334155 10px
+      );
+      color: #94a3b8;
+      border: 1px solid #475569;
+      font-size: 20px;
+    }
+
+    .poker-card.empty-slot {
+      background: rgba(15, 23, 42, 0.35);
+      border: 1px dashed rgba(148, 163, 184, 0.45);
+      color: transparent;
+      box-shadow: none;
+    }
+
+    .seat-card.folded { opacity: 0.55; }
+
     .thought-latest {
       background: rgba(168, 85, 247, 0.12) !important;
       border-color: rgba(192, 132, 252, 0.55) !important;
@@ -1002,7 +1072,7 @@
     <div class="brand">
       <div class="brand-mark">GJ</div>
       <div>
-        <h1>GameJack v0.1 控制台</h1>
+        <h1>GameJack 通用控制台</h1>
         <small>同一个 WebSocket 端口：既能玩游戏，又能看清所有 API 和输入输出</small>
       </div>
     </div>
@@ -1429,10 +1499,119 @@
         return el("div", "bid-banner empty", "当前暂无叫点，等待先手开叫...");
       }
 
+      function buildPokerCard(cardStr) {
+        if (!cardStr) return el("span", "poker-card empty-slot", "");
+        if (cardStr === "?") return el("span", "poker-card hidden", "🂠");
+        const isRed = cardStr.includes("♥") || cardStr.includes("♦");
+        return el("span", `poker-card${isRed ? " red" : ""}`, cardStr);
+      }
+
+      function buildPokerCardRow(cards, minSlots) {
+        const row = el("div", "poker-cards-row");
+        const list = Array.isArray(cards) ? cards : [];
+        const total = Math.max(list.length, minSlots || 0);
+        if (total === 0) {
+          row.appendChild(el("span", "seat-sub", "无底牌"));
+          return row;
+        }
+        for (let i = 0; i < total; i++) {
+          row.appendChild(buildPokerCard(list[i] || null));
+        }
+        return row;
+      }
+
+      function renderPokerTable(frame, world, selfObj) {
+        const wrap = el("div", "table-wrap");
+        const roundMap = { preflop: "翻牌前", flop: "翻牌", turn: "转牌", river: "河牌", showdown: "摊牌" };
+        const roundText = roundMap[world.round] || world.round || "preflop";
+
+        const board = el("div", "poker-board");
+        const potBanner = el("div", "poker-pot-banner");
+        potBanner.append(
+          el("span", "badge out", roundText),
+          el("span", "badge in", `底池: ${world.pot ?? 0}`),
+          el("span", "badge muted", `当前注: ${world.current_bet ?? 0}`)
+        );
+        board.append(potBanner, buildPokerCardRow(world.community_cards || [], 5));
+        if (world.status === "finished" && world.winner) {
+          board.appendChild(el("div", "bid-banner", `🏆 本局胜者：${world.winner}`));
+        }
+        wrap.appendChild(board);
+
+        const seats = el("div", "table-seats");
+        const isGod = Boolean(frame.god_view && Array.isArray(frame.god_view.players));
+
+        if (isGod) {
+          for (const p of frame.god_view.players) {
+            const isActive = world.active_seat && world.active_seat === p.id;
+            const card = el("div", `seat-card${isActive ? " active-turn" : ""}${p.folded ? " folded" : ""}`);
+            const head = el("div", "seat-head");
+            const title = (p.is_dealer ? "🟡D " : "") + (p.name || p.id);
+            head.appendChild(el("span", "seat-name", title));
+            const statusText = p.folded
+              ? "已弃牌"
+              : (p.is_all_in ? "ALL-IN" : (isActive ? "正在行动" : `${p.chips ?? 0} 筹码`));
+            const statusCls = p.folded ? "badge err" : (isActive ? "badge out" : "badge muted");
+            head.appendChild(el("span", statusCls, statusText));
+            card.append(
+              head,
+              el("div", "seat-sub", `${p.id} · 筹码 ${p.chips ?? 0} · 本轮已投 ${p.current_bet ?? 0}`),
+              buildPokerCardRow(p.hole_cards || [], 0)
+            );
+            const bubbles = buildSeatBubbles(p.id, true);
+            if (bubbles) card.appendChild(bubbles);
+            seats.appendChild(card);
+          }
+        } else {
+          const pub = selfObj.public || {};
+          const priv = selfObj.private || {};
+          const myActive = world.active_seat && world.active_seat === selfObj.id;
+          const myCard = el("div", `seat-card${myActive ? " active-turn" : ""}${pub.folded ? " folded" : ""}`);
+          const myHead = el("div", "seat-head");
+          myHead.appendChild(el("span", "seat-name", `${pub.is_dealer ? "🟡D " : ""}我 (${pub.name || selfObj.id || "self"})`));
+          myHead.appendChild(el("span", myActive ? "badge out" : "badge sys", myActive ? "轮到你" : `${pub.chips ?? 0} 筹码`));
+          myCard.append(
+            myHead,
+            el("div", "seat-sub", `筹码 ${pub.chips ?? 0} · 本轮已投 ${pub.current_bet ?? 0}`),
+            buildPokerCardRow(priv.hole_cards || [], 0)
+          );
+          const myBubbles = buildSeatBubbles(selfObj.id, false);
+          if (myBubbles) myCard.appendChild(myBubbles);
+          seats.appendChild(myCard);
+
+          for (const opp of (world.opponents || [])) {
+            const oppActive = world.active_seat && world.active_seat === opp.id;
+            const oppCard = el("div", `seat-card${oppActive ? " active-turn" : ""}${opp.folded ? " folded" : ""}`);
+            const oppHead = el("div", "seat-head");
+            oppHead.appendChild(el("span", "seat-name", `${opp.is_dealer ? "🟡D " : ""}${opp.name || opp.id}`));
+            const stText = opp.folded ? "已弃牌" : (opp.is_all_in ? "ALL-IN" : (oppActive ? "思考中" : `${opp.chips ?? 0} 筹码`));
+            oppHead.appendChild(el("span", opp.folded ? "badge err" : (oppActive ? "badge out" : "badge muted"), stText));
+            const backCount = opp.folded ? 0 : 2;
+            oppCard.append(
+              oppHead,
+              el("div", "seat-sub", `筹码 ${opp.chips ?? 0} · 本轮已投 ${opp.current_bet ?? 0}`),
+              buildPokerCardRow(Array(backCount).fill("?"), 0)
+            );
+            const oppBubbles = buildSeatBubbles(opp.id, false);
+            if (oppBubbles) oppCard.appendChild(oppBubbles);
+            seats.appendChild(oppCard);
+          }
+        }
+
+        wrap.appendChild(seats);
+        visualArea.appendChild(wrap);
+      }
+
       function renderVisual(frame) {
         visualArea.replaceChildren();
         const world = frame.world || {};
         const selfObj = frame.self || {};
+
+        // Texas Hold'em renderer (Elite-Poker bridge)
+        if (world.game === "elite_poker") {
+          renderPokerTable(frame, world, selfObj);
+          return;
+        }
 
         // Generic 2D grid renderer (e.g. 2048)
         if (
@@ -1525,8 +1704,132 @@
           return;
         }
 
-        // Generic private/public state cards fallback
+        // Generic private/public/world state cards fallback (zero game-specific branches)
         const wrap = el("div", "actions-wrap");
+
+        // Generic 2D god_view coordinate grid (strictly game-agnostic)
+        const formatLocalizedValue = (val, labelMap) => {
+          const map = (labelMap && typeof labelMap === "object") ? labelMap : {};
+          if (typeof val === "boolean") return val ? "是" : "否";
+          if (typeof val === "string") {
+            if (map[val]) return map[val];
+            const parts = val.split(" ");
+            if (parts.length === 2 && map[parts[0]] && map[parts[1]]) {
+              return `${map[parts[0]]} ${map[parts[1]]}`;
+            }
+            return val;
+          }
+          if (Array.isArray(val)) {
+            if (val.length === 0) return "无";
+            return val.map((item) => formatLocalizedValue(item, map)).join("、");
+          }
+          return JSON.stringify(val);
+        };
+
+        const gv = frame.god_view;
+        if (gv && typeof gv === "object" && !Array.isArray(gv.players)) {
+          const gvLabels = (gv.labels && typeof gv.labels === "object") ? gv.labels : {};
+          const size = gv.size;
+          if (typeof size === "number" && Number.isInteger(size) && size >= 2 && size <= 12) {
+            const isCoord = (v) =>
+              Array.isArray(v) &&
+              v.length === 2 &&
+              Number.isInteger(v[0]) &&
+              Number.isInteger(v[1]) &&
+              v[0] >= 0 &&
+              v[0] < size &&
+              v[1] >= 0 &&
+              v[1] < size;
+
+            const cells = Array.from({ length: size }, () =>
+              Array.from({ length: size }, () => [])
+            );
+            const scalars = [];
+            for (const [key, val] of Object.entries(gv)) {
+              if (key === "size" || key === "labels") continue;
+              if (isCoord(val)) {
+                cells[val[0]][val[1]].push(key);
+              } else if (Array.isArray(val) && val.length > 0 && val.every(isCoord)) {
+                for (const [r, c] of val) {
+                  cells[r][c].push(key);
+                }
+              } else {
+                scalars.push([key, val]);
+              }
+            }
+
+            const tagColor = (name) => {
+              let h = 0;
+              for (let i = 0; i < name.length; i++) {
+                h = (h * 31 + name.charCodeAt(i)) % 360;
+              }
+              return `hsl(${h}, 68%, 42%)`;
+            };
+
+            const gvCard = el("div", "state-card");
+            gvCard.appendChild(el("h3", "", "上帝视角全景（玩家不可见）"));
+            const grid = document.createElement("div");
+            grid.style.display = "grid";
+            grid.style.gridTemplateColumns = `repeat(${size}, minmax(48px, 1fr))`;
+            grid.style.gap = "6px";
+            grid.style.marginTop = "8px";
+
+            for (let r = 0; r < size; r++) {
+              for (let c = 0; c < size; c++) {
+                const tags = cells[r][c];
+                const hasPlayer = tags.some((t) => t.toLowerCase().includes("player"));
+                const cellDiv = document.createElement("div");
+                cellDiv.style.minHeight = "56px";
+                cellDiv.style.padding = "5px";
+                cellDiv.style.borderRadius = "8px";
+                cellDiv.style.display = "flex";
+                cellDiv.style.flexDirection = "column";
+                cellDiv.style.gap = "3px";
+                cellDiv.style.background = hasPlayer
+                  ? "rgba(56, 189, 248, 0.16)"
+                  : "rgba(255, 255, 255, 0.04)";
+                cellDiv.style.border = hasPlayer
+                  ? "2px solid #38bdf8"
+                  : "1px solid rgba(148, 163, 184, 0.28)";
+
+                const coordLbl = document.createElement("span");
+                coordLbl.textContent = `(${r},${c})`;
+                coordLbl.style.fontSize = "10px";
+                coordLbl.style.opacity = "0.55";
+                cellDiv.appendChild(coordLbl);
+
+                for (const t of tags) {
+                  const pill = document.createElement("span");
+                  pill.textContent = gvLabels[t] || t;
+                  pill.style.fontSize = "10px";
+                  pill.style.lineHeight = "1.2";
+                  pill.style.padding = "2px 4px";
+                  pill.style.borderRadius = "4px";
+                  pill.style.color = "#fff";
+                  pill.style.background = t.toLowerCase().includes("player")
+                    ? "#0284c7"
+                    : tagColor(t);
+                  pill.style.wordBreak = "break-word";
+                  cellDiv.appendChild(pill);
+                }
+                grid.appendChild(cellDiv);
+              }
+            }
+            gvCard.appendChild(grid);
+
+            if (scalars.length > 0) {
+              const kv = el("div", "kv-list");
+              kv.style.marginTop = "8px";
+              for (const [k, v] of scalars) {
+                kv.appendChild(el("div", "", `${gvLabels[k] || k}：${formatLocalizedValue(v, gvLabels)}`));
+              }
+              gvCard.appendChild(kv);
+            }
+            wrap.appendChild(gvCard);
+          }
+        }
+
+        const wLabels = (world.labels && typeof world.labels === "object") ? world.labels : {};
         const priv = selfObj.private || {};
         const privKeys = Object.keys(priv);
         if (privKeys.length > 0) {
@@ -1534,10 +1837,38 @@
           card.appendChild(el("h3", "", `我的私有状态（仅 ${selfObj.id || "self"} 可见）`));
           const list = el("div", "kv-list");
           for (const k of privKeys) {
-            list.appendChild(el("div", "", `${k}: ${JSON.stringify(priv[k])}`));
+            list.appendChild(el("div", "", `${wLabels[k] || k}：${formatLocalizedValue(priv[k], wLabels)}`));
           }
           card.appendChild(list);
           wrap.appendChild(card);
+        }
+
+        const pub = selfObj.public || {};
+        const pubKeys = Object.keys(pub);
+        if (pubKeys.length > 0) {
+          const card = el("div", "state-card");
+          card.appendChild(el("h3", "", "我的公开状态"));
+          const list = el("div", "kv-list");
+          for (const k of pubKeys) {
+            list.appendChild(el("div", "", `${wLabels[k] || k}：${formatLocalizedValue(pub[k], wLabels)}`));
+          }
+          card.appendChild(list);
+          wrap.appendChild(card);
+        }
+
+        const worldSkip = new Set(["status", "active_seat", "winner", "opponents", "current_bid", "labels"]);
+        const worldEntries = Object.entries(world).filter(
+          ([k, v]) => !worldSkip.has(k) && v !== null && v !== undefined
+        );
+        if (worldEntries.length > 0) {
+          const wCard = el("div", "state-card");
+          wCard.appendChild(el("h3", "", "世界状态快照"));
+          const list = el("div", "kv-list");
+          for (const [k, v] of worldEntries) {
+            list.appendChild(el("div", "", `${wLabels[k] || k}：${formatLocalizedValue(v, wLabels)}`));
+          }
+          wCard.appendChild(list);
+          wrap.appendChild(wCard);
         }
 
         if (world.current_bid !== undefined && world.current_bid !== null) {
@@ -1567,15 +1898,20 @@
       function renderMetrics(frame) {
         metricsRow.replaceChildren();
         const world = frame.world || {};
+        const isPoker = world.game === "elite_poker";
+        const statusZhMap = { playing: "进行中", waiting: "等待中", finished: "已结束" };
+        const statusDisplay = statusZhMap[world.status] ?? world.status;
         const pairs = [
-          ["frame", frame.frame_id],
-          ["状态", world.status],
-          ["步/手", world.turn],
+          ["帧号", frame.frame_id],
+          ["状态", statusDisplay],
+          ["步/手", world.turn ?? world.hand],
+          [isPoker ? "阶段" : "轮次", world.round],
+          ["底池", world.pot],
+          ["当前注", world.current_bet],
           ["分数", world.score],
           ["最大", world.max_tile],
           ["目标", world.goal],
           ["空位", world.empty_cells],
-          ["轮次", world.round],
           ["当前行动", world.active_seat]
         ];
         for (const [label, val] of pairs) {
@@ -1591,6 +1927,7 @@
         const msg = {
           type: "semantic_action",
           seat_token: seatToken,
+          action_id: "act_" + Math.random().toString(36).slice(2, 10),
           frame_id: latestFrame.frame_id,
           action: actionName,
           params: params || {}
@@ -1697,25 +2034,82 @@
               const inputId = `field_${act.action}_${key}`;
               const lbl = el("label", "", key + (sp.optional ? " (可选)" : ""));
               lbl.htmlFor = inputId;
-              const inp = document.createElement("input");
-              inp.id = inputId;
-              if (sp.type === "int") {
-                inp.type = "number";
-                inp.step = "1";
-                if (sp.min !== undefined) {
-                  inp.min = String(sp.min);
-                  inp.value = String(sp.min);
+              let ctrl;
+              if (sp.type === "enum") {
+                const wLabels = (frame.world && frame.world.labels && typeof frame.world.labels === "object") ? frame.world.labels : {};
+                const sel = document.createElement("select");
+                sel.id = inputId;
+                const vals = Array.isArray(sp.values) ? sp.values : [];
+                for (const v of vals) {
+                  const opt = document.createElement("option");
+                  opt.value = String(v);
+                  opt.textContent = wLabels[String(v)] || String(v);
+                  sel.appendChild(opt);
                 }
-                if (sp.max !== undefined) inp.max = String(sp.max);
-                inp.required = !sp.optional;
-                getters[key] = () => inp.value === "" ? undefined : parseInt(inp.value, 10);
+                sel.required = !sp.optional;
+                ctrl = sel;
+                getters[key] = () => sel.value === "" ? undefined : sel.value;
+              } else if (sp.type === "bool") {
+                const sel = document.createElement("select");
+                sel.id = inputId;
+                for (const [val, label] of [["true", "true (是)"], ["false", "false (否)"]]) {
+                  const opt = document.createElement("option");
+                  opt.value = val;
+                  opt.textContent = label;
+                  sel.appendChild(opt);
+                }
+                ctrl = sel;
+                getters[key] = () => sel.value === "true";
               } else {
-                inp.type = "text";
-                inp.placeholder = sp.optional ? "可留空" : "请输入";
-                inp.required = !sp.optional;
-                getters[key] = () => inp.value.trim() === "" ? undefined : inp.value.trim();
+                const inp = document.createElement("input");
+                inp.id = inputId;
+                if (sp.type === "int") {
+                  inp.type = "number";
+                  inp.step = "1";
+                  if (sp.min !== undefined) {
+                    inp.min = String(sp.min);
+                    inp.value = String(sp.min);
+                  }
+                  if (sp.max !== undefined) inp.max = String(sp.max);
+                  inp.required = !sp.optional;
+                  getters[key] = () => inp.value === "" ? undefined : parseInt(inp.value, 10);
+                } else if (sp.type === "float") {
+                  inp.type = "number";
+                  inp.step = "any";
+                  if (sp.min !== undefined) {
+                    inp.min = String(sp.min);
+                    inp.value = String(sp.min);
+                  }
+                  if (sp.max !== undefined) inp.max = String(sp.max);
+                  inp.required = !sp.optional;
+                  getters[key] = () => inp.value === "" ? undefined : parseFloat(inp.value);
+                } else if (sp.type === "int[]") {
+                  inp.type = "text";
+                  inp.placeholder = "逗号分隔整数，如 0,2";
+                  inp.required = !sp.optional;
+                  getters[key] = () => {
+                    const raw = inp.value.trim();
+                    if (!raw) return undefined;
+                    return raw.split(",").map(s => parseInt(s.trim(), 10)).filter(n => !Number.isNaN(n));
+                  };
+                } else if (sp.type === "string[]") {
+                  inp.type = "text";
+                  inp.placeholder = "逗号分隔文本";
+                  inp.required = !sp.optional;
+                  getters[key] = () => {
+                    const raw = inp.value.trim();
+                    if (!raw) return undefined;
+                    return raw.split(",").map(s => s.trim()).filter(Boolean);
+                  };
+                } else {
+                  inp.type = "text";
+                  inp.placeholder = sp.optional ? "可留空" : "请输入";
+                  inp.required = !sp.optional;
+                  getters[key] = () => inp.value.trim() === "" ? undefined : inp.value.trim();
+                }
+                ctrl = inp;
               }
-              grp.append(lbl, inp);
+              grp.append(lbl, ctrl);
               fieldsRow.appendChild(grp);
             }
             const submitBtn = el("button", "primary", "发送动作");
@@ -1841,7 +2235,9 @@
 
       function handleSemanticFrame(frame) {
         latestFrame = frame;
-        if (frame.world && frame.world.game === "2048") {
+        if (frame.world && frame.world.game === "elite_poker") {
+          flowEngineTitle.textContent = "🎮 游戏引擎（Elite-Poker · Node.js 德州扑克）";
+        } else if (frame.world && frame.world.game === "2048") {
           flowEngineTitle.textContent = "🎮 游戏引擎（2048 · term2048）";
         } else if (frame.world && frame.world.current_bid !== undefined) {
           flowEngineTitle.textContent = "🎮 游戏引擎（吹牛骰子）";
@@ -1891,9 +2287,11 @@
         setStatus("", "连接中...");
 
         ws.addEventListener("open", () => {
+          const reqSpecView =
+            new URLSearchParams(window.location.search).get("spectator_view") || "omniscient";
           const helloMsg = isSpectator
-            ? { type: "spectate", name: playerName }
-            : { type: "join", name: playerName };
+            ? { type: "spectate", protocol: "0.2", name: playerName, spectator_view: reqSpecView }
+            : { type: "join", protocol: "0.2", name: playerName };
           recordIo("in", helloMsg);
           ws.send(JSON.stringify(helloMsg));
         });
@@ -1911,15 +2309,26 @@
             seatId = payload.seat_id;
             isSpectator = false;
             setStatus("connected", `已连接 · ${seatId}`);
+            if (payload.rules_summary) {
+              renderEvents([{ urgency: "normal", trust: "system", text: `[规则] ${payload.rules_summary}` }]);
+            }
           } else if (payload.type === "spectating") {
             isSpectator = true;
-            setStatus("connected", "旁观中 · 只读");
+            const specViewMap = { omniscient: "上帝视角", public: "公开视角" };
+            const specViewZh = specViewMap[payload.spectator_view] || "只读";
+            setStatus("connected", `旁观中 · ${specViewZh}`);
             summaryBox.textContent = "已进入旁观模式，等待玩家或 AI 接入...";
             actionsArea.replaceChildren(el("div", "empty-hint", "👁️ 旁观模式（只看不动手）"));
+          } else if (payload.type === "action_ack") {
+            if (payload.ok === false) {
+              const errText = `动作被拒绝 [${payload.error || "error"}]: ${payload.detail || ""}`;
+              summaryBox.textContent = errText;
+              renderEvents([{ urgency: "interrupt", trust: "system", text: errText }]);
+            }
           } else if (payload.type === "semantic_frame") {
             handleSemanticFrame(payload);
           } else if (payload.type === "error") {
-            summaryBox.textContent = `服务端提示：${payload.msg || "未知错误"}`;
+            summaryBox.textContent = `服务端提示：${payload.detail || payload.msg || payload.error || "未知错误"}`;
           }
         });
 
@@ -2010,6 +2419,23 @@
       disconnectBtn.addEventListener("click", () => disconnect(false));
 
       initApiMap();
+
+      // Optional URL parameters for zero-terminal portal deep links
+      const params = new URLSearchParams(window.location.search);
+      const qName = params.get("name");
+      if (qName && qName.trim()) {
+        nameInput.value = qName.trim().slice(0, 32);
+      }
+      if (params.get("view") === "broadcast") {
+        document.body.classList.add("broadcast-mode");
+        broadcastBtn.textContent = "🛠️ 调试视图";
+      }
+      const qMode = params.get("mode");
+      if (qMode === "spectate") {
+        connect("spectate");
+      } else if (qMode === "play") {
+        connect("join");
+      }
     })();
   </script>
 </body>

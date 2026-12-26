@@ -147,6 +147,16 @@ class Game2048Adapter:
         self.frame_ids[seat_id] = self.frame_ids.get(seat_id, 0) + 1
         frame_id = self.frame_ids[seat_id]
 
+        available_actions = self._build_available_actions(seat_id)
+        if self.status == "waiting":
+            turn_phase = "waiting_for_players"
+        elif self.status == "finished":
+            turn_phase = "finished"
+        elif available_actions:
+            turn_phase = "your_turn"
+        else:
+            turn_phase = "waiting_for_opponent"
+
         return {
             "type": "semantic_frame",
             "protocol": PROTOCOL_VERSION,
@@ -163,6 +173,7 @@ class Game2048Adapter:
             "world": {
                 "game": "2048",
                 "status": self.status,
+                "turn_phase": turn_phase,
                 "turn": self.turn_num,
                 "active_seat": self.active_seat,
                 "winner": self.winner,
@@ -175,7 +186,7 @@ class Game2048Adapter:
             },
             "last_action": last_action,
             "events": events,
-            "available_actions": self._build_available_actions(seat_id),
+            "available_actions": available_actions,
         }
 
     def _reject(self, seat_id: str, msg: str) -> dict[str, dict[str, Any]]:

@@ -1,0 +1,1336 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GameJack 德州扑克 — 统一入口</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0f16;
+      --surface: #131a26;
+      --surface-2: #1b2433;
+      --border: #2a374c;
+      --text: #e8eef7;
+      --muted: #93a4bc;
+      --accent: #38bdf8;
+      --ok: #34d399;
+      --ok-bg: rgba(16, 185, 129, 0.14);
+      --warn: #fbbf24;
+      --warn-bg: rgba(245, 158, 11, 0.14);
+      --err: #f87171;
+      --err-bg: rgba(239, 68, 68, 0.14);
+      --purple: #c084fc;
+      --purple-bg: rgba(168, 85, 247, 0.14);
+      --radius: 14px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background:
+        radial-gradient(circle at 12% 0%, rgba(14, 165, 233, 0.12), transparent 36%),
+        radial-gradient(circle at 88% 4%, rgba(168, 85, 247, 0.12), transparent 34%),
+        var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .visually-hidden:where(:not(:focus-within, :active)) {
+      position: absolute !important;
+      clip-path: inset(50%) !important;
+      overflow: hidden !important;
+      width: 1px !important;
+      height: 1px !important;
+      margin: -1px !important;
+      padding: 0 !important;
+      border: 0 !important;
+      white-space: nowrap !important;
+    }
+
+    header.topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 16px 24px;
+      background: rgba(19, 26, 38, 0.9);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      backdrop-filter: blur(10px);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-icon {
+      width: 40px;
+      height: 40px;
+      border-radius: 10px;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(135deg, #0ea5e9, #8b5cf6);
+      font-weight: 800;
+      font-size: 18px;
+      color: #fff;
+      box-shadow: 0 4px 14px rgba(14, 165, 233, 0.35);
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 800;
+    }
+
+    .brand p {
+      margin: 0;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .header-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    main {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 24px 20px 48px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    /* Status bar */
+    .status-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+    }
+
+    .status-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--muted);
+    }
+
+    .pill .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #64748b;
+    }
+
+    .pill.up {
+      color: var(--ok);
+      border-color: rgba(52, 211, 153, 0.4);
+      background: var(--ok-bg);
+    }
+    .pill.up .dot { background: var(--ok); }
+
+    .pill.warn {
+      color: var(--warn);
+      border-color: rgba(251, 191, 36, 0.4);
+      background: var(--warn-bg);
+    }
+    .pill.warn .dot { background: var(--warn); }
+
+    .game-switcher {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* 3 main entry cards */
+    .portal-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    @media (max-width: 960px) {
+      .portal-grid { grid-template-columns: 1fr; }
+    }
+
+    .entry-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      transition: border-color 0.2s, transform 0.15s;
+    }
+
+    .entry-card:hover {
+      border-color: #3e5474;
+    }
+
+    .entry-card.human { border-top: 3px solid var(--ok); }
+    .entry-card.agent { border-top: 3px solid var(--accent); }
+    .entry-card.legacy { border-top: 3px solid var(--purple); }
+
+    .entry-icon {
+      font-size: 28px;
+      line-height: 1;
+    }
+
+    .entry-card h2 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 800;
+    }
+
+    .entry-card p {
+      margin: 0;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .hint-steps {
+      margin: 0;
+      padding: 10px 12px 10px 28px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      font-size: 12px;
+      color: #cbd5e1;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .card-footer {
+      margin-top: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    /* Buttons & links */
+    .btn,
+    a.btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-size: 14px;
+      font-weight: 700;
+      text-decoration: none;
+      cursor: pointer;
+      min-height: 44px;
+      transition: background 0.15s, border-color 0.15s, transform 0.08s;
+    }
+
+    .btn:hover:not(:disabled),
+    a.btn:hover {
+      background: #243247;
+      border-color: #466085;
+    }
+
+    .btn:active:not(:disabled) { transform: translateY(1px); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    .btn.primary {
+      background: #0284c7;
+      border-color: #38bdf8;
+      color: #fff;
+    }
+    .btn.primary:hover:not(:disabled) { background: #0369a1; }
+
+    .btn.green {
+      background: #059669;
+      border-color: #34d399;
+      color: #fff;
+    }
+    .btn.green:hover:not(:disabled) { background: #047857; }
+
+    .btn.purple {
+      background: #7e22ce;
+      border-color: #c084fc;
+      color: #fff;
+    }
+    .btn.purple:hover:not(:disabled) { background: #6b21a8; }
+
+    .btn.danger {
+      background: var(--err-bg);
+      border-color: rgba(248, 113, 113, 0.45);
+      color: #fca5a5;
+    }
+    .btn.danger:hover:not(:disabled) { background: rgba(239, 68, 68, 0.26); }
+
+    .btn.sm {
+      min-height: 34px;
+      padding: 5px 10px;
+      font-size: 12px;
+      border-radius: 8px;
+    }
+
+    /* Agent Config Section */
+    section.config-panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .panel-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 12px;
+    }
+
+    .panel-top h2 {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 800;
+    }
+
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .tab-btn {
+      min-height: 38px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .tab-btn[aria-selected="true"] {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #082f49;
+    }
+
+    .tab-panel[hidden] { display: none; }
+
+    /* Forms */
+    form.agent-form {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    fieldset.provider-group {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+      margin: 0;
+      background: var(--bg);
+    }
+
+    fieldset.provider-group legend {
+      padding: 0 6px;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--muted);
+    }
+
+    .radio-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    .radio-option {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .radio-option input[type="radio"] {
+      accent-color: var(--accent);
+      margin: 0;
+      width: 16px;
+      height: 16px;
+    }
+
+    .fields-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .field label {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .field .hint {
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .field input[type="text"],
+    .field input[type="password"],
+    .field input[type="number"],
+    .field input[type="url"],
+    .field select {
+      font: inherit;
+      font-size: max(1rem, 15px);
+      padding: 10px 12px;
+      min-height: 46px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      width: 100%;
+    }
+
+    .field input:is(:user-invalid, .user-invalid-fallback) {
+      border-color: var(--err);
+      background: rgba(239, 68, 68, 0.08);
+    }
+
+    .pw-row {
+      display: flex;
+      gap: 6px;
+      align-items: stretch;
+    }
+
+    .pw-row input { flex: 1; }
+
+    .checkbox-inline {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      color: #cbd5e1;
+      cursor: pointer;
+    }
+
+    .checkbox-inline input[type="checkbox"] {
+      accent-color: var(--accent);
+      width: 18px;
+      height: 18px;
+      margin: 0;
+    }
+
+    .form-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .status-banner {
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 13px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+    }
+    .status-banner.ok { border-color: rgba(52, 211, 153, 0.45); background: var(--ok-bg); color: #a7f3d0; }
+    .status-banner.err { border-color: rgba(248, 113, 113, 0.45); background: var(--err-bg); color: #fecaca; }
+
+    /* Agent list */
+    .agent-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .agent-card {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .agent-card-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .agent-name {
+      font-weight: 800;
+      font-size: 14px;
+    }
+
+    .agent-meta {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .agent-card-head .btn { margin-left: auto; }
+
+    pre.code-box {
+      margin: 0;
+      padding: 12px;
+      background: #080b11;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      font-family: var(--mono);
+      font-size: 12px;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      color: #dbeafe;
+    }
+
+    .code-block-card {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .code-block-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .code-block-head h3 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 700;
+    }
+
+    .stack-gap {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .empty-hint {
+      font-size: 13px;
+      color: var(--muted);
+      padding: 16px;
+      text-align: center;
+      border: 1px dashed var(--border);
+      border-radius: 10px;
+    }
+
+    /* Native modal dialog (modern-web-guidance compliant) */
+    dialog:modal {
+      overscroll-behavior: contain;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px;
+      max-width: 420px;
+      width: calc(100% - 32px);
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+    }
+
+    dialog::backdrop {
+      overflow: hidden;
+      overscroll-behavior: contain;
+      background: rgba(2, 6, 23, 0.72);
+      backdrop-filter: blur(4px);
+    }
+
+    dialog h1 {
+      margin: 0 0 8px;
+      font-size: 18px;
+    }
+
+    dialog p {
+      margin: 0 0 18px;
+      font-size: 14px;
+      color: var(--muted);
+    }
+
+    dialog .dialog-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+    }
+
+    .small-select {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 13px;
+      min-height: 36px;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon" aria-hidden="true">♠</div>
+      <div>
+        <h1>GameJack 德州扑克 · 统一入口</h1>
+        <p>免终端双击启动 · 人类牌桌 / AI 配置中心 / 保留上帝视角</p>
+      </div>
+    </div>
+    <div class="header-actions">
+      <button type="button" id="refreshBtn" class="btn sm">↻ 刷新状态</button>
+      <button type="button" id="shutdownOpenBtn" class="btn sm danger">⏹ 关闭全部服务</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- Live service strip + quick game switcher -->
+    <section class="status-strip" aria-label="服务状态与游戏切换">
+      <div class="status-pills" id="statusPills">
+        <span class="pill" id="pillGame"><span class="dot"></span>检测中...</span>
+        <span class="pill" id="pillEpBe"><span class="dot"></span>扑克后端 :3000</span>
+        <span class="pill" id="pillEpFe"><span class="dot"></span>React 牌桌 :5173</span>
+        <span class="pill" id="pillGj"><span class="dot"></span>GameJack :8765</span>
+      </div>
+      <div class="game-switcher">
+        <label for="gameSelect" class="visually-hidden">选择游戏</label>
+        <select id="gameSelect" class="small-select">
+          <option value="elite_poker">德州扑克（Elite-Poker 开源牌桌）</option>
+          <option value="liars_dice">吹牛骰子（双人暗牌）</option>
+          <option value="2048">2048（term2048 开源单人）</option>
+        </select>
+        <button type="button" id="switchGameBtn" class="btn sm primary">切换 / 启动</button>
+      </div>
+    </section>
+
+    <!-- Top-level 3-entry portal -->
+    <section class="portal-grid" aria-label="三大核心入口">
+      <!-- 1. Human Entry -->
+      <article class="entry-card human">
+        <div class="entry-icon" aria-hidden="true">🧑</div>
+        <h2>人类入口</h2>
+        <p id="humanDesc">进入炫酷的开源 React 德州扑克牌桌，和 AI 玩家同桌打牌。</p>
+        <ol class="hint-steps" id="humanSteps">
+          <li>先在下方点一次 <strong>「召唤 AI 上桌」</strong>（让 AI 建好房间）。</li>
+          <li>点下方按钮打开牌桌，输入昵称（15 字内）。</li>
+          <li>进入 <strong>GameJack Table</strong> → 点 <strong>Sit In</strong> → 点 <strong>Ready</strong> 开局！</li>
+        </ol>
+        <div class="card-footer">
+          <a id="humanEntryLink" class="btn green" href="http://127.0.0.1:5173/" target="_blank" rel="noopener">
+            打开德州扑克牌桌
+          </a>
+        </div>
+      </article>
+
+      <!-- 2. Agent Entry -->
+      <article class="entry-card agent">
+        <div class="entry-icon" aria-hidden="true">🤖</div>
+        <h2>Agent 入口与配置</h2>
+        <p>在这里直接配置 API Key（Gemini / OpenAI / DeepSeek / Ollama）、免费 Mock 或复制 MCP 配置给 Codex / Claude / Cursor。</p>
+        <ol class="hint-steps">
+          <li><strong>零成本体验</strong>：选「免费 Mock」直接一键召唤。</li>
+          <li><strong>真大模型</strong>：填入 API Key 与模型名，可选保存到本地 <code>.env</code>。</li>
+          <li><strong>MCP 接入</strong>：切到 MCP 标签页一键复制配置与防暂停提示词。</li>
+        </ol>
+        <div class="card-footer">
+          <button type="button" id="jumpAgentConfigBtn" class="btn primary">
+            配置并召唤 Agent ↓
+          </button>
+        </div>
+      </article>
+
+      <!-- 3. Preserved / Legacy Entry -->
+      <article class="entry-card legacy">
+        <div class="entry-icon" aria-hidden="true">👁️</div>
+        <h2>保留入口（旁观 / 原控制台）</h2>
+        <p>完整保留原有 GameJack 功能：上帝视角直播（全员底牌 + AI 心里话气泡）和三栏协议调试台。</p>
+        <ol class="hint-steps">
+          <li><strong>上帝视角直播</strong>：自动以只读旁观连入直播模式。</li>
+          <li><strong>原三栏控制台</strong>：查看原始 JSON、动态动作表和指哪亮哪数据流。</li>
+        </ol>
+        <div class="card-footer">
+          <a id="spectateLink" class="btn purple" href="http://127.0.0.1:8765/?mode=spectate&amp;view=broadcast" target="_blank" rel="noopener">
+            打开上帝视角直播
+          </a>
+          <a id="legacyConsoleLink" class="btn" href="http://127.0.0.1:8765/" target="_blank" rel="noopener">
+            打开原 GameJack 三栏控制台
+          </a>
+        </div>
+      </article>
+    </section>
+
+    <!-- Agent Configuration Center -->
+    <section class="config-panel" id="agentConfigSection" aria-labelledby="agentConfigHeading">
+      <div class="panel-top">
+        <h2 id="agentConfigHeading">🤖 Agent 配置中心</h2>
+        <div class="tabs" role="tablist" aria-label="Agent 接入方式">
+          <button type="button" class="tab-btn" role="tab" id="tab-api" aria-selected="true" aria-controls="panel-api">
+            直连 AI（API / Mock）
+          </button>
+          <button type="button" class="tab-btn" role="tab" id="tab-mcp" aria-selected="false" aria-controls="panel-mcp">
+            MCP（Codex / Claude / Cursor）
+          </button>
+          <button type="button" class="tab-btn" role="tab" id="tab-ws" aria-selected="false" aria-controls="panel-ws">
+            WebSocket / 盲人语音
+          </button>
+        </div>
+      </div>
+
+      <!-- Tab 1: Direct AI / API -->
+      <div id="panel-api" class="tab-panel stack-gap" role="tabpanel" aria-labelledby="tab-api">
+        <form id="spawnAgentForm" class="agent-form" aria-labelledby="agentConfigHeading">
+          <fieldset class="provider-group">
+            <legend>选择 AI 驱动方式</legend>
+            <div class="radio-row">
+              <label class="radio-option">
+                <input type="radio" name="mode" value="mock" checked>
+                免费 Mock（免 Key 立刻试玩）
+              </label>
+              <label class="radio-option">
+                <input type="radio" name="mode" value="gemini">
+                Gemini API
+              </label>
+              <label class="radio-option">
+                <input type="radio" name="mode" value="openai">
+                OpenAI / DeepSeek / Ollama 兼容
+              </label>
+            </div>
+          </fieldset>
+
+          <div class="fields-grid">
+            <div class="field">
+              <label for="agentName">AI 昵称</label>
+              <span class="hint" id="agentNameHint">Elite-Poker 最长 15 个字符，重名会自动加编号。</span>
+              <input type="text" id="agentName" name="name" value="AI-Poker" maxlength="32" required
+                autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="agentNameHint">
+            </div>
+
+            <div class="field">
+              <label for="agentDelay">思考停顿（秒）</label>
+              <span class="hint" id="agentDelayHint">建议 0.6~1.2 秒，方便在牌桌上看清动作。</span>
+              <input type="number" id="agentDelay" name="delay" value="0.8" min="0" max="10" step="0.1"
+                aria-describedby="agentDelayHint">
+            </div>
+          </div>
+
+          <div class="fields-grid" id="apiFieldsGroup" hidden>
+            <div class="field">
+              <label for="apiKey">API Key</label>
+              <span class="hint" id="apiKeyHint">留空时会自动使用已保存到本地 .env 的 Key。</span>
+              <div class="pw-row">
+                <input type="password" id="apiKey" name="api_key" autocomplete="off"
+                  autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="apiKeyHint"
+                  placeholder="粘贴你的 API Key">
+                <button type="button" id="toggleKeyBtn" class="btn sm" aria-pressed="false" aria-label="显示 API Key">
+                  显示
+                </button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="modelName">模型名称</label>
+              <span class="hint" id="modelHint">例如 gemini-2.5-flash 或 gpt-4o-mini。</span>
+              <input type="text" id="modelName" name="model" autocorrect="off" autocapitalize="none"
+                spellcheck="false" aria-describedby="modelHint" placeholder="使用默认模型">
+            </div>
+
+            <div class="field" id="baseUrlField" hidden>
+              <label for="baseUrl">Base URL（兼容地址）</label>
+              <span class="hint" id="baseUrlHint">OpenAI、DeepSeek、中转站或本地 Ollama 的 /v1 地址。</span>
+              <input type="url" id="baseUrl" name="base_url" autocorrect="off" autocapitalize="none"
+                spellcheck="false" aria-describedby="baseUrlHint" placeholder="https://api.openai.com/v1">
+            </div>
+          </div>
+
+          <label class="checkbox-inline" id="saveEnvWrap" hidden>
+            <input type="checkbox" id="saveEnv" name="save_env" checked>
+            同时将以上 API 配置保存到本地 <code>.env</code>（仅本机可读，已加入 .gitignore）
+          </label>
+
+          <div class="form-actions">
+            <button type="submit" id="spawnBtn" class="btn primary">🚀 召唤 AI 上桌</button>
+            <button type="button" id="saveEnvOnlyBtn" class="btn" hidden>💾 仅保存 API 配置</button>
+            <button type="button" id="stopAllAgentsBtn" class="btn danger">停止全部 AI</button>
+          </div>
+
+          <div id="agentFeedback" class="status-banner" role="status" aria-live="polite" hidden></div>
+        </form>
+
+        <div>
+          <h3 style="margin: 4px 0 10px; font-size: 14px; color: var(--muted);">已召唤的 AI 玩家</h3>
+          <div id="agentList" class="agent-list">
+            <div class="empty-hint">还没有召唤 AI 玩家，点击上方「召唤 AI 上桌」即可自动入座。</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: MCP -->
+      <div id="panel-mcp" class="tab-panel stack-gap" role="tabpanel" aria-labelledby="tab-mcp" hidden>
+        <div class="code-block-card">
+          <div class="code-block-head">
+            <h3>Codex CLI 配置（<code>~/.codex/config.toml</code>）</h3>
+            <button type="button" class="btn sm copy-btn" data-copy-target="codexTomlBox">📋 复制</button>
+          </div>
+          <pre id="codexTomlBox" class="code-box">加载中...</pre>
+        </div>
+
+        <div class="code-block-card">
+          <div class="code-block-head">
+            <h3>通用 MCP JSON（Claude Desktop / Cursor 等）</h3>
+            <button type="button" class="btn sm copy-btn" data-copy-target="genericJsonBox">📋 复制</button>
+          </div>
+          <pre id="genericJsonBox" class="code-box">加载中...</pre>
+        </div>
+
+        <div class="code-block-card">
+          <div class="code-block-head">
+            <h3 id="promptTitle">防暂停实战提示词（当前游戏）</h3>
+            <button type="button" class="btn sm copy-btn" data-copy-target="mcpPromptBox">📋 复制</button>
+          </div>
+          <pre id="mcpPromptBox" class="code-box">加载中...</pre>
+        </div>
+      </div>
+
+      <!-- Tab 3: WS / Voice -->
+      <div id="panel-ws" class="tab-panel stack-gap" role="tabpanel" aria-labelledby="tab-ws" hidden>
+        <div class="code-block-card">
+          <div class="code-block-head">
+            <h3>GameJack WebSocket 通用接口</h3>
+            <button type="button" class="btn sm copy-btn" data-copy-target="wsUriBox">📋 复制</button>
+          </div>
+          <pre id="wsUriBox" class="code-box">ws://127.0.0.1:8765</pre>
+        </div>
+
+        <div class="code-block-card">
+          <div class="code-block-head">
+            <h3>盲人无障碍语音外壳命令（<code>a11y_shell.py</code>）</h3>
+            <button type="button" class="btn sm copy-btn" data-copy-target="voiceCmdBox">📋 复制</button>
+          </div>
+          <pre id="voiceCmdBox" class="code-box">加载中...</pre>
+        </div>
+
+        <div class="code-block-card">
+          <div class="code-block-head">
+            <h3>直连 AI 命令行示例</h3>
+            <button type="button" class="btn sm copy-btn" data-copy-target="aiCmdBox">📋 复制</button>
+          </div>
+          <pre id="aiCmdBox" class="code-box">加载中...</pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="liveAnnouncer" class="visually-hidden" aria-live="polite"></div>
+
+  <!-- Native modal confirmation for shutdown (modern-web-guidance: dialog) -->
+  <dialog id="shutdownDialog" closedby="any" aria-labelledby="shutdownDialogTitle">
+    <h1 id="shutdownDialogTitle">确认关闭全部服务？</h1>
+    <p>将停止 Elite-Poker 牌桌、GameJack 桥接以及当前所有已召唤的 AI 玩家。之后随时双击桌面上的 GameJack-Poker.app 即可重新打开。</p>
+    <form method="dialog" class="dialog-actions">
+      <button type="submit" value="cancel" class="btn" autofocus>取消</button>
+      <button type="submit" value="confirm" class="btn danger">确认关闭</button>
+    </form>
+  </dialog>
+
+  <script>
+    (() => {
+      const state = {
+        status: null,
+        mcp: null,
+        env: { has_gemini_key: false, has_openai_key: false }
+      };
+
+      const $ = (id) => document.getElementById(id);
+      const pillGame = $("pillGame");
+      const pillEpBe = $("pillEpBe");
+      const pillEpFe = $("pillEpFe");
+      const pillGj = $("pillGj");
+      const gameSelect = $("gameSelect");
+      const switchGameBtn = $("switchGameBtn");
+      const humanEntryLink = $("humanEntryLink");
+      const humanDesc = $("humanDesc");
+      const humanSteps = $("humanSteps");
+      const spectateLink = $("spectateLink");
+      const legacyConsoleLink = $("legacyConsoleLink");
+      const agentList = $("agentList");
+      const agentFeedback = $("agentFeedback");
+      const spawnAgentForm = $("spawnAgentForm");
+      const spawnBtn = $("spawnBtn");
+      const saveEnvOnlyBtn = $("saveEnvOnlyBtn");
+      const saveEnvWrap = $("saveEnvWrap");
+      const apiFieldsGroup = $("apiFieldsGroup");
+      const baseUrlField = $("baseUrlField");
+      const apiKeyInput = $("apiKey");
+      const apiKeyHint = $("apiKeyHint");
+      const modelInput = $("modelName");
+      const modelHint = $("modelHint");
+      const baseUrlInput = $("baseUrl");
+      const toggleKeyBtn = $("toggleKeyBtn");
+      const liveAnnouncer = $("liveAnnouncer");
+      const shutdownDialog = $("shutdownDialog");
+
+      // Light-dismiss fallback for browsers without <dialog closedby>
+      if (!("closedBy" in HTMLDialogElement.prototype)) {
+        const outside = (e, dialog) => {
+          const r = dialog.getBoundingClientRect();
+          return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+        };
+        let pressedOutside = false;
+        shutdownDialog.addEventListener("pointerdown", (e) => { pressedOutside = outside(e, shutdownDialog); });
+        shutdownDialog.addEventListener("pointerup", (e) => {
+          if (pressedOutside && outside(e, shutdownDialog)) shutdownDialog.close();
+        });
+      }
+
+      const GAME_NAMES = {
+        elite_poker: "德州扑克 (Elite-Poker)",
+        liars_dice: "吹牛骰子",
+        "2048": "2048 (term2048)"
+      };
+
+      function showFeedback(msg, isError) {
+        agentFeedback.textContent = msg;
+        agentFeedback.className = `status-banner ${isError ? "err" : "ok"}`;
+        agentFeedback.hidden = false;
+      }
+
+      function announce(msg) {
+        liveAnnouncer.textContent = "";
+        setTimeout(() => { liveAnnouncer.textContent = msg; }, 50);
+      }
+
+      function setPill(el, up, label) {
+        el.className = `pill ${up ? "up" : ""}`;
+        el.replaceChildren();
+        const dot = document.createElement("span");
+        dot.className = "dot";
+        el.append(dot, document.createTextNode(label));
+      }
+
+      function selectedMode() {
+        const checked = spawnAgentForm.querySelector('input[name="mode"]:checked');
+        return checked ? checked.value : "mock";
+      }
+
+      function syncProviderUI() {
+        const mode = selectedMode();
+        const isApi = mode !== "mock";
+        apiFieldsGroup.hidden = !isApi;
+        saveEnvWrap.hidden = !isApi;
+        saveEnvOnlyBtn.hidden = !isApi;
+        baseUrlField.hidden = mode !== "openai";
+
+        if (mode === "gemini") {
+          apiKeyHint.textContent = state.env.has_gemini_key
+            ? "已检测到本地 .env 中存有 Gemini Key，留空可直接复用。"
+            : "请粘贴你的 Gemini API Key。";
+          modelHint.textContent = `留空默认：${state.env.gemini_model || "gemini-2.5-flash"}`;
+          modelInput.placeholder = state.env.gemini_model || "gemini-2.5-flash";
+        } else if (mode === "openai") {
+          apiKeyHint.textContent = state.env.has_openai_key
+            ? "已检测到本地 .env 中存有 OpenAI 兼容 Key，留空可直接复用。"
+            : "请粘贴你的 Key（本地 Ollama 可随意填如 ollama）。";
+          modelHint.textContent = `留空默认：${state.env.openai_model || "gpt-4o-mini"}`;
+          modelInput.placeholder = state.env.openai_model || "gpt-4o-mini";
+          baseUrlInput.placeholder = state.env.openai_base_url || "https://api.openai.com/v1";
+        }
+      }
+
+      function renderHumanEntry(data) {
+        const game = data.active_game || "elite_poker";
+        const urls = data.urls || {};
+        spectateLink.href = urls.spectate_broadcast || "http://127.0.0.1:8765/?mode=spectate&view=broadcast";
+        legacyConsoleLink.href = urls.debug_console || "http://127.0.0.1:8765/";
+
+        humanSteps.replaceChildren();
+        const addStep = (text) => {
+          const li = document.createElement("li");
+          li.textContent = text;
+          humanSteps.appendChild(li);
+        };
+
+        if (game === "elite_poker") {
+          humanDesc.textContent = "进入开源 React 德州扑克牌桌（:5173），与 AI 玩家同桌实时打牌。";
+          humanEntryLink.textContent = "打开德州扑克牌桌";
+          humanEntryLink.href = urls.human_poker || "http://127.0.0.1:5173/";
+          addStep("先在下方点「召唤 AI 上桌」（让 AI 自动建好房间）。");
+          addStep("打开牌桌，输入昵称（15 字以内）。");
+          addStep("点进 GameJack Table → 点 Sit In → 点 Ready 开局！");
+        } else if (game === "liars_dice") {
+          humanDesc.textContent = "进入《吹牛骰子》网页对战视图，自动入座与 AI 斗智嘴炮。";
+          humanEntryLink.textContent = "打开吹牛骰子开始玩";
+          humanEntryLink.href = urls.human_gamejack || "http://127.0.0.1:8765/?mode=play";
+          addStep("打开页面会自动连入房间入座。");
+          addStep("在下方召唤 1 个 AI 即可自动开局。");
+        } else {
+          humanDesc.textContent = "进入开源 term2048 网页棋盘，使用方向键或按钮直接游玩。";
+          humanEntryLink.textContent = "打开 2048 开始玩";
+          humanEntryLink.href = urls.human_gamejack || "http://127.0.0.1:8765/?mode=play";
+          addStep("打开页面后可用方向键或 WASD 直接滑动。");
+          addStep("也可以召唤 AI 自己打，同时点保留入口看直播。");
+        }
+      }
+
+      function renderAgents(agents) {
+        agentList.replaceChildren();
+        if (!Array.isArray(agents) || agents.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "empty-hint";
+          empty.textContent = "还没有召唤 AI 玩家，点击上方「召唤 AI 上桌」即可自动入座。";
+          agentList.appendChild(empty);
+          return;
+        }
+        for (const a of agents) {
+          const card = document.createElement("div");
+          card.className = "agent-card";
+          const head = document.createElement("div");
+          head.className = "agent-card-head";
+
+          const pill = document.createElement("span");
+          pill.className = `pill ${a.running ? "up" : "warn"}`;
+          const dot = document.createElement("span");
+          dot.className = "dot";
+          pill.append(dot, document.createTextNode(a.running ? "运行中" : `已退出(${a.exit_code ?? "?"})`));
+
+          const nameEl = document.createElement("span");
+          nameEl.className = "agent-name";
+          nameEl.textContent = a.name;
+
+          const meta = document.createElement("span");
+          meta.className = "agent-meta";
+          meta.textContent = `${a.mode} · ${a.model} · PID ${a.pid}`;
+
+          const stopBtn = document.createElement("button");
+          stopBtn.type = "button";
+          stopBtn.className = "btn sm danger";
+          stopBtn.textContent = "停止";
+          stopBtn.addEventListener("click", async () => {
+            await fetch("/api/agents/stop", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ agent_id: a.id })
+            });
+            refreshStatus();
+          });
+
+          head.append(pill, nameEl, meta, stopBtn);
+          card.appendChild(head);
+
+          if (Array.isArray(a.logs) && a.logs.length > 0) {
+            const details = document.createElement("details");
+            const summary = document.createElement("summary");
+            summary.style.cursor = "pointer";
+            summary.style.fontSize = "12px";
+            summary.style.color = "var(--accent)";
+            summary.textContent = `查看最近日志（${a.logs.length} 条）`;
+            const pre = document.createElement("pre");
+            pre.className = "code-box";
+            pre.style.marginTop = "6px";
+            pre.textContent = a.logs.slice(-12).join("\n");
+            details.append(summary, pre);
+            card.appendChild(details);
+          }
+
+          agentList.appendChild(card);
+        }
+      }
+
+      function updatePromptForActiveGame() {
+        if (!state.mcp) return;
+        const g = (state.status && state.status.active_game) || "elite_poker";
+        const prompts = state.mcp.prompts || {};
+        $("promptTitle").textContent = `防暂停实战提示词（${GAME_NAMES[g] || g}）`;
+        $("mcpPromptBox").textContent = prompts[g] || prompts.elite_poker || "";
+      }
+
+      async function refreshStatus() {
+        try {
+          const resp = await fetch("/api/status", { cache: "no-store" });
+          const data = await resp.json();
+          if (!data.ok) return;
+          state.status = data;
+          state.env = data.env || state.env;
+
+          const svc = data.services || {};
+          const g = data.active_game;
+          setPill(pillGame, Boolean(g), g ? `当前：${GAME_NAMES[g] || g}` : "未启动游戏");
+          setPill(pillEpBe, Boolean(svc.elite_backend && svc.elite_backend.running), `扑克后端 :${svc.elite_backend?.port ?? 3000}`);
+          setPill(pillEpFe, Boolean(svc.elite_frontend && svc.elite_frontend.running), `React 牌桌 :${svc.elite_frontend?.port ?? 5173}`);
+          setPill(pillGj, Boolean(svc.gamejack_server && svc.gamejack_server.running), `GameJack :${svc.gamejack_server?.port ?? 8765}`);
+
+          if (g && document.activeElement !== gameSelect) {
+            gameSelect.value = g;
+          }
+          renderHumanEntry(data);
+          renderAgents(data.agents || []);
+          syncProviderUI();
+          updatePromptForActiveGame();
+        } catch {
+          setPill(pillGame, false, "控制服务未连接");
+        }
+      }
+
+      async function loadMcpConfig() {
+        try {
+          const resp = await fetch("/api/config/mcp", { cache: "no-store" });
+          const data = await resp.json();
+          if (!data.ok) return;
+          state.mcp = data;
+          $("codexTomlBox").textContent = data.codex_toml || "";
+          $("genericJsonBox").textContent = data.generic_json || "";
+          $("wsUriBox").textContent = data.ws_uri || "";
+          $("voiceCmdBox").textContent = data.voice_cmd || "";
+          $("aiCmdBox").textContent = data.ai_driver_mock_cmd || "";
+          updatePromptForActiveGame();
+        } catch {
+          $("codexTomlBox").textContent = "获取配置失败，请点击刷新状态重试。";
+        }
+      }
+
+      // Tabs
+      const tabBtns = Array.from(document.querySelectorAll(".tab-btn"));
+      const tabPanels = Array.from(document.querySelectorAll(".tab-panel"));
+      tabBtns.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const targetId = btn.getAttribute("aria-controls");
+          tabBtns.forEach((b) => b.setAttribute("aria-selected", String(b === btn)));
+          tabPanels.forEach((p) => { p.hidden = p.id !== targetId; });
+        });
+      });
+
+      // Provider radio changes
+      spawnAgentForm.querySelectorAll('input[name="mode"]').forEach((r) => {
+        r.addEventListener("change", syncProviderUI);
+      });
+
+      // Show/hide API key
+      toggleKeyBtn.addEventListener("click", () => {
+        const shown = apiKeyInput.type === "text";
+        apiKeyInput.type = shown ? "password" : "text";
+        toggleKeyBtn.setAttribute("aria-pressed", String(!shown));
+        toggleKeyBtn.textContent = shown ? "显示" : "隐藏";
+      });
+
+      // Spawn AI
+      spawnAgentForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (!spawnAgentForm.checkValidity()) {
+          spawnAgentForm.reportValidity();
+          return;
+        }
+        spawnBtn.disabled = true;
+        agentFeedback.hidden = true;
+        try {
+          const payload = {
+            name: $("agentName").value.trim(),
+            mode: selectedMode(),
+            delay: parseFloat($("agentDelay").value || "0.8"),
+            api_key: apiKeyInput.value.trim(),
+            model: modelInput.value.trim(),
+            base_url: baseUrlInput.value.trim(),
+            save_env: $("saveEnv").checked
+          };
+          const resp = await fetch("/api/agents/spawn", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload)
+          });
+          const data = await resp.json();
+          if (!resp.ok || !data.ok) {
+            showFeedback(data.error || "召唤失败，请检查参数。", true);
+          } else {
+            showFeedback(`已召唤「${data.agent.name}」(${data.agent.mode} · ${data.agent.model}) 上桌！`, false);
+            apiKeyInput.value = "";
+            await refreshStatus();
+          }
+        } catch (err) {
+          showFeedback(`请求出错：${err.message}`, true);
+        } finally {
+          spawnBtn.disabled = false;
+        }
+      });
+
+      // Save env only
+      saveEnvOnlyBtn.addEventListener("click", async () => {
+        const mode = selectedMode();
+        const payload = mode === "gemini"
+          ? { gemini_api_key: apiKeyInput.value.trim(), gemini_model: modelInput.value.trim() }
+          : {
+              openai_api_key: apiKeyInput.value.trim(),
+              openai_model: modelInput.value.trim(),
+              openai_base_url: baseUrlInput.value.trim()
+            };
+        const resp = await fetch("/api/env/save", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        const data = await resp.json();
+        if (data.ok) {
+          state.env = data.env;
+          apiKeyInput.value = "";
+          syncProviderUI();
+          showFeedback("API 配置已保存到本地 .env！", false);
+        }
+      });
+
+      // Stop all agents
+      $("stopAllAgentsBtn").addEventListener("click", async () => {
+        await fetch("/api/agents/stop", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ all: true })
+        });
+        showFeedback("已停止全部由控制台召唤的 AI 玩家。", false);
+        refreshStatus();
+      });
+
+      // Game switcher
+      switchGameBtn.addEventListener("click", async () => {
+        switchGameBtn.disabled = true;
+        switchGameBtn.textContent = "启动中...";
+        try {
+          const resp = await fetch("/api/game/start", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ game: gameSelect.value })
+          });
+          const data = await resp.json();
+          if (!resp.ok || !data.ok) {
+            showFeedback(data.error || "切换游戏失败。", true);
+          } else {
+            showFeedback(`已切换到：${GAME_NAMES[gameSelect.value] || gameSelect.value}`, false);
+          }
+          await refreshStatus();
+        } finally {
+          switchGameBtn.disabled = false;
+          switchGameBtn.textContent = "切换 / 启动";
+        }
+      });
+
+      // Jump to agent config
+      $("jumpAgentConfigBtn").addEventListener("click", () => {
+        $("agentConfigSection").scrollIntoView({ behavior: "smooth", block: "start" });
+        $("agentName").focus();
+      });
+
+      // Copy buttons
+      document.querySelectorAll(".copy-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const target = $(btn.dataset.copyTarget);
+          if (!target) return;
+          const orig = btn.textContent;
+          try {
+            await navigator.clipboard.writeText(target.textContent);
+            btn.textContent = "✅ 已复制";
+            announce("已复制到剪贴板");
+          } catch {
+            btn.textContent = "请手动选中复制";
+          }
+          setTimeout(() => { btn.textContent = orig; }, 1600);
+        });
+      });
+
+      // Shutdown dialog
+      $("shutdownOpenBtn").addEventListener("click", () => {
+        shutdownDialog.showModal();
+      });
+      shutdownDialog.addEventListener("close", async () => {
+        const choice = shutdownDialog.returnValue;
+        shutdownDialog.returnValue = "";
+        if (choice !== "confirm") return;
+        try {
+          await fetch("/api/shutdown", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({})
+          });
+        } catch {
+          // Expected if server exits right away
+        }
+        setPill(pillGame, false, "全部服务已关闭");
+        setPill(pillEpBe, false, "扑克后端 :3000");
+        setPill(pillEpFe, false, "React 牌桌 :5173");
+        setPill(pillGj, false, "GameJack :8765");
+        showFeedback("全部服务已安全关闭，可以直接关掉这个网页。", false);
+      });
+
+      $("refreshBtn").addEventListener("click", refreshStatus);
+
+      // Initial load + polite polling
+      refreshStatus();
+      loadMcpConfig();
+      setInterval(() => {
+        if (!document.hidden) refreshStatus();
+      }, 2500);
+    })();
+  </script>
+</body>
+</html>

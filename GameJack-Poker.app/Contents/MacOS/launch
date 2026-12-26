@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+PROJECT_DIR="$(cd "$(dirname "$0")/../../.." && pwd)"
+HUB_URL="http://127.0.0.1:8760/"
+STATUS_URL="http://127.0.0.1:8760/api/status"
+LOG_FILE="$PROJECT_DIR/.gamejack_launcher.log"
+PYTHON_BIN="$PROJECT_DIR/.venv/bin/python"
+
+if [[ ! -x "$PYTHON_BIN" ]]; then
+  PYTHON_BIN="$(command -v python3 || true)"
+fi
+
+if ! /usr/bin/curl -fsS --max-time 1 "$STATUS_URL" >/dev/null 2>&1; then
+  cd "$PROJECT_DIR"
+  nohup "$PYTHON_BIN" "$PROJECT_DIR/launcher.py" --auto-start elite_poker >>"$LOG_FILE" 2>&1 </dev/null &
+  for _ in $(seq 1 40); do
+    if /usr/bin/curl -fsS --max-time 1 "$STATUS_URL" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.2
+  done
+fi
+
+/usr/bin/open "$HUB_URL"
