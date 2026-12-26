@@ -2,7 +2,15 @@
 
 本文档记录 **GameJack (`gamejack-protocol`)** 协议规范与参考实现的重要变更。
 
-## 2026-12-27
+## 2026-12-27 — 断线自动重连 / `interrupt` 急停 / `compact` 精简模式
+
+### Added
+- **mcp_bridge.py**：
+  - 新增断线自动重连（`_ensure_connected`）：在 `tool_get_state` / `tool_act` / `tool_act_batch` / `tool_wait_turn` 发现连接断开时，优先尝试携 `seat_token` 顶号重连，失败则自动重新入座。
+  - 新增 `tool_act_batch()` `interrupt` 急停：当某一步返回包含 `urgency == "interrupt"` 的事件时，立即以 `stopped_reason = "interrupt"` 中止剩余队列。
+  - `gamejack_join` 新增可选 `compact: bool` 参数（默认 `false`）：开启后若 `world` 已含 `grid`，自动省略冗余的 `world.entities` 以节省 Token。
+
+## 2026-12-27 — `456ef09`
 
 ### Changed
 - **mcp_bridge.py（`tool_act_batch` 过场等待与安全中止）**：

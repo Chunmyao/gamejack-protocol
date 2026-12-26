@@ -57,6 +57,10 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "string",
                     "description": "Optional GameJack WebSocket URI override (e.g. ws://127.0.0.1:8766).",
                 },
+                "compact": {
+                    "type": "boolean",
+                    "description": "Optional compact mode: omit redundant world.entities when world.grid is present to save tokens (default: false).",
+                },
             },
             "additionalProperties": False,
         },
@@ -192,6 +196,9 @@ class GameJackMCPBridge:
         self._frame_cond = asyncio.Condition()
         self._last_error: str | None = None
         self._closed: bool = False
+        self._last_join_name: str | None = None
+        self._last_join_uri: str | None = None
+        self._compact: bool = False
 
     async def _recv_loop(self, ws: ClientConnection) -> None:
         try:
@@ -330,7 +337,12 @@ class GameJackMCPBridge:
         raw_world = frame.get("world")
         if isinstance(raw_world, dict):
             # Strip UI-only display translation maps so agents save tokens
-            world = {k: v for k, v in raw_world.items() if k != "labels"}
+            omit_entities = self._compact and "grid" in raw_world and "entities" in raw_world
+            world = {
+                k: v
+                for k, v in raw_world.items()
+                if k != "labels" and not (omit_entities and k == "entities")
+            }
         else:
             world = raw_world or {}
 
@@ -373,12 +385,79 @@ class GameJackMCPBridge:
             payload.update(extra)
         return payload
 
+    async def _connect_and_join(
+        self,
+        target_uri: str,
+        name: str,
+        resume_token: str | None = None,
+    ) -> tuple[dict[str, Any] | None, ClientConnection | None, str | None]:
+        try:
+            ws = await websockets.connect(target_uri, proxy=None)
+        except Exception as exc:
+            return None, None, f"无法连接到 GameJack 服务端 ({target_uri}): {exc}"
+
+        join_msg: dict[str, Any] = {"type": "join", "protocol": "0.2", "name": name}
+        if resume_token:
+            join_msg["seat_token"] = resume_token
+        try:
+            await ws.send(json.dumps(join_msg, ensure_ascii=False))
+            raw_ack = await asyncio.wait_for(ws.recv(), timeout=5.0)
+            ack = json.loads(raw_ack)
+        except Exception as exc:
+            await ws.close()
+            return None, None, f"握手失败: {exc}"
+
+        if ack.get("type") != "joined":
+            await ws.close()
+            err = ack.get("detail") or ack.get("msg") or ack.get("error") or f"无法加入房间: {ack}"
+            return ack, None, str(err)
+        return ack, ws, None
+
+    async def _ensure_connected(self) -> str | None:
+        if self._ws is not None and not self._closed:
+            return None
+        if not self._last_join_uri:
+            return "尚未加入房间，请先调用 gamejack_join。"
+
+        name = self._last_join_name or "MCP-Agent"
+        ack, ws, err = await self._connect_and_join(self._last_join_uri, name, resume_token=self._seat_token)
+        if ws is None and self._seat_token:
+            # Fallback to fresh join if previous seat_token is no longer valid (e.g. game restarted)
+            ack, ws, err = await self._connect_and_join(self._last_join_uri, name, resume_token=None)
+        if ws is None or ack is None:
+            return f"自动重连失败: {err}"
+
+        if self._recv_task is not None:
+            self._recv_task.cancel()
+            try:
+                await self._recv_task
+            except asyncio.CancelledError:
+                pass
+            self._recv_task = None
+
+        self._ws = ws
+        self._seat_token = ack["seat_token"]
+        self._seat_id = ack["seat_id"]
+        self._is_v02 = str(ack.get("protocol", "")).startswith("0.")
+        self._rules_summary = ack.get("rules_summary") if isinstance(ack.get("rules_summary"), str) else self._rules_summary
+        self._last_error = None
+        self._closed = False
+        self._frame_seq = 0
+        self._ack_seq = 0
+        self._last_ack = None
+        self._recv_task = asyncio.create_task(self._recv_loop(ws))
+        await self._wait_for_frame(after_seq=0, timeout=5.0)
+        return None
+
     async def tool_join(self, args: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
         if self._ws is not None:
             await self.tool_leave()
 
         name = str(args.get("name") or "MCP-Agent").strip() or "MCP-Agent"
         target_uri = str(args.get("uri") or "").strip() or self.uri
+        self._compact = bool(args.get("compact", False))
+        self._last_join_name = name
+        self._last_join_uri = target_uri
         self._last_error = None
         self._events.clear()
         self._unread_events.clear()
@@ -391,22 +470,9 @@ class GameJackMCPBridge:
         self._is_v02 = False
         self._rules_summary = None
 
-        try:
-            ws = await websockets.connect(target_uri, proxy=None)
-        except Exception as exc:
-            return True, {"error": f"无法连接到 GameJack 服务端 ({target_uri}): {exc}"}
-
-        try:
-            await ws.send(json.dumps({"type": "join", "protocol": "0.2", "name": name}, ensure_ascii=False))
-            raw_ack = await asyncio.wait_for(ws.recv(), timeout=5.0)
-            ack = json.loads(raw_ack)
-        except Exception as exc:
-            await ws.close()
-            return True, {"error": f"握手失败: {exc}"}
-
-        if ack.get("type") != "joined":
-            await ws.close()
-            return True, {"error": ack.get("detail") or ack.get("msg") or ack.get("error") or f"无法加入房间: {ack}"}
+        ack, ws, err = await self._connect_and_join(target_uri, name, resume_token=None)
+        if ws is None or ack is None:
+            return True, {"error": err or f"无法连接到 GameJack 服务端 ({target_uri})"}
 
         self._ws = ws
         self._seat_token = ack["seat_token"]
@@ -433,8 +499,9 @@ class GameJackMCPBridge:
         return False, self._format_state_payload(extra, drain_unread=True)
 
     async def tool_get_state(self) -> tuple[bool, dict[str, Any]]:
-        if self._ws is None and self._latest_frame is None:
-            return True, {"error": "尚未连接 GameJack，请先调用 gamejack_join。"}
+        reconn_err = await self._ensure_connected()
+        if reconn_err is not None and self._latest_frame is None:
+            return True, {"error": reconn_err}
         return False, self._format_state_payload(include_recent_events=True)
 
     async def _send_single_action(
@@ -481,8 +548,9 @@ class GameJackMCPBridge:
         return ok, frame, None
 
     async def tool_act(self, args: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
-        if self._ws is None or self._seat_token is None:
-            return True, {"error": "尚未加入房间，请先调用 gamejack_join。"}
+        reconn_err = await self._ensure_connected()
+        if reconn_err is not None:
+            return True, {"error": reconn_err}
         if self._latest_frame is None:
             return True, {"error": "尚未收到 semantic_frame，请先调用 gamejack_get_state。"}
 
@@ -507,8 +575,9 @@ class GameJackMCPBridge:
         return False, self._format_state_payload(extra, drain_unread=True)
 
     async def tool_wait_turn(self, args: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
-        if self._ws is None or self._seat_token is None:
-            return True, {"error": "尚未加入房间，请先调用 gamejack_join。"}
+        reconn_err = await self._ensure_connected()
+        if reconn_err is not None:
+            return True, {"error": reconn_err}
         raw_timeout = args.get("timeout_sec", 60)
         try:
             timeout_sec = max(1, min(180, int(raw_timeout)))
@@ -519,8 +588,9 @@ class GameJackMCPBridge:
         return False, self._format_state_payload(extra or None, drain_unread=True)
 
     async def tool_act_batch(self, args: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
-        if self._ws is None or self._seat_token is None:
-            return True, {"error": "尚未加入房间，请先调用 gamejack_join。"}
+        reconn_err = await self._ensure_connected()
+        if reconn_err is not None:
+            return True, {"error": reconn_err}
         if self._latest_frame is None:
             return True, {"error": "尚未收到 semantic_frame，请先调用 gamejack_get_state。"}
 
@@ -580,6 +650,12 @@ class GameJackMCPBridge:
                 frame, _ = await self._wait_until_actionable(timeout=15.0)
                 stopped_reason = "transition"
                 break
+            if ok and any(
+                isinstance(ev, dict) and ev.get("urgency") == "interrupt"
+                for ev in ((frame or {}).get("events") or [])
+            ):
+                stopped_reason = "interrupt"
+                break
             if not ok or frame_world.get("status") == "finished":
                 stopped_reason = "action_rejected" if not ok else "finished"
                 break
@@ -609,6 +685,7 @@ class GameJackMCPBridge:
 
         self._seat_token = None
         self._seat_id = None
+        self._last_join_uri = None
         self._closed = True
         return False, {"left": True, "uri": self.uri}
 
