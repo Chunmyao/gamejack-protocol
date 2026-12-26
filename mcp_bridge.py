@@ -542,7 +542,7 @@ class GameJackMCPBridge:
                 break
             cur_world = cur.get("world") or {}
             if cur_world.get("status") == "waiting" and cur_world.get("mode") == "transition":
-                cur, _ = await self._wait_until_actionable(timeout=5.0)
+                cur, _ = await self._wait_until_actionable(timeout=15.0)
                 if cur is None:
                     break
                 cur_world = cur.get("world") or {}
@@ -577,8 +577,9 @@ class GameJackMCPBridge:
             trace.append({"step": idx + 1, "action": action_name, "ok": ok})
             frame_world = (frame or {}).get("world") or {}
             if ok and frame_world.get("status") == "waiting" and frame_world.get("mode") == "transition":
-                frame, _ = await self._wait_until_actionable(timeout=5.0)
-                frame_world = (frame or {}).get("world") or {}
+                frame, _ = await self._wait_until_actionable(timeout=15.0)
+                stopped_reason = "transition"
+                break
             if not ok or frame_world.get("status") == "finished":
                 stopped_reason = "action_rejected" if not ok else "finished"
                 break

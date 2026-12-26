@@ -2,6 +2,13 @@
 
 本文档记录 **GameJack (`gamejack-protocol`)** 协议规范与参考实现的重要变更。
 
+## 2026-12-27
+
+### Changed
+- **mcp_bridge.py（`tool_act_batch` 过场等待与安全中止）**：
+  - 将 `tool_act_batch()` 中遇到 `world.status == "waiting"` 且 `world.mode == "transition"` 时的等待超时从 `5.0s` 提升至 `15.0s`，避免较长切关动画提前超时。
+  - 在批量执行某一步后若进入过场动画（`transition`），等待新状态就绪后以 `stopped_reason = "transition"` 安全中止剩余动作，避免在新关卡/重开后盲目继续执行旧路线。
+
 ## 2026-12-27 — `c29e811`
 
 ### Added
