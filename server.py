@@ -339,11 +339,13 @@ class GameJackServer:
                         params=msg.get("params", {}),
                     )
                     if ok:
+                        thought_tag = " [含思考]" if clean_thought else ""
                         logger.info(
-                            "动作生效 [%s]: %s %s",
+                            "动作生效 [%s]: %s %s%s",
                             seat_id,
                             msg.get("action"),
                             msg.get("params", {}),
+                            thought_tag,
                         )
                         observed: dict[str, Any] = {
                             "from": seat_id,
@@ -379,7 +381,8 @@ class GameJackServer:
                     if self._connections.get(seat_id) is ws:
                         del self._connections[seat_id]
                         if self._game_factory is not None and (
-                            not self._connections or getattr(self.game, "status", None) == "playing"
+                            not self._connections
+                            or getattr(self.game, "status", None) in ("playing", "finished")
                         ):
                             stale_players = list(self._connections.values())
                             spec_notice = list(self._spectators)

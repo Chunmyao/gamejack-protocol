@@ -87,10 +87,10 @@ TOOLS: list[dict[str, Any]] = [
                 },
                 "thought": {
                     "type": "string",
-                    "description": "Optional brief reasoning for why you chose this action (visible only to spectators).",
+                    "description": "Required: 1-2 short sentences explaining your reasoning for this move (shown live to spectators only, never sent to opponents).",
                 },
             },
-            "required": ["action"],
+            "required": ["action", "thought"],
             "additionalProperties": False,
         },
     },
@@ -114,7 +114,10 @@ TOOLS: list[dict[str, Any]] = [
                         "properties": {
                             "action": {"type": "string"},
                             "params": {"type": "object"},
-                            "thought": {"type": "string"},
+                            "thought": {
+                                "type": "string",
+                                "description": "Strongly recommended: 1 short sentence explaining why you chose this move (visible only to spectators).",
+                            },
                         },
                         "required": ["action"],
                         "additionalProperties": False,

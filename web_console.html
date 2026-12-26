@@ -955,6 +955,12 @@
       font-size: 13px;
       font-weight: 600;
     }
+
+    .thought-latest {
+      background: rgba(168, 85, 247, 0.12) !important;
+      border-color: rgba(192, 132, 252, 0.55) !important;
+      box-shadow: 0 0 14px rgba(192, 132, 252, 0.18);
+    }
   </style>
 </head>
 <body>
@@ -1003,18 +1009,18 @@
       </div>
 
       <div>
+        <div class="subhead" style="margin-bottom:6px;">🧠 AI 思考过程（仅旁观可见，绝不发给对手）</div>
+        <div id="thoughtArea" class="event-list" aria-live="polite">
+          <div class="empty-hint">旁观 AI 对局时，这里会实时展示它每一步为什么这么选。</div>
+        </div>
+      </div>
+
+      <div>
         <div class="subhead" style="margin-bottom:6px;">可用操作（来自 <code>available_actions</code>）</div>
         <div id="actionsArea" class="actions-wrap">
           <div class="empty-hint">暂无可执行动作</div>
         </div>
         <div id="kbdHint" class="kbd-hint" style="margin-top:6px;" hidden>提示：可用键盘方向键（↑ ↓ ← →）或 WASD 直接操作。</div>
-      </div>
-
-      <div>
-        <div class="subhead" style="margin-bottom:6px;">🧠 AI 思考过程（仅旁观可见，绝不发给对手）</div>
-        <div id="thoughtArea" class="event-list" aria-live="polite">
-          <div class="empty-hint">旁观 AI 对局时，这里会实时展示它每一步为什么这么选。</div>
-        </div>
       </div>
 
       <div>
@@ -1739,8 +1745,8 @@
           thoughtArea.appendChild(el("div", "empty-hint", "旁观 AI 对局时，这里会实时展示它每一步为什么这么选。"));
           return;
         }
-        for (const item of thoughtHistory) {
-          const card = el("div", "event-item urgency-normal");
+        thoughtHistory.forEach((item, idx) => {
+          const card = el("div", `event-item urgency-normal${idx === 0 ? " thought-latest" : ""}`);
           card.style.borderLeftColor = "#c084fc";
           const badges = el("div", "badge-row");
           badges.append(
@@ -1750,7 +1756,7 @@
           );
           card.append(badges, el("div", "", item.thought));
           thoughtArea.appendChild(card);
-        }
+        });
       }
 
       function handleSemanticFrame(frame) {
