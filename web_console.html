@@ -904,6 +904,13 @@
       </div>
 
       <div>
+        <div class="subhead" style="margin-bottom:6px;">🧠 AI 思考过程（仅旁观可见，绝不发给对手）</div>
+        <div id="thoughtArea" class="event-list" aria-live="polite">
+          <div class="empty-hint">旁观 AI 对局时，这里会实时展示它每一步为什么这么选。</div>
+        </div>
+      </div>
+
+      <div>
         <div class="subhead" style="margin-bottom:6px;">最近事件（来自 <code>events</code>）</div>
         <div id="eventsArea" class="event-list" aria-live="polite">
           <div class="empty-hint">等待事件推送...</div>
@@ -970,6 +977,10 @@
           <div class="map-card-ui">📊 顶部摘要</div>
           <div class="map-card-src">◀ summary_text + world</div>
         </button>
+        <button class="map-card" type="button" data-highlight="thoughtArea" style="grid-column: 1 / -1;">
+          <div class="map-card-ui">🧠 AI 思考过程（仅旁观可见）</div>
+          <div class="map-card-src">◀ observed_action.thought</div>
+        </button>
       </div>
 
       <!-- Compact side-by-side API Pills -->
@@ -1015,6 +1026,7 @@
     (() => {
       const MAX_IO_LOGS = 100;
       const MAX_EVENTS = 30;
+      const MAX_THOUGHTS = 20;
 
       const API_DEFS = [
         { type: "join", dir: "in", group: "gj", zh: "敲门入座", desc: "报上昵称，申请加入当前游戏房间（GJ 通用）。" },
@@ -1038,6 +1050,7 @@
       let currentFilter = "all";
       let ioEntries = [];
       let eventHistory = [];
+      let thoughtHistory = [];
 
       // DOM refs
       const wsUrlInput = document.getElementById("wsUrlInput");
@@ -1052,6 +1065,7 @@
       const visualArea = document.getElementById("visualArea");
       const actionsArea = document.getElementById("actionsArea");
       const kbdHint = document.getElementById("kbdHint");
+      const thoughtArea = document.getElementById("thoughtArea");
       const eventsArea = document.getElementById("eventsArea");
       const inApiList = document.getElementById("inApiList");
       const outApiList = document.getElementById("outApiList");
@@ -1162,7 +1176,8 @@
           const p = payload.params && Object.keys(payload.params).length
             ? " " + JSON.stringify(payload.params)
             : " (无参数)";
-          return `frame#${payload.frame_id} 执行 ${payload.action}${p}`;
+          const th = payload.thought ? " (含思考)" : "";
+          return `frame#${payload.frame_id} 执行 ${payload.action}${p}${th}`;
         }
         if (t === "semantic_frame") {
           const la = payload.last_action || {};
@@ -1172,7 +1187,7 @@
           const actCount = Array.isArray(actList) ? actList.length : 0;
           const okText = la.ok === false ? "✗ 拒绝" : "✓ 正常";
           const obs = payload.observed_action
-            ? ` | 刚执行: ${payload.observed_action.action}`
+            ? ` | 刚执行: ${payload.observed_action.action}${payload.observed_action.thought ? " (含思考)" : ""}`
             : "";
           return `frame#${payload.frame_id} | ${okText}: ${la.msg ?? ""}${obs} | 可选动作: ${actCount}`;
         }
@@ -1505,6 +1520,37 @@
         }
       }
 
+      function renderThoughts(observed) {
+        if (observed && typeof observed.thought === "string" && observed.thought.trim()) {
+          thoughtHistory.unshift({
+            from: observed.from || "AI",
+            action: observed.action || "?",
+            thought: observed.thought.trim(),
+            time: formatTime(new Date())
+          });
+          if (thoughtHistory.length > MAX_THOUGHTS) {
+            thoughtHistory = thoughtHistory.slice(0, MAX_THOUGHTS);
+          }
+        }
+        thoughtArea.replaceChildren();
+        if (thoughtHistory.length === 0) {
+          thoughtArea.appendChild(el("div", "empty-hint", "旁观 AI 对局时，这里会实时展示它每一步为什么这么选。"));
+          return;
+        }
+        for (const item of thoughtHistory) {
+          const card = el("div", "event-item urgency-normal");
+          card.style.borderLeftColor = "#c084fc";
+          const badges = el("div", "badge-row");
+          badges.append(
+            el("span", "badge speech", `🧠 ${item.from}`),
+            el("span", "badge in", `选了: ${item.action}`),
+            el("span", "io-time", item.time)
+          );
+          card.append(badges, el("div", "", item.thought));
+          thoughtArea.appendChild(card);
+        }
+      }
+
       function handleSemanticFrame(frame) {
         latestFrame = frame;
         if (frame.world && frame.world.game === "2048") {
@@ -1516,6 +1562,7 @@
         renderMetrics(frame);
         renderVisual(frame);
         renderActions(frame);
+        renderThoughts(frame.observed_action);
         renderEvents(frame.events || []);
 
         if (frame.world && frame.world.status === "finished") {
@@ -1532,7 +1579,9 @@
         const url = wsUrlInput.value.trim();
         const playerName = nameInput.value.trim() || (mode === "spectate" ? "Spectator" : "Player");
         eventHistory = [];
+        thoughtHistory = [];
         latestFrame = null;
+        renderThoughts(null);
         seatToken = null;
         seatId = null;
         isSpectator = mode === "spectate";

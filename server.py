@@ -310,6 +310,12 @@ class GameJackServer:
                     continue
 
                 async with self._lock:
+                    raw_thought = msg.get("thought")
+                    clean_thought = (
+                        raw_thought.strip()[:500]
+                        if isinstance(raw_thought, str) and raw_thought.strip()
+                        else None
+                    )
                     ok, frames = self.game.apply_action(
                         seat_id=seat_id,
                         frame_id=msg.get("frame_id"),
@@ -323,14 +329,17 @@ class GameJackServer:
                             msg.get("action"),
                             msg.get("params", {}),
                         )
+                        observed: dict[str, Any] = {
+                            "from": seat_id,
+                            "action": msg.get("action"),
+                            "params": msg.get("params", {}),
+                        }
+                        if clean_thought:
+                            observed["thought"] = clean_thought
                         await self._push_frames(
                             frames,
                             broadcast_spectators=True,
-                            observed_action={
-                                "from": seat_id,
-                                "action": msg.get("action"),
-                                "params": msg.get("params", {}),
-                            },
+                            observed_action=observed,
                         )
                     else:
                         logger.warning(

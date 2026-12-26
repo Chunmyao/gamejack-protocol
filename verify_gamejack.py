@@ -422,9 +422,61 @@ async def test_6_spectator_mode() -> None:
             assert frame.get("self", {}).get("private") == {}
         assert received[-1]["world"]["status"] == "finished"
 
+        thought_frames = [
+            f for f in received
+            if isinstance((f.get("observed_action") or {}).get("thought"), str)
+            and f["observed_action"]["thought"].strip()
+        ]
+        assert len(thought_frames) >= 1, "Expected spectator to receive AI thought strings!"
+
+    # B. Privacy guarantee: in 2-player Liar's Dice, player_1's thought MUST go to
+    # spectators ONLY and MUST NEVER appear in player_2's raw JSON.
+    secret_thought = "秘密思考：我手里全是6"
+    async with running_server(initial_dice=5) as (_server, uri):
+        async with (
+            websockets.connect(uri, proxy=None) as spec_ws,
+            websockets.connect(uri, proxy=None) as ws1,
+            websockets.connect(uri, proxy=None) as ws2,
+        ):
+            await spec_ws.send(json.dumps({"type": "spectate", "name": "Watcher"}))
+            spec_ack = json.loads(await spec_ws.recv())
+            assert spec_ack["type"] == "spectating"
+
+            j1, _ = await join_player(ws1, "P1")
+            await ws1.recv()  # waiting frame
+            await spec_ws.recv()  # waiting spectator frame
+            await join_player(ws2, "P2")
+
+            f1 = json.loads(await ws1.recv())
+            await ws2.recv()
+            await spec_ws.recv()  # start spectator frame
+
+            await ws1.send(
+                json.dumps(
+                    {
+                        "type": "semantic_action",
+                        "seat_token": j1["seat_token"],
+                        "frame_id": f1["frame_id"],
+                        "action": "bid",
+                        "params": {"quantity": 2, "face": 6},
+                        "thought": secret_thought,
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            _f1_after = await ws1.recv()
+            f2_raw = await ws2.recv()
+            spec_after = json.loads(await spec_ws.recv())
+
+            assert "秘密思考" not in f2_raw, "Opponent leaked player_1 thought!"
+            assert "thought" not in f2_raw, "Opponent JSON must not contain thought key!"
+            assert spec_after.get("observed_action", {}).get("thought") == secret_thought, (
+                f"Expected spectator to see thought, got {spec_after.get('observed_action')}"
+            )
+
         print(
-            f"PASS [6/6] 只读旁观模式测试 "
-            f"(共实时收到 {len(received)} 帧，越权动作已拦截，最终分数: {received[-1]['world']['score']})"
+            f"PASS [6/7] 只读旁观与 AI 思考过程隔离测试 "
+            f"(实时收到 {len(received)} 帧，含思考 {len(thought_frames)} 帧，对手零泄密)"
         )
 
 

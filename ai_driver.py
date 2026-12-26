@@ -48,7 +48,7 @@ SYSTEM_PROMPT = """你是一个通过 GameJack v0.1 协议游玩非视觉游戏�
 
 输出格式：
 仅输出一个合法的 JSON 对象（不要包含 Markdown 代码块或其他多余文字）：
-{"action": "<动作名>", "params": { ... }}
+{"thought": "用1~2句简短说明你为什么选这个动作", "action": "<动作名>", "params": { ... }}
 """
 
 
@@ -196,9 +196,10 @@ class GenericMockPolicy:
         self._rejected.add(key)
         self._retry_count += 1
 
-    def decide(self, available_actions: list[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
+    def decide(self, available_actions: list[dict[str, Any]]) -> tuple[str, dict[str, Any], str]:
         zero_param_actions = [a for a in available_actions if not a.get("params")]
         param_actions = [a for a in available_actions if a.get("params")]
+        all_names = [a["action"] for a in available_actions]
 
         # If we have both zero-param and parameterized actions:
         # - After several rejections on parameterized actions, prefer zero-param action.
@@ -214,7 +215,13 @@ class GenericMockPolicy:
             chosen = self.rng.choice(param_actions or available_actions)
 
         action_name = chosen["action"]
+        action_label = chosen.get("label") or action_name
         param_specs: dict[str, Any] = chosen.get("params") or {}
+        retry_note = (
+            f"（第 {self._retry_count} 次重试，避开已驳回组合）"
+            if self._retry_count > 0
+            else ""
+        )
 
         # Try up to 12 samples to avoid repeating any rejected combo
         for attempt in range(12):
@@ -244,12 +251,27 @@ class GenericMockPolicy:
 
             sig = json.dumps({"a": action_name, "p": params}, sort_keys=True, ensure_ascii=False)
             if sig not in self._rejected:
-                return action_name, params
+                thought = (
+                    f"当前共有 {len(all_names)} 个可选动作 {all_names}{retry_note}，"
+                    f"综合参数范围后选择「{action_label}」({action_name})。"
+                )
+                return action_name, params, thought
 
         # Fallback: if a zero-param action exists, use it; else return last sampled
         if zero_param_actions:
-            return zero_param_actions[0]["action"], {}
-        return action_name, params
+            fb = zero_param_actions[0]
+            fb_name = fb["action"]
+            fb_label = fb.get("label") or fb_name
+            thought = (
+                f"当前共有 {len(all_names)} 个可选动作 {all_names}，"
+                f"多次参数组合被驳回，改选无参数动作「{fb_label}」({fb_name})。"
+            )
+            return fb_name, {}, thought
+        thought = (
+            f"当前共有 {len(all_names)} 个可选动作 {all_names}{retry_note}，"
+            f"尝试执行「{action_label}」({action_name})。"
+        )
+        return action_name, params, thought
 
 
 async def run_ai_driver(
@@ -327,7 +349,7 @@ async def run_ai_driver(
             if delay > 0:
                 await asyncio.sleep(delay)
 
-            decision: tuple[str, dict[str, Any]] | None = None
+            decision: tuple[str, dict[str, Any], str | None] | None = None
             if not use_mock:
                 prompt = build_llm_prompt(latest_frame, event_window)
                 try:
@@ -340,7 +362,13 @@ async def run_ai_driver(
                         and isinstance(raw_dec.get("action"), str)
                         and isinstance(raw_dec.get("params", {}), dict)
                     ):
-                        decision = (raw_dec["action"], raw_dec.get("params", {}))
+                        raw_thought = raw_dec.get("thought")
+                        thought = (
+                            raw_thought.strip()[:500]
+                            if isinstance(raw_thought, str) and raw_thought.strip()
+                            else None
+                        )
+                        decision = (raw_dec["action"], raw_dec.get("params", {}), thought)
                 except (urllib.error.URLError, KeyError, IndexError, TimeoutError, Exception) as exc:
                     if not quiet:
                         logger.warning("[%s] 大模型调用失败 (%s)，回退到通用 Mock 策略。", name, exc)
@@ -348,15 +376,17 @@ async def run_ai_driver(
             if decision is None:
                 decision = mock_policy.decide(available_actions)
 
-            action_name, params = decision
+            action_name, params, thought = decision
             last_sent = (action_name, params)
-            outbound = {
+            outbound: dict[str, Any] = {
                 "type": "semantic_action",
                 "seat_token": seat_token,
                 "frame_id": frame["frame_id"],
                 "action": action_name,
                 "params": params,
             }
+            if thought:
+                outbound["thought"] = thought
             if not quiet:
                 logger.info("[%s] 出招 -> %s %s", name, action_name, params)
             await ws.send(json.dumps(outbound, ensure_ascii=False))

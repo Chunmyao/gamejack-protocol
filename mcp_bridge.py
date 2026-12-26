@@ -85,6 +85,10 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "object",
                     "description": "Optional parameters matching the chosen action's params schema.",
                 },
+                "thought": {
+                    "type": "string",
+                    "description": "Optional brief reasoning for why you chose this action (visible only to spectators).",
+                },
             },
             "required": ["action"],
             "additionalProperties": False,
@@ -237,13 +241,16 @@ class GameJackMCPBridge:
 
         self._last_error = None
         seq_before = self._frame_seq
-        outbound = {
+        outbound: dict[str, Any] = {
             "type": "semantic_action",
             "seat_token": self._seat_token,
             "frame_id": self._latest_frame["frame_id"],
             "action": action.strip(),
             "params": params,
         }
+        raw_thought = args.get("thought")
+        if isinstance(raw_thought, str) and raw_thought.strip():
+            outbound["thought"] = raw_thought.strip()[:500]
         try:
             await self._ws.send(json.dumps(outbound, ensure_ascii=False))
         except Exception as exc:
