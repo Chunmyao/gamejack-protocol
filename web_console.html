@@ -961,6 +961,40 @@
       border-color: rgba(192, 132, 252, 0.55) !important;
       box-shadow: 0 0 14px rgba(192, 132, 252, 0.18);
     }
+
+    .seat-bubbles {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 2px;
+    }
+
+    .bubble {
+      border-radius: 10px;
+      padding: 7px 10px;
+      font-size: 12px;
+      line-height: 1.4;
+      word-break: break-word;
+    }
+
+    .bubble.speech-bubble {
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      color: #e0f2fe;
+    }
+
+    .bubble.thought-bubble {
+      background: rgba(168, 85, 247, 0.12);
+      border: 1px dashed rgba(192, 132, 252, 0.5);
+      color: #f3e8ff;
+    }
+
+    .bubble-tag {
+      font-size: 10px;
+      font-weight: 700;
+      margin-right: 6px;
+      opacity: 0.9;
+    }
   </style>
 </head>
 <body>
@@ -1164,6 +1198,8 @@
       let ioEntries = [];
       let eventHistory = [];
       let thoughtHistory = [];
+      let latestSpeechBySeat = {};
+      let latestThoughtBySeat = {};
 
       // DOM refs
       const wsUrlInput = document.getElementById("wsUrlInput");
@@ -1435,6 +1471,8 @@
               )
             );
             card.append(head, buildDiceRow(p.dice));
+            const bubbles = buildSeatBubbles(p.id, true);
+            if (bubbles) card.appendChild(bubbles);
             seats.appendChild(card);
           }
           wrap.append(seats, buildBidBanner(world));
@@ -1455,6 +1493,8 @@
             el("span", myActive ? "badge out" : "badge sys", myActive ? "轮到你" : "等待中")
           );
           myCard.append(myHead, buildDiceRow(selfObj.private.dice));
+          const myBubbles = buildSeatBubbles(selfObj.id, false);
+          if (myBubbles) myCard.appendChild(myBubbles);
           seats.appendChild(myCard);
 
           for (const opp of (world.opponents || [])) {
@@ -1475,6 +1515,8 @@
               hiddenRow.appendChild(el("span", "seat-sub", "无剩余骰子"));
             }
             oppCard.append(oppHead, hiddenRow);
+            const oppBubbles = buildSeatBubbles(opp.id, false);
+            if (oppBubbles) oppCard.appendChild(oppBubbles);
             seats.appendChild(oppCard);
           }
 
@@ -1759,6 +1801,44 @@
         });
       }
 
+      function updateSeatBubbles(frame) {
+        if (Array.isArray(frame.events)) {
+          for (const ev of frame.events) {
+            if (ev && ev.trust === "player_speech" && ev.from && typeof ev.text === "string" && ev.text.trim()) {
+              latestSpeechBySeat[ev.from] = ev.text.trim();
+            }
+          }
+        }
+        const obs = frame.observed_action;
+        if (obs && obs.from) {
+          if (obs.params && typeof obs.params.speech === "string" && obs.params.speech.trim()) {
+            latestSpeechBySeat[obs.from] = obs.params.speech.trim();
+          }
+          if (typeof obs.thought === "string" && obs.thought.trim()) {
+            latestThoughtBySeat[obs.from] = obs.thought.trim();
+          }
+        }
+      }
+
+      function buildSeatBubbles(sid, showThought) {
+        const speech = latestSpeechBySeat[sid];
+        const thought = showThought ? latestThoughtBySeat[sid] : null;
+        if (!speech && !thought) return null;
+
+        const box = el("div", "seat-bubbles");
+        if (speech) {
+          const sp = el("div", "bubble speech-bubble");
+          sp.append(el("span", "bubble-tag", "💬 嘴上说"), el("span", "", speech));
+          box.appendChild(sp);
+        }
+        if (thought) {
+          const th = el("div", "bubble thought-bubble");
+          th.append(el("span", "bubble-tag", "🧠 心里想"), el("span", "", thought));
+          box.appendChild(th);
+        }
+        return box;
+      }
+
       function handleSemanticFrame(frame) {
         latestFrame = frame;
         if (frame.world && frame.world.game === "2048") {
@@ -1766,6 +1846,7 @@
         } else if (frame.world && frame.world.current_bid !== undefined) {
           flowEngineTitle.textContent = "🎮 游戏引擎（吹牛骰子）";
         }
+        updateSeatBubbles(frame);
         summaryBox.textContent = frame.summary_text || "（无摘要）";
         renderMetrics(frame);
         renderVisual(frame);
@@ -1788,6 +1869,8 @@
         const playerName = nameInput.value.trim() || (mode === "spectate" ? "Spectator" : "Player");
         eventHistory = [];
         thoughtHistory = [];
+        latestSpeechBySeat = {};
+        latestThoughtBySeat = {};
         latestFrame = null;
         renderThoughts(null);
         seatToken = null;
