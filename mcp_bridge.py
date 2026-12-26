@@ -269,10 +269,13 @@ class GameJackMCPBridge:
     def _is_actionable(self, frame: dict[str, Any] | None) -> bool:
         if frame is None:
             return False
-        world_status = (frame.get("world") or {}).get("status")
+        world = frame.get("world") or {}
+        world_status = world.get("status")
         if world_status == "finished":
             return True
         if self._had_started_playing and world_status == "waiting":
+            if world.get("mode") == "transition":
+                return False
             return True
         if (frame.get("last_action") or {}).get("ok") is False:
             return True
@@ -532,38 +535,60 @@ class GameJackMCPBridge:
             delay_ms = 80
 
         trace: list[dict[str, Any]] = []
+        stopped_reason: str | None = None
         for idx, move in enumerate(moves):
             cur = self._latest_frame
             if cur is None:
                 break
             cur_world = cur.get("world") or {}
-            if cur_world.get("status") == "finished" or not (cur.get("available_actions") or []):
+            if cur_world.get("status") == "waiting" and cur_world.get("mode") == "transition":
+                cur, _ = await self._wait_until_actionable(timeout=5.0)
+                if cur is None:
+                    break
+                cur_world = cur.get("world") or {}
+            cur_actions = cur.get("available_actions") or []
+            if cur_world.get("status") == "finished" or not cur_actions:
+                stopped_reason = "finished" if cur_world.get("status") == "finished" else "no_actions"
                 break
 
             if not isinstance(move, dict):
                 trace.append({"step": idx + 1, "action": None, "ok": False})
+                stopped_reason = "invalid_move"
                 break
             action = move.get("action")
             params = move.get("params") if move.get("params") is not None else {}
             if not isinstance(action, str) or not action.strip() or not isinstance(params, dict):
                 trace.append({"step": idx + 1, "action": action, "ok": False})
+                stopped_reason = "invalid_move"
+                break
+
+            action_name = action.strip()
+            legal_names = {a.get("action") for a in cur_actions if isinstance(a, dict)}
+            if legal_names and action_name not in legal_names:
+                stopped_reason = "mode_changed"
                 break
 
             ok, frame, err = await self._send_single_action(
-                action.strip(), params, move.get("thought")
+                action_name, params, move.get("thought")
             )
             if err is not None:
                 return True, {"error": err, "executed": len(trace), "trace": trace}
 
-            trace.append({"step": idx + 1, "action": action.strip(), "ok": ok})
-            if not ok or ((frame or {}).get("world") or {}).get("status") == "finished":
+            trace.append({"step": idx + 1, "action": action_name, "ok": ok})
+            frame_world = (frame or {}).get("world") or {}
+            if ok and frame_world.get("status") == "waiting" and frame_world.get("mode") == "transition":
+                frame, _ = await self._wait_until_actionable(timeout=5.0)
+                frame_world = (frame or {}).get("world") or {}
+            if not ok or frame_world.get("status") == "finished":
+                stopped_reason = "action_rejected" if not ok else "finished"
                 break
             if delay_ms > 0 and idx < len(moves) - 1:
                 await asyncio.sleep(delay_ms / 1000.0)
 
-        return False, self._format_state_payload(
-            {"executed": len(trace), "trace": trace}, drain_unread=True
-        )
+        extra_payload: dict[str, Any] = {"executed": len(trace), "trace": trace}
+        if stopped_reason is not None:
+            extra_payload["stopped_reason"] = stopped_reason
+        return False, self._format_state_payload(extra_payload, drain_unread=True)
 
     async def tool_leave(self) -> tuple[bool, dict[str, Any]]:
         if self._recv_task is not None:
