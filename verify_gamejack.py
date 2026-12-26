@@ -509,7 +509,13 @@ async def test_7_mcp_bridge_e2e() -> None:
 
             list_resp = await rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
             tool_names = {t["name"] for t in list_resp["result"]["tools"]}
-            assert tool_names == {"gamejack_join", "gamejack_get_state", "gamejack_act", "gamejack_leave"}
+            assert tool_names == {
+                "gamejack_join",
+                "gamejack_get_state",
+                "gamejack_act",
+                "gamejack_act_batch",
+                "gamejack_leave",
+            }
 
             join_resp = await rpc(
                 {
@@ -521,7 +527,8 @@ async def test_7_mcp_bridge_e2e() -> None:
             )
             assert join_resp["result"]["isError"] is False
             join_data = json.loads(join_resp["result"]["content"][0]["text"])
-            assert join_data["frame"]["world"]["game"] == "2048"
+            assert "frame" not in join_data, "Duplicate frame key should be removed for compact payloads"
+            assert join_data["world"]["game"] == "2048"
             legal_actions = join_data["available_actions"]
             assert len(legal_actions) > 0
 
@@ -536,13 +543,34 @@ async def test_7_mcp_bridge_e2e() -> None:
             )
             assert act_resp["result"]["isError"] is False
             act_data = json.loads(act_resp["result"]["content"][0]["text"])
+            assert "frame" not in act_data, "Duplicate frame key should be removed for compact payloads"
             assert act_data["last_action"]["ok"] is True
-            assert act_data["frame"]["world"]["turn"] == 2
+            assert act_data["world"]["turn"] == 2
+
+            batch_actions = [
+                {"action": a["action"], "thought": f"批量步 {i + 1}"}
+                for i, a in enumerate(act_data["available_actions"][:2])
+            ]
+            batch_resp = await rpc(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "gamejack_act_batch",
+                        "arguments": {"moves": batch_actions, "delay_ms": 0},
+                    },
+                }
+            )
+            assert batch_resp["result"]["isError"] is False
+            batch_data = json.loads(batch_resp["result"]["content"][0]["text"])
+            assert batch_data["executed"] >= 1
+            assert batch_data["world"]["turn"] >= 3
 
             leave_resp = await rpc(
                 {
                     "jsonrpc": "2.0",
-                    "id": 5,
+                    "id": 6,
                     "method": "tools/call",
                     "params": {"name": "gamejack_leave", "arguments": {}},
                 }
@@ -553,7 +581,10 @@ async def test_7_mcp_bridge_e2e() -> None:
                 proc.stdin.close()
             await asyncio.wait_for(proc.wait(), timeout=5.0)
 
-        print(f"PASS [7/7] MCP stdio 桥接测试 (initialize/tools/list/join/act '{first_action}'/leave 全部通过)")
+        print(
+            f"PASS [7/7] MCP stdio 桥接与批量提速测试 "
+            f"(精简载荷 + act '{first_action}' + batch x{batch_data['executed']} 全部通过)"
+        )
 
 
 async def run_all() -> None:

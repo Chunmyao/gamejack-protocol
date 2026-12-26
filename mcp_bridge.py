@@ -95,6 +95,43 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "gamejack_act_batch",
+        "description": (
+            "Execute 1 to 10 actions sequentially over GameJack in a single tool call "
+            "to reduce agent round-trips and speed up gameplay. Stops early if an action "
+            "is rejected or the game finishes."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "moves": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 10,
+                    "description": "Ordered list of actions to send one by one.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "action": {"type": "string"},
+                            "params": {"type": "object"},
+                            "thought": {"type": "string"},
+                        },
+                        "required": ["action"],
+                        "additionalProperties": False,
+                    },
+                },
+                "delay_ms": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1000,
+                    "description": "Pause between moves in milliseconds so spectators can follow (default: 80).",
+                },
+            },
+            "required": ["moves"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "gamejack_leave",
         "description": "Cleanly disconnect from the GameJack WebSocket server.",
         "inputSchema": {
@@ -165,18 +202,52 @@ class GameJackMCPBridge:
         except TimeoutError:
             return self._latest_frame
 
-    def _format_state_payload(self, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _compact_actions(self, actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        compact: list[dict[str, Any]] = []
+        for a in actions:
+            params = a.get("params") or {}
+            if params:
+                entry: dict[str, Any] = {"action": a["action"], "params": params}
+                if a.get("desc"):
+                    entry["desc"] = a["desc"]
+                compact.append(entry)
+            else:
+                compact.append({"action": a["action"]})
+        return compact
+
+    def _format_state_payload(
+        self,
+        extra: dict[str, Any] | None = None,
+        *,
+        include_recent_events: bool = False,
+    ) -> dict[str, Any]:
         frame = self._latest_frame
-        payload: dict[str, Any] = {
-            "connected": self._ws is not None,
+        if frame is None:
+            payload: dict[str, Any] = {"connected": self._ws is not None, "seat_id": self._seat_id}
+            if extra:
+                payload.update(extra)
+            return payload
+
+        world = frame.get("world") or {}
+        payload = {
             "seat_id": self._seat_id,
-            "uri": self.uri,
-            "summary_text": frame.get("summary_text") if frame else None,
-            "last_action": frame.get("last_action") if frame else None,
-            "available_actions": frame.get("available_actions", []) if frame else [],
-            "recent_events_safe": format_events_safely(list(self._events)),
-            "frame": frame,
+            "frame_id": frame.get("frame_id"),
+            "status": world.get("status"),
+            "summary": frame.get("summary_text"),
+            "last_action": frame.get("last_action"),
+            "world": world,
+            "available_actions": self._compact_actions(frame.get("available_actions") or []),
         }
+        priv = (frame.get("self") or {}).get("private") or {}
+        if priv:
+            payload["private"] = priv
+
+        cur_events = frame.get("events") or []
+        if include_recent_events:
+            payload["recent_events_safe"] = format_events_safely(list(self._events))
+        elif cur_events:
+            payload["events_safe"] = format_events_safely(cur_events)
+
         if extra:
             payload.update(extra)
         return payload
@@ -224,7 +295,36 @@ class GameJackMCPBridge:
     async def tool_get_state(self) -> tuple[bool, dict[str, Any]]:
         if self._ws is None and self._latest_frame is None:
             return True, {"error": "尚未连接 GameJack，请先调用 gamejack_join。"}
-        return False, self._format_state_payload()
+        return False, self._format_state_payload(include_recent_events=True)
+
+    async def _send_single_action(
+        self,
+        action: str,
+        params: dict[str, Any],
+        raw_thought: Any = None,
+    ) -> tuple[bool, dict[str, Any] | None, str | None]:
+        assert self._ws is not None and self._seat_token is not None and self._latest_frame is not None
+        self._last_error = None
+        seq_before = self._frame_seq
+        outbound: dict[str, Any] = {
+            "type": "semantic_action",
+            "seat_token": self._seat_token,
+            "frame_id": self._latest_frame["frame_id"],
+            "action": action,
+            "params": params,
+        }
+        if isinstance(raw_thought, str) and raw_thought.strip():
+            outbound["thought"] = raw_thought.strip()[:500]
+        try:
+            await self._ws.send(json.dumps(outbound, ensure_ascii=False))
+        except Exception as exc:
+            return False, None, f"发送动作失败: {exc}"
+
+        frame = await self._wait_for_frame(after_seq=seq_before, timeout=5.0)
+        if frame is None and self._last_error:
+            return False, None, self._last_error
+        ok = bool((frame or {}).get("last_action", {}).get("ok", True))
+        return ok, frame, None
 
     async def tool_act(self, args: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
         if self._ws is None or self._seat_token is None:
@@ -239,28 +339,60 @@ class GameJackMCPBridge:
         if not isinstance(params, dict):
             return True, {"error": "参数 params 必须是 JSON 对象。"}
 
-        self._last_error = None
-        seq_before = self._frame_seq
-        outbound: dict[str, Any] = {
-            "type": "semantic_action",
-            "seat_token": self._seat_token,
-            "frame_id": self._latest_frame["frame_id"],
-            "action": action.strip(),
-            "params": params,
-        }
-        raw_thought = args.get("thought")
-        if isinstance(raw_thought, str) and raw_thought.strip():
-            outbound["thought"] = raw_thought.strip()[:500]
-        try:
-            await self._ws.send(json.dumps(outbound, ensure_ascii=False))
-        except Exception as exc:
-            return True, {"error": f"发送动作失败: {exc}"}
-
-        frame = await self._wait_for_frame(after_seq=seq_before, timeout=5.0)
-        if frame is None and self._last_error:
-            return True, {"error": self._last_error}
-
+        _ok, _frame, err = await self._send_single_action(
+            action.strip(), params, args.get("thought")
+        )
+        if err is not None:
+            return True, {"error": err}
         return False, self._format_state_payload()
+
+    async def tool_act_batch(self, args: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+        if self._ws is None or self._seat_token is None:
+            return True, {"error": "尚未加入房间，请先调用 gamejack_join。"}
+        if self._latest_frame is None:
+            return True, {"error": "尚未收到 semantic_frame，请先调用 gamejack_get_state。"}
+
+        moves = args.get("moves")
+        if not isinstance(moves, list) or not (1 <= len(moves) <= 10):
+            return True, {"error": "参数 moves 必须是长度为 1~10 的数组。"}
+
+        raw_delay = args.get("delay_ms", 80)
+        try:
+            delay_ms = max(0, min(1000, int(raw_delay)))
+        except (TypeError, ValueError):
+            delay_ms = 80
+
+        trace: list[dict[str, Any]] = []
+        for idx, move in enumerate(moves):
+            cur = self._latest_frame
+            if cur is None:
+                break
+            cur_world = cur.get("world") or {}
+            if cur_world.get("status") == "finished" or not (cur.get("available_actions") or []):
+                break
+
+            if not isinstance(move, dict):
+                trace.append({"step": idx + 1, "action": None, "ok": False})
+                break
+            action = move.get("action")
+            params = move.get("params") if move.get("params") is not None else {}
+            if not isinstance(action, str) or not action.strip() or not isinstance(params, dict):
+                trace.append({"step": idx + 1, "action": action, "ok": False})
+                break
+
+            ok, frame, err = await self._send_single_action(
+                action.strip(), params, move.get("thought")
+            )
+            if err is not None:
+                return True, {"error": err, "executed": len(trace), "trace": trace}
+
+            trace.append({"step": idx + 1, "action": action.strip(), "ok": ok})
+            if not ok or ((frame or {}).get("world") or {}).get("status") == "finished":
+                break
+            if delay_ms > 0 and idx < len(moves) - 1:
+                await asyncio.sleep(delay_ms / 1000.0)
+
+        return False, self._format_state_payload({"executed": len(trace), "trace": trace})
 
     async def tool_leave(self) -> tuple[bool, dict[str, Any]]:
         if self._recv_task is not None:
@@ -320,6 +452,8 @@ class GameJackMCPBridge:
                 is_err, body = await self.tool_get_state()
             elif tool_name == "gamejack_act":
                 is_err, body = await self.tool_act(tool_args)
+            elif tool_name == "gamejack_act_batch":
+                is_err, body = await self.tool_act_batch(tool_args)
             elif tool_name == "gamejack_leave":
                 is_err, body = await self.tool_leave()
             else:
@@ -336,7 +470,7 @@ class GameJackMCPBridge:
                     "content": [
                         {
                             "type": "text",
-                            "text": json.dumps(body, ensure_ascii=False, indent=2),
+                            "text": json.dumps(body, ensure_ascii=False, separators=(",", ":")),
                         }
                     ],
                     "isError": is_err,
