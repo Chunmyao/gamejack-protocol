@@ -1,0 +1,544 @@
+"""GameJack (GJ) v0.2 — Standalone Black-Box Conformance Checker.
+
+Language-agnostic protocol verifier: connects to ANY live GameJack v0.2
+WebSocket server (Python, Node.js, Go, Rust, Unity, etc.) using ONLY the
+public wire protocol — zero imports from game source code or repo internals.
+
+Dependencies: Python stdlib + `websockets`.
+
+Usage:
+    # Single-player game (e.g. 5x5 Blind Dungeon)
+    python conformance/check_server.py --uri ws://127.0.0.1:8765 --players 1
+
+    # Two-player game (e.g. Splendor)
+    python conformance/check_server.py --uri ws://127.0.0.1:8765 --players 2
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import random
+import sys
+from dataclasses import dataclass
+from typing import Any
+
+import websockets
+
+ALLOWED_URGENCIES = {"interrupt", "normal", "background"}
+ALLOWED_TRUST = {"system", "player_speech"}
+
+
+def _walk_keys(obj: Any) -> set[str]:
+    found: set[str] = set()
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            found.add(str(k))
+            found |= _walk_keys(v)
+    elif isinstance(obj, list):
+        for item in obj:
+            found |= _walk_keys(item)
+    return found
+
+
+def _is_v0_version(ver: Any) -> bool:
+    if not isinstance(ver, str):
+        return False
+    parts = ver.strip().split(".")
+    return len(parts) == 2 and parts[0] == "0" and parts[1].isdigit()
+
+
+def _sample_param(spec: dict[str, Any], rng: random.Random) -> Any:
+    ptype = spec.get("type", "string")
+    if ptype == "int":
+        lo = int(spec.get("min", 0))
+        hi = int(spec.get("max", lo))
+        return rng.randint(lo, max(lo, hi))
+    if ptype == "float":
+        lo_f = float(spec.get("min", 0.0))
+        hi_f = float(spec.get("max", lo_f))
+        return round(rng.uniform(lo_f, max(lo_f, hi_f)), 2)
+    if ptype == "bool":
+        return rng.choice([True, False])
+    if ptype == "enum":
+        values = list(spec.get("values") or [])
+        return rng.choice(values) if values else ""
+    if ptype == "int[]":
+        min_n = int(spec.get("min_items", 1))
+        max_n = int(spec.get("max_items", max(min_n, 1)))
+        count = rng.randint(min_n, max(min_n, max_n))
+        lo = int(spec.get("item_min", spec.get("min", 0)))
+        hi = int(spec.get("item_max", spec.get("max", lo + count)))
+        pool = list(range(lo, max(lo, hi) + 1))
+        if spec.get("unique_items") or count <= len(pool):
+            return rng.sample(pool, min(count, len(pool)))
+        return [rng.choice(pool) for _ in range(count)]
+    if ptype == "string[]":
+        min_n = int(spec.get("min_items", 1))
+        max_n = int(spec.get("max_items", max(min_n, 1)))
+        count = rng.randint(min_n, max(min_n, max_n))
+        values = list(spec.get("values") or ["a", "b", "c"])
+        if spec.get("unique_items") or count <= len(values):
+            return rng.sample(values, min(count, len(values)))
+        return [rng.choice(values) for _ in range(count)]
+    if ptype == "object":
+        sub = spec.get("fields") or spec.get("properties") or {}
+        out: dict[str, Any] = {}
+        if isinstance(sub, dict):
+            for sk, sv in sub.items():
+                if isinstance(sv, dict) and not sv.get("optional", False):
+                    out[sk] = _sample_param(sv, rng)
+        return out
+    return "gj_probe"
+
+
+def _sample_action(
+    available_actions: list[dict[str, Any]],
+    rng: random.Random,
+) -> tuple[str, dict[str, Any]]:
+    chosen = rng.choice(available_actions)
+    params: dict[str, Any] = {}
+    for pname, spec in (chosen.get("params") or {}).items():
+        if isinstance(spec, dict) and not spec.get("optional", False):
+            params[pname] = _sample_param(spec, rng)
+    return chosen["action"], params
+
+
+def _validate_frame_structure(frame: dict[str, Any], label: str) -> None:
+    required = ("type", "protocol", "frame_id", "self", "world", "events", "available_actions")
+    for key in required:
+        assert key in frame, f"{label}: missing required field '{key}'"
+    assert frame["type"] == "semantic_frame", f"{label}: unexpected type {frame['type']!r}"
+    assert _is_v0_version(frame["protocol"]), f"{label}: expected protocol '0.x', got {frame['protocol']!r}"
+    assert isinstance(frame["frame_id"], int) and not isinstance(frame["frame_id"], bool), (
+        f"{label}: frame_id must be integer"
+    )
+    assert isinstance(frame["self"], dict), f"{label}: self must be object"
+    for sk in ("id", "private", "public"):
+        assert sk in frame["self"], f"{label}: self missing '{sk}'"
+    assert isinstance(frame["world"], dict) and "status" in frame["world"], (
+        f"{label}: world must be object containing 'status'"
+    )
+    assert isinstance(frame["events"], list), f"{label}: events must be array"
+    for ev in frame["events"]:
+        assert ev.get("urgency") in ALLOWED_URGENCIES, f"{label}: illegal urgency {ev.get('urgency')!r}"
+        assert ev.get("trust") in ALLOWED_TRUST, f"{label}: illegal trust {ev.get('trust')!r}"
+        if ev.get("trust") == "player_speech":
+            assert ev.get("from"), f"{label}: player_speech event missing 'from'"
+    assert isinstance(frame["available_actions"], list), f"{label}: available_actions must be array"
+
+    keys = _walk_keys(frame)
+    assert "seed" not in keys, f"{label}: 'seed' MUST NOT appear in live semantic_frame"
+    assert "thought" not in keys, f"{label}: non-core 'thought' MUST NOT appear in v0.2 semantic_frame"
+    assert "rules_summary" not in frame, f"{label}: 'rules_summary' should be sent once in joined, not repeated per frame"
+
+
+@dataclass
+class SeatSession:
+    ws: Any
+    seat_id: str
+    seat_token: str
+    joined: dict[str, Any]
+    frame: dict[str, Any]
+
+
+async def _recv_json(ws: Any, timeout: float) -> dict[str, Any]:
+    raw = await asyncio.wait_for(ws.recv(), timeout=timeout)
+    data = json.loads(raw)
+    assert isinstance(data, dict), f"Expected JSON object, got {type(data)}"
+    return data
+
+
+async def _drain_until_playing(ws: Any, timeout: float) -> dict[str, Any]:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    last_frame: dict[str, Any] | None = None
+    while loop.time() < deadline:
+        remaining = max(0.2, deadline - loop.time())
+        msg = await _recv_json(ws, remaining)
+        if msg.get("type") == "semantic_frame":
+            last_frame = msg
+            if (msg.get("world") or {}).get("status") == "playing" or msg.get("available_actions"):
+                return msg
+    assert last_frame is not None, "Timed out waiting for initial semantic_frame"
+    return last_frame
+
+
+class Reporter:
+    def __init__(self) -> None:
+        self.passed = 0
+        self.failed = 0
+        self.skipped = 0
+
+    def ok(self, name: str, detail: str = "") -> None:
+        self.passed += 1
+        suffix = f" — {detail}" if detail else ""
+        print(f"[PASS] {name}{suffix}")
+
+    def fail(self, name: str, reason: str) -> None:
+        self.failed += 1
+        print(f"[FAIL] {name} — {reason}")
+
+    def skip(self, name: str, reason: str) -> None:
+        self.skipped += 1
+        print(f"[SKIP] {name} — {reason}")
+
+
+async def run_checks(
+    uri: str,
+    players: int,
+    skip_spectate: bool,
+    timeout: float,
+) -> int:
+    rng = random.Random(2026)
+    rep = Reporter()
+    seats: list[SeatSession] = []
+
+    print(f"GameJack v0.2 Black-Box Conformance Checker -> {uri} (players={players})")
+    print("-" * 72)
+
+    try:
+        # Check 1: Version mismatch rejection
+        try:
+            async with websockets.connect(uri, proxy=None) as ws_probe:
+                await ws_probe.send(
+                    json.dumps({"type": "join", "protocol": "99.0", "name": "GJ-VersionProbe"})
+                )
+                reply = await _recv_json(ws_probe, timeout)
+                assert reply.get("type") == "error", f"Expected type='error', got {reply}"
+            rep.ok("1. 版本协商拒门", f"protocol=99.0 被拒绝 ({reply.get('error', 'error')})")
+        except Exception as exc:
+            rep.fail("1. 版本协商拒门", str(exc))
+
+        # Check 2: Handshake, frame schema & anti-leak
+        try:
+            for idx in range(players):
+                ws = await websockets.connect(uri, proxy=None)
+                await ws.send(
+                    json.dumps({"type": "join", "protocol": "0.2", "name": f"GJ-P{idx + 1}"})
+                )
+                joined = await _recv_json(ws, timeout)
+                assert joined.get("type") == "joined", f"Seat {idx + 1} expected joined, got {joined}"
+                assert _is_v0_version(joined.get("protocol")), f"Expected protocol '0.x', got {joined.get('protocol')!r}"
+                assert isinstance(joined.get("seat_id"), str) and joined["seat_id"], "Missing seat_id"
+                assert isinstance(joined.get("seat_token"), str) and joined["seat_token"], "Missing seat_token"
+                seats.append(
+                    SeatSession(
+                        ws=ws,
+                        seat_id=joined["seat_id"],
+                        seat_token=joined["seat_token"],
+                        joined=joined,
+                        frame={},
+                    )
+                )
+
+            for s in seats:
+                s.frame = await _drain_until_playing(s.ws, timeout)
+                _validate_frame_structure(s.frame, s.seat_id)
+
+            active_seats = [s for s in seats if s.frame.get("available_actions")]
+            assert len(active_seats) >= 1, "No seat received non-empty available_actions after game start"
+            for s in seats:
+                active_id = (s.frame.get("world") or {}).get("active_seat")
+                if active_id and s.seat_id != active_id:
+                    assert s.frame["available_actions"] == [], f"Inactive seat {s.seat_id} must get []"
+
+            rules_flag = "含 rules_summary" if seats[0].joined.get("rules_summary") else "无 rules_summary (可选)"
+            rep.ok("2. 握手、帧信封结构与防泄密", f"{players} 座位就绪，无 seed/thought 泄漏，{rules_flag}")
+        except Exception as exc:
+            rep.fail("2. 握手、帧信封结构与防泄密", str(exc))
+            print("-" * 72)
+            print(f"Report: {rep.passed} passed, {rep.skipped} skipped, {rep.failed} failed")
+            return 1
+
+        active = next(s for s in seats if s.frame.get("available_actions"))
+        inactive = next((s for s in seats if s is not active), None)
+
+        # Check 3: Minimal 5 error codes
+        err_ok: list[str] = []
+        err_issues: list[str] = []
+
+        async def _probe_error(
+            session: SeatSession,
+            payload: dict[str, Any],
+            expected_code: str,
+        ) -> None:
+            await session.ws.send(json.dumps(payload))
+            ack = await _recv_json(session.ws, timeout)
+            if ack.get("type") == "action_ack" and ack.get("ok") is False and ack.get("error") == expected_code:
+                err_ok.append(expected_code)
+            else:
+                err_issues.append(f"expected {expected_code}, got {ack}")
+
+        try:
+            await _probe_error(
+                active,
+                {
+                    "type": "semantic_action",
+                    "seat_token": "tok_forged_gj_probe",
+                    "action_id": "chk_err_seat",
+                    "frame_id": active.frame["frame_id"],
+                    "action": active.frame["available_actions"][0]["action"],
+                    "params": {},
+                },
+                "seat_invalid",
+            )
+            await _probe_error(
+                active,
+                {
+                    "type": "semantic_action",
+                    "seat_token": active.seat_token,
+                    "action_id": "chk_err_stale",
+                    "frame_id": active.frame["frame_id"] + 999,
+                    "action": active.frame["available_actions"][0]["action"],
+                    "params": {},
+                },
+                "stale_frame",
+            )
+            await _probe_error(
+                active,
+                {
+                    "type": "semantic_action",
+                    "seat_token": active.seat_token,
+                    "action_id": "chk_err_illegal",
+                    "frame_id": active.frame["frame_id"],
+                    "action": "__gj_illegal_action__",
+                    "params": {},
+                },
+                "illegal_action",
+            )
+
+            req_param_act = next(
+                (
+                    a
+                    for a in active.frame["available_actions"]
+                    if any(
+                        isinstance(sp, dict) and not sp.get("optional", False)
+                        for sp in (a.get("params") or {}).values()
+                    )
+                ),
+                None,
+            )
+            if req_param_act is not None:
+                await _probe_error(
+                    active,
+                    {
+                        "type": "semantic_action",
+                        "seat_token": active.seat_token,
+                        "action_id": "chk_err_params",
+                        "frame_id": active.frame["frame_id"],
+                        "action": req_param_act["action"],
+                        "params": {},
+                    },
+                    "invalid_params",
+                )
+
+            if inactive is not None:
+                await _probe_error(
+                    inactive,
+                    {
+                        "type": "semantic_action",
+                        "seat_token": inactive.seat_token,
+                        "action_id": "chk_err_turn",
+                        "frame_id": inactive.frame["frame_id"],
+                        "action": active.frame["available_actions"][0]["action"],
+                        "params": {},
+                    },
+                    "not_your_turn",
+                )
+
+            if err_issues:
+                rep.fail("3. 最小错误码集", "; ".join(err_issues))
+            else:
+                skipped_note = ""
+                if req_param_act is None:
+                    skipped_note += " (当前无必填参数动作，跳过 invalid_params)"
+                if inactive is None:
+                    skipped_note += " (单人游戏，跳过 not_your_turn)"
+                rep.ok("3. 最小错误码集", f"已校验 {err_ok}{skipped_note}")
+        except Exception as exc:
+            rep.fail("3. 最小错误码集", str(exc))
+
+        # Check 4: Action idempotency (duplicate: true)
+        try:
+            accepted_msg: dict[str, Any] | None = None
+            for attempt in range(5):
+                act_name, act_params = _sample_action(active.frame["available_actions"], rng)
+                aid = f"chk_idem_{attempt + 1:03d}"
+                candidate = {
+                    "type": "semantic_action",
+                    "seat_token": active.seat_token,
+                    "action_id": aid,
+                    "frame_id": active.frame["frame_id"],
+                    "action": act_name,
+                    "params": act_params,
+                }
+                await active.ws.send(json.dumps(candidate))
+                ack = await _recv_json(active.ws, timeout)
+                if ack.get("type") == "action_ack" and ack.get("ok") is True and ack.get("action_id") == aid:
+                    accepted_msg = candidate
+                    break
+            assert accepted_msg is not None, "Could not execute a valid action within 5 sampled attempts"
+
+            # Drain updated semantic_frame on every seat so frame_ids stay synced
+            for s in seats:
+                nxt = await _recv_json(s.ws, timeout)
+                assert nxt.get("type") == "semantic_frame", f"{s.seat_id} expected frame after valid move, got {nxt}"
+                _validate_frame_structure(nxt, f"{s.seat_id} (after move)")
+                s.frame = nxt
+
+            # Resend EXACT same action_id -> expect duplicate: true and NO extra frame
+            await active.ws.send(json.dumps(accepted_msg))
+            dup_ack = await _recv_json(active.ws, timeout)
+            assert dup_ack.get("type") == "action_ack", f"Expected action_ack, got {dup_ack}"
+            assert dup_ack.get("action_id") == accepted_msg["action_id"]
+            assert dup_ack.get("ok") is True
+            assert dup_ack.get("duplicate") is True, f"Expected duplicate=true, got {dup_ack}"
+
+            try:
+                extra = await asyncio.wait_for(active.ws.recv(), timeout=0.35)
+                raise AssertionError(f"Unexpected extra message after duplicate action_id: {extra}")
+            except TimeoutError:
+                pass
+
+            rep.ok("4. 动作幂等防重 (action_id)", f"重复提交 {accepted_msg['action_id']} 返回 duplicate=true 且未重复推帧")
+        except Exception as exc:
+            rep.fail("4. 动作幂等防重 (action_id)", str(exc))
+
+        # Check 5: Reconnect takeover via seat_token
+        try:
+            s0 = seats[0]
+            old_ws = s0.ws
+            expected_fid = s0.frame["frame_id"]
+            new_ws = await websockets.connect(uri, proxy=None)
+            await new_ws.send(
+                json.dumps(
+                    {
+                        "type": "join",
+                        "protocol": "0.2",
+                        "name": "GJ-Reconnect",
+                        "seat_token": s0.seat_token,
+                    }
+                )
+            )
+            re_joined = await _recv_json(new_ws, timeout)
+            assert re_joined.get("type") == "joined", f"Expected joined on reconnect, got {re_joined}"
+            assert re_joined.get("seat_id") == s0.seat_id
+            assert re_joined.get("seat_token") == s0.seat_token
+            snap = await _recv_json(new_ws, timeout)
+            assert snap.get("type") == "semantic_frame", f"Expected snapshot frame, got {snap}"
+            assert snap.get("frame_id") == expected_fid, (
+                f"Expected reconnect snapshot frame_id={expected_fid}, got {snap.get('frame_id')}"
+            )
+            _validate_frame_structure(snap, f"{s0.seat_id} (reconnect snapshot)")
+            s0.ws = new_ws
+            s0.frame = snap
+
+            try:
+                await asyncio.wait_for(old_ws.recv(), timeout=2.0)
+                raise AssertionError("Old WebSocket connection was NOT closed on reconnect takeover!")
+            except websockets.ConnectionClosed:
+                pass
+
+            rep.ok("5. 断线重连顶号接管", f"{s0.seat_id} 旧连接已断开，新连接收到同 frame_id={expected_fid} 快照")
+        except Exception as exc:
+            rep.fail("5. 断线重连顶号接管", str(exc))
+
+        # Check 6: Public spectator isolation & read-only enforcement
+        if skip_spectate:
+            rep.skip("6. 公开观战隔离与只读", "已通过 --skip-spectate 跳过")
+        else:
+            try:
+                async with websockets.connect(uri, proxy=None) as ws_spec:
+                    await ws_spec.send(
+                        json.dumps(
+                            {
+                                "type": "spectate",
+                                "protocol": "0.2",
+                                "name": "GJ-SpecProbe",
+                                "spectator_view": "public",
+                            }
+                        )
+                    )
+                    spec_ack = await _recv_json(ws_spec, timeout)
+                    if spec_ack.get("type") == "error":
+                        rep.skip("6. 公开观战隔离与只读", f"服务端未开放公开观战 ({spec_ack.get('error')})")
+                    else:
+                        assert spec_ack.get("type") == "spectating", f"Expected spectating, got {spec_ack}"
+                        assert spec_ack.get("spectator_view") == "public"
+                        try:
+                            spec_frame = await _recv_json(ws_spec, 1.0)
+                            if spec_frame.get("type") == "semantic_frame":
+                                assert spec_frame.get("available_actions") == [], "Spectator must have [] actions"
+                                assert "god_view" not in spec_frame, "Public spectator MUST NOT receive god_view"
+                                skeys = _walk_keys(spec_frame)
+                                assert "seed" not in skeys, "Public spectator MUST NOT receive seed"
+                                assert "thought" not in skeys, "Public spectator MUST NOT receive thought"
+                        except TimeoutError:
+                            pass
+
+                        await ws_spec.send(
+                            json.dumps(
+                                {
+                                    "type": "semantic_action",
+                                    "seat_token": "none",
+                                    "action_id": "chk_spec_illegal",
+                                    "frame_id": 0,
+                                    "action": "noop",
+                                    "params": {},
+                                }
+                            )
+                        )
+                        spec_err = await _recv_json(ws_spec, timeout)
+                        assert spec_err.get("type") == "error", f"Expected error for spectator action, got {spec_err}"
+                        rep.ok("6. 公开观战隔离与只读", "无 god_view/seed/thought，只读拦截正常")
+            except Exception as exc:
+                rep.fail("6. 公开观战隔离与只读", str(exc))
+
+        # Check 7: Multiplayer opponent view check
+        if players < 2:
+            rep.skip("7. 多人对手视图字段检查", "单人游戏不适用")
+        else:
+            try:
+                for s in seats:
+                    opps = (s.frame.get("world") or {}).get("opponents") or []
+                    for opp in opps:
+                        okeys = _walk_keys(opp)
+                        assert "private" not in okeys, f"{s.seat_id} opponent leaked 'private'"
+                        assert "seed" not in okeys, f"{s.seat_id} opponent leaked 'seed'"
+                rep.ok("7. 多人对手视图字段检查", "所有座位 world.opponents 不含 private / seed")
+            except Exception as exc:
+                rep.fail("7. 多人对手视图字段检查", str(exc))
+    finally:
+        for s in seats:
+            try:
+                await s.ws.close()
+            except Exception:
+                pass
+
+    print("-" * 72)
+    print(f"Report: {rep.passed} passed, {rep.skipped} skipped, {rep.failed} failed")
+    return 0 if rep.failed == 0 else 1
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="GameJack v0.2 Black-Box Conformance Checker")
+    parser.add_argument("--uri", default="ws://127.0.0.1:8765", help="Target GameJack WebSocket URI")
+    parser.add_argument("--players", type=int, default=1, help="Number of players required to start (default: 1)")
+    parser.add_argument("--skip-spectate", action="store_true", help="Skip public spectator probe")
+    parser.add_argument("--timeout", type=float, default=5.0, help="Per-message timeout in seconds (default: 5.0)")
+    args = parser.parse_args()
+    code = asyncio.run(
+        run_checks(
+            uri=args.uri,
+            players=max(1, args.players),
+            skip_spectate=args.skip_spectate,
+            timeout=args.timeout,
+        )
+    )
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()
