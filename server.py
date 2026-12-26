@@ -373,15 +373,46 @@ class GameJackServer:
                 async with self._lock:
                     self._spectators.discard(ws)
             elif seat_id is not None:
+                stale_players: list[ServerConnection] = []
+                spec_notice: list[ServerConnection] = []
                 async with self._lock:
                     if self._connections.get(seat_id) is ws:
                         del self._connections[seat_id]
-                    if not self._connections and self._game_factory is not None:
-                        self.game = self._game_factory()
-                        self._token_to_seat.clear()
-                        self._seat_to_token.clear()
-                        self._last_spectator_frame = None
-                        logger.info("所有连接已断开，房间已自动重置。")
+                        if self._game_factory is not None and (
+                            not self._connections or getattr(self.game, "status", None) == "playing"
+                        ):
+                            stale_players = list(self._connections.values())
+                            spec_notice = list(self._spectators)
+                            self.game = self._game_factory()
+                            self._connections.clear()
+                            self._token_to_seat.clear()
+                            self._seat_to_token.clear()
+                            self._last_spectator_frame = None
+                            logger.info(
+                                "玩家 %s 断开连接，房间已自动重置（通知剩余玩家 %d 人）。",
+                                seat_id,
+                                len(stale_players),
+                            )
+                for p_ws in stale_players:
+                    await self._send_json(
+                        p_ws,
+                        {
+                            "type": "error",
+                            "msg": f"对手（{seat_id}）已断开连接，房间已自动重置，请重新连接开始新局。",
+                        },
+                    )
+                    try:
+                        await p_ws.close()
+                    except Exception:
+                        pass
+                for s_ws in spec_notice:
+                    await self._send_json(
+                        s_ws,
+                        {
+                            "type": "error",
+                            "msg": f"玩家（{seat_id}）已断开连接，房间已自动重置，等待新对局开始。",
+                        },
+                    )
 
 
 async def _run_cli(host: str, port: int, game_name: str, initial_dice: int, goal: int) -> None:
