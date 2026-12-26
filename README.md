@@ -53,6 +53,7 @@
 | 文件 / 目录 | 作用 |
 | :--- | :--- |
 | [SPEC.md](SPEC.md) | **GameJack v0.2** 封板协议规范 |
+| [CHANGELOG.md](CHANGELOG.md) | 协议规范与参考实现变更日志 |
 | [schemas/gamejack-0.2.schema.json](schemas/gamejack-0.2.schema.json) | 正式 JSON Schema（Draft 2020-12，覆盖全部消息与赛后回放） |
 | [docs/replay.html](docs/replay.html) | 纯静态 JSON 回放器（零依赖，可直接托管到 GitHub Pages） |
 | [docs/quickstart.md](docs/quickstart.md) | 极简接入指南（约 50 行 Python 例子 + 多语言最小清单） |

@@ -1,0 +1,22 @@
+# Changelog
+
+本文档记录 **GameJack (`gamejack-protocol`)** 协议规范与参考实现的重要变更。
+
+## 2026-12-27 — `c29e811`
+
+### Added
+- **SPEC.md（视觉等价与伪装实体防剧透 / Information Parity & Mimic-Safe）**：
+  - 玩家座位收到的 `semantic_frame` 严禁直接透传底层引擎内部对象名（如 `GameObject.name` / Prefab 名）、内部 `tag`、分支结果码（如对话选项 `effect`）或未触发的隐藏字段。
+  - 伪装类实体（如宝箱怪 Mimic、假墙、暗门、隐藏陷阱）在触发或识破前必须按外观类别上报，揭示后再切换真实类别并通过 `events` 通知。
+  - 未激活、不可见的物件严禁写入 `entities` 或 `grid`；未获得的隐藏收集品严禁下发 `false`/`0` 占位键。
+
+### Changed
+- **mcp_bridge.py（批量动作与过场等待安全处理）**：
+  - `_is_actionable()`：在 `world.status == "waiting"` 且 `world.mode == "transition"` 时返回 `False`，避免过场动画期间误判为可操作。
+  - `tool_act_batch()`：遇到过场自动等待就绪，并在 `finished` / `no_actions` / `invalid_move` / `mode_changed` / `action_rejected` 时安全中止批处理并在返回值中附加 `stopped_reason`。
+
+## 2026-12-26
+
+- **`1fa21d9`**：新增工作区 `AGENTS.md` GitHub 自动同步规则。
+- **`0e4b38c`**：新增独立黑盒体检仪 `conformance/check_server.py` 与极简接入指南 `docs/quickstart.md`。
+- **`0506e1c`**：发布 GameJack v0.2 协议规范、正式 JSON Schema（`schemas/gamejack-0.2.schema.json`）、5×5 盲玩地牢 `game_wumpus.py`、开源《璀璨宝石》适配器 `splendor_adapter.py`、静态回放器 `docs/replay.html` 与一致性测试套。
