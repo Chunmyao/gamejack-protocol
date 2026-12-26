@@ -514,6 +514,7 @@ async def test_7_mcp_bridge_e2e() -> None:
                 "gamejack_get_state",
                 "gamejack_act",
                 "gamejack_act_batch",
+                "gamejack_wait_turn",
                 "gamejack_leave",
             }
 

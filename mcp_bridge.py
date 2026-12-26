@@ -132,6 +132,25 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "gamejack_wait_turn",
+        "description": (
+            "Wait until it is your turn (available_actions non-empty) or the match finishes. "
+            "Useful in multiplayer games when waiting_for_opponent is true."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "timeout_sec": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 180,
+                    "description": "Maximum seconds to wait for your turn (default: 60).",
+                }
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "gamejack_leave",
         "description": "Cleanly disconnect from the GameJack WebSocket server.",
         "inputSchema": {
@@ -157,6 +176,7 @@ class GameJackMCPBridge:
         self._frame_seq: int = 0
         self._frame_cond = asyncio.Condition()
         self._last_error: str | None = None
+        self._closed: bool = False
 
     async def _recv_loop(self, ws: ClientConnection) -> None:
         try:
@@ -187,13 +207,14 @@ class GameJackMCPBridge:
             logger.warning("Receiver loop error: %s", exc)
         finally:
             async with self._frame_cond:
+                self._closed = True
                 self._frame_cond.notify_all()
 
     async def _wait_for_frame(self, after_seq: int, timeout: float = 5.0) -> dict[str, Any] | None:
         async def _inner() -> dict[str, Any] | None:
             async with self._frame_cond:
                 await self._frame_cond.wait_for(
-                    lambda: self._frame_seq > after_seq or self._last_error is not None
+                    lambda: self._frame_seq > after_seq or self._last_error is not None or self._closed
                 )
                 return self._latest_frame if self._frame_seq > after_seq else None
 
@@ -201,6 +222,34 @@ class GameJackMCPBridge:
             return await asyncio.wait_for(_inner(), timeout=timeout)
         except TimeoutError:
             return self._latest_frame
+
+    def _is_actionable(self, frame: dict[str, Any] | None) -> bool:
+        if frame is None:
+            return False
+        if (frame.get("world") or {}).get("status") == "finished":
+            return True
+        if (frame.get("last_action") or {}).get("ok") is False:
+            return True
+        return bool(frame.get("available_actions"))
+
+    async def _wait_until_actionable(self, timeout: float = 60.0) -> tuple[dict[str, Any] | None, bool]:
+        """Wait until it is this seat's turn, the match finishes, or an action is rejected.
+
+        Returns (latest_frame, timed_out).
+        """
+        async def _inner() -> dict[str, Any] | None:
+            async with self._frame_cond:
+                await self._frame_cond.wait_for(
+                    lambda: self._is_actionable(self._latest_frame)
+                    or self._last_error is not None
+                    or self._closed
+                )
+                return self._latest_frame
+
+        try:
+            return await asyncio.wait_for(_inner(), timeout=timeout), False
+        except TimeoutError:
+            return self._latest_frame, True
 
     def _compact_actions(self, actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
         compact: list[dict[str, Any]] = []
@@ -282,6 +331,7 @@ class GameJackMCPBridge:
         self._ws = ws
         self._seat_token = ack["seat_token"]
         self._seat_id = ack["seat_id"]
+        self._closed = False
         self._recv_task = asyncio.create_task(self._recv_loop(ws))
 
         frame = await self._wait_for_frame(after_seq=0, timeout=5.0)
@@ -290,7 +340,13 @@ class GameJackMCPBridge:
             await self.tool_leave()
             return True, {"error": err}
 
-        return False, self._format_state_payload({"protocol": ack.get("protocol")})
+        extra: dict[str, Any] = {"protocol": ack.get("protocol")}
+        if not self._is_actionable(frame):
+            frame, timed_out = await self._wait_until_actionable(timeout=60.0)
+            if timed_out:
+                extra["waiting_for_opponent"] = True
+
+        return False, self._format_state_payload(extra)
 
     async def tool_get_state(self) -> tuple[bool, dict[str, Any]]:
         if self._ws is None and self._latest_frame is None:
@@ -339,12 +395,30 @@ class GameJackMCPBridge:
         if not isinstance(params, dict):
             return True, {"error": "参数 params 必须是 JSON 对象。"}
 
-        _ok, _frame, err = await self._send_single_action(
+        ok, frame, err = await self._send_single_action(
             action.strip(), params, args.get("thought")
         )
         if err is not None:
             return True, {"error": err}
-        return False, self._format_state_payload()
+
+        extra: dict[str, Any] = {}
+        if ok and not self._is_actionable(frame):
+            _frame, timed_out = await self._wait_until_actionable(timeout=60.0)
+            if timed_out:
+                extra["waiting_for_opponent"] = True
+        return False, self._format_state_payload(extra or None)
+
+    async def tool_wait_turn(self, args: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+        if self._ws is None or self._seat_token is None:
+            return True, {"error": "尚未加入房间，请先调用 gamejack_join。"}
+        raw_timeout = args.get("timeout_sec", 60)
+        try:
+            timeout_sec = max(1, min(180, int(raw_timeout)))
+        except (TypeError, ValueError):
+            timeout_sec = 60
+        _frame, timed_out = await self._wait_until_actionable(timeout=float(timeout_sec))
+        extra: dict[str, Any] = {"waiting_for_opponent": True} if timed_out else {}
+        return False, self._format_state_payload(extra or None, include_recent_events=True)
 
     async def tool_act_batch(self, args: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
         if self._ws is None or self._seat_token is None:
@@ -412,6 +486,7 @@ class GameJackMCPBridge:
 
         self._seat_token = None
         self._seat_id = None
+        self._closed = True
         return False, {"left": True, "uri": self.uri}
 
     async def handle_request(self, req: dict[str, Any]) -> dict[str, Any] | None:
@@ -454,6 +529,8 @@ class GameJackMCPBridge:
                 is_err, body = await self.tool_act(tool_args)
             elif tool_name == "gamejack_act_batch":
                 is_err, body = await self.tool_act_batch(tool_args)
+            elif tool_name == "gamejack_wait_turn":
+                is_err, body = await self.tool_wait_turn(tool_args)
             elif tool_name == "gamejack_leave":
                 is_err, body = await self.tool_leave()
             else:
