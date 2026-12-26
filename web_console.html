@@ -849,6 +849,112 @@
       border: 1px dashed var(--border);
       border-radius: 8px;
     }
+
+    /* Broadcast / God-view Dice Table */
+    body.broadcast-mode main.grid {
+      grid-template-columns: minmax(320px, 780px);
+      justify-content: center;
+    }
+
+    body.broadcast-mode main.grid > section:nth-child(2),
+    body.broadcast-mode main.grid > section:nth-child(3) {
+      display: none;
+    }
+
+    .table-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .table-seats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+    }
+
+    .seat-card {
+      background: linear-gradient(160deg, #17202e, #101620);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      transition: border-color 0.2s, box-shadow 0.2s;
+    }
+
+    .seat-card.active-turn {
+      border-color: var(--out-fg);
+      box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.22), 0 0 20px rgba(251, 191, 36, 0.12);
+    }
+
+    .seat-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .seat-name {
+      font-size: 14px;
+      font-weight: 700;
+      color: #fff;
+    }
+
+    .seat-sub {
+      font-size: 11px;
+      font-family: var(--mono);
+      color: var(--muted);
+    }
+
+    .dice-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .die-pip {
+      width: 40px;
+      height: 40px;
+      border-radius: 9px;
+      background: #f8fafc;
+      color: #0f172a;
+      display: grid;
+      place-items: center;
+      font-size: 28px;
+      line-height: 1;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+      user-select: none;
+    }
+
+    .die-pip.die-hidden {
+      background: #1e293b;
+      color: #94a3b8;
+      font-size: 18px;
+      border: 1px dashed #475569;
+    }
+
+    .bid-banner {
+      background: linear-gradient(135deg, rgba(14, 165, 233, 0.16), rgba(168, 85, 247, 0.18));
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      border-radius: 12px;
+      padding: 10px 14px;
+      text-align: center;
+      font-size: 16px;
+      font-weight: 800;
+      color: #f8fafc;
+      letter-spacing: 0.3px;
+    }
+
+    .bid-banner.empty {
+      background: var(--bg);
+      border-color: var(--border);
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 600;
+    }
   </style>
 </head>
 <body>
@@ -872,6 +978,7 @@
       </label>
       <button id="connectBtn" class="primary" type="button">连接 / 开始</button>
       <button id="spectateBtn" type="button">👁️ 旁观模式</button>
+      <button id="broadcastBtn" type="button">📺 直播视图</button>
       <button id="disconnectBtn" class="danger" type="button" disabled>断开 / 重开</button>
       <span id="statusPill" class="status-pill" aria-live="polite">
         <span class="dot"></span>
@@ -1057,6 +1164,7 @@
       const nameInput = document.getElementById("nameInput");
       const connectBtn = document.getElementById("connectBtn");
       const spectateBtn = document.getElementById("spectateBtn");
+      const broadcastBtn = document.getElementById("broadcastBtn");
       const disconnectBtn = document.getElementById("disconnectBtn");
       const statusPill = document.getElementById("statusPill");
       const statusText = document.getElementById("statusText");
@@ -1250,6 +1358,35 @@
         return known.includes(val) ? `tile-${val}` : "tile-other";
       }
 
+      const DIE_CHARS = { 1: "⚀", 2: "⚁", 3: "⚂", 4: "⚃", 5: "⚄", 6: "⚅" };
+
+      function buildDiceRow(diceArr) {
+        const row = el("div", "dice-row");
+        if (!Array.isArray(diceArr) || diceArr.length === 0) {
+          row.appendChild(el("span", "seat-sub", "无剩余骰子"));
+          return row;
+        }
+        for (const d of diceArr) {
+          const glyph = DIE_CHARS[d] || String(d);
+          const pip = el("span", "die-pip", glyph);
+          pip.title = `${d} 点`;
+          row.appendChild(pip);
+        }
+        return row;
+      }
+
+      function buildBidBanner(world) {
+        const bid = world.current_bid;
+        if (bid && typeof bid === "object" && bid.quantity !== undefined && bid.face !== undefined) {
+          const glyph = DIE_CHARS[bid.face] || String(bid.face);
+          return el("div", "bid-banner", `当前叫点：${bid.quantity} 个 ${glyph}（${bid.face}点）`);
+        }
+        if (world.status === "finished" && world.winner) {
+          return el("div", "bid-banner", `🏆 本局胜者：${world.winner}`);
+        }
+        return el("div", "bid-banner empty", "当前暂无叫点，等待先手开叫...");
+      }
+
       function renderVisual(frame) {
         visualArea.replaceChildren();
         const world = frame.world || {};
@@ -1275,7 +1412,72 @@
           return;
         }
 
-        // Generic private/public state cards (e.g. Liar's Dice or any card/table game)
+        // Spectator God View for dice games (e.g. Liar's Dice)
+        if (frame.god_view && Array.isArray(frame.god_view.players) && frame.god_view.players.length > 0) {
+          const wrap = el("div", "table-wrap");
+          const seats = el("div", "table-seats");
+          for (const p of frame.god_view.players) {
+            const isActive = world.active_seat && world.active_seat === p.id;
+            const card = el("div", `seat-card${isActive ? " active-turn" : ""}`);
+            const head = el("div", "seat-head");
+            head.appendChild(el("span", "seat-name", p.name || p.id));
+            head.appendChild(
+              el(
+                "span",
+                isActive ? "badge out" : "badge muted",
+                isActive ? "正在行动" : `${p.id} · ${p.dice_count ?? 0}颗`
+              )
+            );
+            card.append(head, buildDiceRow(p.dice));
+            seats.appendChild(card);
+          }
+          wrap.append(seats, buildBidBanner(world));
+          visualArea.appendChild(wrap);
+          return;
+        }
+
+        // Play-mode visual dice table (private hand visible ONLY to self; opponent dice hidden)
+        if (selfObj.private && Array.isArray(selfObj.private.dice)) {
+          const wrap = el("div", "table-wrap");
+          const seats = el("div", "table-seats");
+
+          const myActive = world.active_seat && world.active_seat === selfObj.id;
+          const myCard = el("div", `seat-card${myActive ? " active-turn" : ""}`);
+          const myHead = el("div", "seat-head");
+          myHead.appendChild(el("span", "seat-name", `我的手牌 (${selfObj.id || "self"})`));
+          myHead.appendChild(
+            el("span", myActive ? "badge out" : "badge sys", myActive ? "轮到你" : "等待中")
+          );
+          myCard.append(myHead, buildDiceRow(selfObj.private.dice));
+          seats.appendChild(myCard);
+
+          for (const opp of (world.opponents || [])) {
+            const oppActive = world.active_seat && world.active_seat === opp.id;
+            const oppCard = el("div", `seat-card${oppActive ? " active-turn" : ""}`);
+            const oppHead = el("div", "seat-head");
+            oppHead.appendChild(el("span", "seat-name", opp.name || opp.id));
+            oppHead.appendChild(
+              el("span", oppActive ? "badge out" : "badge muted", oppActive ? "对手思考中" : `${opp.dice_count ?? 0}颗`)
+            );
+            const hiddenRow = el("div", "dice-row");
+            const count = Number(opp.dice_count || 0);
+            if (count > 0) {
+              for (let i = 0; i < count; i++) {
+                hiddenRow.appendChild(el("span", "die-pip die-hidden", "❓"));
+              }
+            } else {
+              hiddenRow.appendChild(el("span", "seat-sub", "无剩余骰子"));
+            }
+            oppCard.append(oppHead, hiddenRow);
+            seats.appendChild(oppCard);
+          }
+
+          wrap.append(seats, buildBidBanner(world));
+          visualArea.appendChild(wrap);
+          return;
+        }
+
+        // Generic private/public state cards fallback
         const wrap = el("div", "actions-wrap");
         const priv = selfObj.private || {};
         const privKeys = Object.keys(priv);
@@ -1712,6 +1914,10 @@
 
       connectBtn.addEventListener("click", () => connect("join"));
       spectateBtn.addEventListener("click", () => connect("spectate"));
+      broadcastBtn.addEventListener("click", () => {
+        const active = document.body.classList.toggle("broadcast-mode");
+        broadcastBtn.textContent = active ? "🛠️ 调试视图" : "📺 直播视图";
+      });
       disconnectBtn.addEventListener("click", () => disconnect(false));
 
       initApiMap();

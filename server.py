@@ -176,6 +176,22 @@ class GameJackServer:
             "available_actions": [],
             "active_available_actions": list(rep_frame.get("available_actions") or []),
         }
+        # Spectator-only God View for hidden-hand games (e.g. Liar's Dice)
+        game_players = getattr(self.game, "players", None)
+        if isinstance(game_players, dict) and game_players:
+            god_players = []
+            for p in game_players.values():
+                if hasattr(p, "dice") and hasattr(p, "seat_id"):
+                    god_players.append(
+                        {
+                            "id": p.seat_id,
+                            "name": getattr(p, "name", p.seat_id),
+                            "dice_count": getattr(p, "dice_count", len(p.dice)),
+                            "dice": list(p.dice),
+                        }
+                    )
+            if god_players:
+                spec_frame["god_view"] = {"players": god_players}
         if observed_action is not None:
             spec_frame["observed_action"] = observed_action
         return spec_frame
