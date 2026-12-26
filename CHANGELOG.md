@@ -14,6 +14,7 @@
 - **mcp_bridge.py（批量动作与过场等待安全处理）**：
   - `_is_actionable()`：在 `world.status == "waiting"` 且 `world.mode == "transition"` 时返回 `False`，避免过场动画期间误判为可操作。
   - `tool_act_batch()`：遇到过场自动等待就绪，并在 `finished` / `no_actions` / `invalid_move` / `mode_changed` / `action_rejected` 时安全中止批处理并在返回值中附加 `stopped_reason`。
+  - `gamejack_act_batch`：单次批量动作上限从 `10` 放宽至 `50`（`maxItems: 50`），便于确定性解谜关卡一次性提交整关移动序列。
 
 ## 2026-12-26
 

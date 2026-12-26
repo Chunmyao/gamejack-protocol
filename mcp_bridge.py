@@ -102,7 +102,7 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "gamejack_act_batch",
         "description": (
-            "Execute 1 to 10 actions sequentially over GameJack in a single tool call "
+            "Execute 1 to 50 actions sequentially over GameJack in a single tool call "
             "to reduce agent round-trips and speed up gameplay. Stops early if an action "
             "is rejected or the game finishes."
         ),
@@ -112,7 +112,7 @@ TOOLS: list[dict[str, Any]] = [
                 "moves": {
                     "type": "array",
                     "minItems": 1,
-                    "maxItems": 10,
+                    "maxItems": 50,
                     "description": "Ordered list of actions to send one by one.",
                     "items": {
                         "type": "object",
@@ -525,8 +525,8 @@ class GameJackMCPBridge:
             return True, {"error": "尚未收到 semantic_frame，请先调用 gamejack_get_state。"}
 
         moves = args.get("moves")
-        if not isinstance(moves, list) or not (1 <= len(moves) <= 10):
-            return True, {"error": "参数 moves 必须是长度为 1~10 的数组。"}
+        if not isinstance(moves, list) or not (1 <= len(moves) <= 50):
+            return True, {"error": "参数 moves 必须是长度为 1~50 的数组。"}
 
         raw_delay = args.get("delay_ms", 80)
         try:
