@@ -1,4 +1,4 @@
-"""GameJack (GJ) v0.3-draft Realtime Step-Gated & HTTP MCP Gateway Test Suite.
+"""GameJack (GJ) v0.3 Realtime Step-Gated, Strict Isolation & HTTP MCP Gateway Test Suite.
 
 Run directly:
     .venv/bin/python conformance/test_v03_realtime_and_gateway.py
@@ -280,7 +280,7 @@ async def _run_mock_ws() -> AsyncIterator[tuple[str, MockRealtimeV03Server]]:
 
 
 def test_1_v03_schema_and_validator() -> None:
-    schema_path = ROOT / "schemas" / "gamejack-0.3-draft.schema.json"
+    schema_path = ROOT / "schemas" / "gamejack-0.3.schema.json"
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     assert schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
     defs = schema["$defs"]
@@ -314,7 +314,9 @@ def test_1_v03_schema_and_validator() -> None:
         "transition_reason",
         "environment_motion",
     ):
-        assert rt_key in world_props, f"Missing world.{rt_key} in v0.3-draft schema"
+        assert rt_key in world_props, f"Missing world.{rt_key} in v0.3 schema"
+    ack_props = defs["action_ack"]["properties"]
+    assert "transitioning" in ack_props, "Missing action_ack.transitioning in v0.3 schema"
 
     # Positive frame check
     mock = MockRealtimeV03Server()
@@ -349,7 +351,17 @@ def test_1_v03_schema_and_validator() -> None:
     except AssertionError as e:
         assert "stale" in str(e)
 
-    print("[PASS] 1. v0.3-draft JSON Schema 结构与校验器正反向测试")
+    # Negative: forbidden omniscient_/debug_/_internal_ prefix leaked in player frame
+    for leaked_key in ("omniscient_secret", "debug_widgets", "_internal_id"):
+        bad4 = json.loads(json.dumps(valid_frame))
+        bad4["world"][leaked_key] = "CANARY"
+        try:
+            _validate_frame_structure(bad4, f"bad_leak_{leaked_key}")
+            raise AssertionError(f"Expected failure when {leaked_key} leaked")
+        except AssertionError as e:
+            assert leaked_key in str(e)
+
+    print("[PASS] 1. v0.3 正式 JSON Schema 结构、防泄密前缀与校验器正反向测试")
 
 
 async def test_2_blackbox_checker_on_v03_realtime() -> None:

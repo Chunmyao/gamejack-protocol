@@ -1,7 +1,7 @@
-"""GameJack (GJ) v0.2 — Standalone Black-Box Conformance Checker.
+"""GameJack (GJ) v0.2 / v0.3 — Standalone Black-Box Conformance Checker.
 
-Language-agnostic protocol verifier: connects to ANY live GameJack v0.2
-WebSocket server (Python, Node.js, Go, Rust, Unity, etc.) using ONLY the
+Language-agnostic protocol verifier: connects to ANY live GameJack v0.2 / v0.3
+WebSocket server (Python, Node.js, Go, Rust, Unity, UE5, etc.) using ONLY the
 public wire protocol — zero imports from game source code or repo internals.
 
 Dependencies: Python stdlib + `websockets`.
@@ -28,6 +28,7 @@ import websockets
 
 ALLOWED_URGENCIES = {"interrupt", "normal", "background"}
 ALLOWED_TRUST = {"system", "player_speech"}
+FORBIDDEN_KEY_PREFIXES = ("omniscient_", "debug_", "_internal_")
 
 
 def _walk_keys(obj: Any) -> set[str]:
@@ -177,8 +178,12 @@ def _validate_frame_structure(frame: dict[str, Any], label: str) -> None:
 
     keys = _walk_keys(frame)
     assert "seed" not in keys, f"{label}: 'seed' MUST NOT appear in live semantic_frame"
-    assert "thought" not in keys, f"{label}: non-core 'thought' MUST NOT appear in v0.2 semantic_frame"
+    assert "thought" not in keys, f"{label}: non-core 'thought' MUST NOT appear in semantic_frame"
     assert "rules_summary" not in frame, f"{label}: 'rules_summary' should be sent once in joined, not repeated per frame"
+    if frame.get("spectator_view") != "omniscient":
+        assert "god_view" not in frame, f"{label}: 'god_view' MUST NOT appear in player/public semantic_frame"
+        leaked_prefixes = sorted(k for k in keys if k.startswith(FORBIDDEN_KEY_PREFIXES))
+        assert not leaked_prefixes, f"{label}: internal/omniscient keys leaked: {leaked_prefixes}"
     _validate_v03_optional_fields(frame, label)
 
 
@@ -244,7 +249,7 @@ async def run_checks(
     rep = Reporter()
     seats: list[SeatSession] = []
 
-    print(f"GameJack v0.2 / v0.3-draft Black-Box Conformance Checker -> {uri} (players={players})")
+    print(f"GameJack v0.2 / v0.3 Black-Box Conformance Checker -> {uri} (players={players})")
     print("-" * 72)
 
     try:
@@ -524,6 +529,8 @@ async def run_checks(
                                 skeys = _walk_keys(spec_frame)
                                 assert "seed" not in skeys, "Public spectator MUST NOT receive seed"
                                 assert "thought" not in skeys, "Public spectator MUST NOT receive thought"
+                                leaked = sorted(k for k in skeys if k.startswith(FORBIDDEN_KEY_PREFIXES))
+                                assert not leaked, f"Public spectator leaked forbidden keys: {leaked}"
                         except TimeoutError:
                             pass
 
@@ -566,8 +573,8 @@ async def run_checks(
         is_rt = world0.get("is_realtime") is True
         if not is_rt and not check_v03:
             rep.skip(
-                "8. v0.3-draft 实时步进与主动拉帧",
-                "非实时回合制服务端，跳过 v0.3-draft 扩展探测 (可加 --check-v03 强制检查)",
+                "8. v0.3 实时步进与主动拉帧",
+                "非实时回合制服务端，跳过 v0.3 扩展探测 (可加 --check-v03 强制检查)",
             )
         else:
             try:
@@ -597,11 +604,11 @@ async def run_checks(
                     else "forced --check-v03"
                 )
                 rep.ok(
-                    "8. v0.3-draft 实时步进与主动拉帧",
+                    "8. v0.3 实时步进与主动拉帧",
                     f"get_state 拉帧正常 (frame_id={pulled['frame_id']}), 伪造令牌已拦截 ({mode_desc})",
                 )
             except Exception as exc:
-                rep.fail("8. v0.3-draft 实时步进与主动拉帧", str(exc))
+                rep.fail("8. v0.3 实时步进与主动拉帧", str(exc))
     finally:
         for s in seats:
             try:
@@ -615,11 +622,11 @@ async def run_checks(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="GameJack v0.2 / v0.3-draft Black-Box Conformance Checker")
+    parser = argparse.ArgumentParser(description="GameJack v0.2 / v0.3 Black-Box Conformance Checker")
     parser.add_argument("--uri", default="ws://127.0.0.1:8765", help="Target GameJack WebSocket URI")
     parser.add_argument("--players", type=int, default=1, help="Number of players required to start (default: 1)")
     parser.add_argument("--skip-spectate", action="store_true", help="Skip public spectator probe")
-    parser.add_argument("--check-v03", action="store_true", help="Force v0.3-draft get_state & realtime checks")
+    parser.add_argument("--check-v03", action="store_true", help="Force v0.3 get_state & realtime checks")
     parser.add_argument("--timeout", type=float, default=5.0, help="Per-message timeout in seconds (default: 5.0)")
     args = parser.parse_args()
     code = asyncio.run(

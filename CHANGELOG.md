@@ -2,6 +2,17 @@
 
 本文档记录 **GameJack (`gamejack-protocol`)** 协议规范与参考实现的重要变更。
 
+## 2026-12-27 — GameJack v0.3 正式版封板（严格隔离、异步过渡与跨引擎实战沉淀）
+
+### Added & Changed
+- **SPEC.md**：正式定稿 **GameJack v0.3**（完全向后兼容 v0.2），在合并实时步进与动画语义等价的基础上，沉淀商业 Unity / UE5 实机联调经验：
+  - 将 `world.stale`、`world.transition_reason` 与显式 `wait` 语义推广至回合制与脚本演出过渡期，并在 `action_ack` 中新增可选 `transitioning: bool` 提示异步过场已受理；
+  - 在第 6 节收紧信息对等约束，明确玩家帧与 `public` 观战帧严禁透传 `omniscient_*` / `debug_*` / `_internal_*` 前缀字段、`god_view` 及引擎内部类名（如 `class_name`），并正式规范严格隔离模式下的观战视角静默降级语义。
+- **schemas/gamejack-0.3.schema.json**：发布正式 v0.3 JSON Schema（Draft 2020-12），包含 `action_ack.transitioning` 等全部 v0.3 正式定义。
+- **conformance/check_server.py & conformance/test_v03_realtime_and_gateway.py**：黑盒体检仪升级为 `v0.2 / v0.3`，对玩家帧和 `public` 观战帧自动拦截 `omniscient_*`、`debug_*`、`_internal_*` 前缀及 `god_view` 泄漏；测试套同步切换至正式 `gamejack-0.3.schema.json` 并补充前缀防泄密反向用例。
+- **docs/adapter-best-practices.md**：新增第 4 节《闭源 Mod、脚本驱动与 UI 菜单类游戏适配》，总结文件 IPC 侧信道隔离、UI 控件零遗漏自检、差分事件合成与异步脚本过场处理。
+- **README.md**：同步更新至 v0.3 正式版文档与结构说明。
+
 ## 2026-12-27 — v0.3-draft 工程闭环：JSON Schema、黑盒体检仪升级与网关测试套
 
 ### Added

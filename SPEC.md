@@ -1,6 +1,6 @@
-# GameJack (GJ) v0.2 Protocol Specification
+# GameJack (GJ) v0.3 Protocol Specification
 
-> **定位**：面向回合制游戏与动态交互环境的**非视觉、语义原生（Semantic-Native）通用外设协议**。  
+> **定位**：面向回合制游戏、脚本演出与实时动态交互环境的**非视觉、语义原生（Semantic-Native）通用外设协议**（v0.3 为 v0.2 的严格向后兼容超集）。  
 > **核心铁律**：**协议只管跨实现必须一致的语义，策略与部署不进规范。**
 
 ---
@@ -44,7 +44,7 @@
 
 | 层级 | 比喻 | 包含内容 | 归属与规则 |
 | :--- | :--- | :--- | :--- |
-| **协议层** | **信封** | `type`、`protocol`、`seat_token`、`spectator_token`、`spectator_view`、`seat_id`、`rules_summary`、`frame_id`、`action_id`、`self.private`、`self.public`、`world`、`events`（含 `urgency`、`trust`、`from`）、`available_actions`（含 `action`、`label`、`desc`、`params` 表单定义）、`action_ack`（`ok`、`error`、`detail`、`duplicate`）、`turn_timeout_sec`、`seed`（仅限赛后回放） | 由 **GJ 协议定死**（含必填与可选协议字段），跨实现必须含义一致。 |
+| **协议层** | **信封** | `type`、`protocol`、`seat_token`、`spectator_token`、`spectator_view`、`seat_id`、`rules_summary`、`frame_id`、`action_id`、`self.private`、`self.public`、`world`、`events`（含 `urgency`、`trust`、`from`）、`available_actions`（含 `action`、`label`、`desc`、`params` 表单定义）、`action_ack`（`ok`、`error`、`detail`、`duplicate`、`transitioning`）、`turn_timeout_sec`、`seed`（仅限赛后回放） | 由 **GJ 协议定死**（含必填与可选协议字段），跨实现必须含义一致。 |
 | **游戏层** | **信纸** | `params` 里的具体参数；`self.private`、`self.public`、`world` 与 `events[].data` 里的具体业务字段 | **100% 由具体游戏规则决定**。命名、校验规则与推送对象由游戏自行决定，并放入对应的协议隔离槽位中。 |
 
 > **关于 `thought`（旁白 / 内心独白）的明确边界**：  
@@ -56,7 +56,7 @@
 ## 3. 通信模型、版本协商与降级保证
 
 - **传输模型**：纯 WebSocket（UTF-8 JSON 文本帧），服务端主动推送 `semantic_frame`，客户端回传 `semantic_action` 并接收 `action_ack` 回执，摆脱拉模式轮询。
-- **版本格式**：`protocol` 采用 `"<major>.<minor>"` 主/次版本号字符串（本规范为 `"0.2"`）。
+- **版本格式**：`protocol` 采用 `"<major>.<minor>"` 主/次版本号字符串（本规范为 `"0.3"`，与 `"0.2"` 同属 `0.x` 兼容族）。
 - **版本降级保证条款**：
   - 同主版本下，次版本新增字段**一律可选、可安全忽略**（客户端与服务端对不认识的可选字段静默跳过）。
   - 任何破坏性的语义变更或安全边界变更**必须升级主版本号**。
@@ -110,7 +110,7 @@
 - `spectator_view`（可选）：声明期望的观战视角分级，常见取值为：
   - `"public"`：仅公开桌面信息，**绝不包含任何座位暗牌**。
   - `"omniscient"`：上帝全视角（包含所有座位私有状态）。
-- 服务端可拒绝不支持或无权限的 `spectator_view`。
+- 服务端可拒绝不支持或无权限的 `spectator_view`，或在严格隔离模式下将 `"omniscient"` **静默降级**为 `"public"`，并在 `spectating.spectator_view` 中如实声明实际授予的视角。
 
 ```json
 {
@@ -243,6 +243,7 @@
 ```
 
 - **动作幂等性**：网络抖动导致同一 `action_id` 重复到达时，服务端**仅执行一次**，后续重复请求**直接返回原始回执（完整保留原 `ok` 与结果字段）并附加 `"duplicate": true` 标记**，不触发重复出招，也不误判为失败。
+- **异步过渡提示（`transitioning`，可选，v0.3）**：当动作已被游戏引擎受理、但目标界面/脚本正处于过场动画或淡出阶段尚未切帧时，服务端可在成功回执中附带 `"transitioning": true`，提示客户端等待下一帧而非误判失败重发。
 
 ```json
 {
@@ -284,12 +285,12 @@
 5. **动画语义等价（Animation-to-Semantics Parity，实时/动画驱动场景）**
    - 凡是游戏通过视觉动画（如升起、缩回、闪烁蓄力、传送带滚动）向人类传达“即将发生的变化”与趋势的机制，适配器不应将其压缩为静态布尔值。
    - 推荐为动态实体输出语义阶段 `anim_phase`（如 `"rising"` / `"retracting"` / `"charging"` / `"active"` / `"idle"`）与归一化进度 `anim_progress`（`0.0..1.0`），并在场景存在可见整体运动时输出 `world.environment_motion`（如 `{"arena_scroll": "down", "standing_player_drift_relative_to_screen": "up", "active": true}`），同时严禁直接泄漏底层引擎的内部剪辑名或资源名。
-6. **实时与半实时动作游戏扩展（Realtime & Step-Gated Extension，v0.3-draft，完全向后兼容 v0.2）**
+6. **实时步进与异步过渡扩展（Realtime, Step-Gated & Async Transitions，v0.3，完全向后兼容 v0.2）**
    - **步进模式（Step-Gated Mode）**：面向高频实时动作/弹幕关卡，当远程 AI 往返延迟（如 1–3 秒）远大于游戏内反应窗口时，适配器可提供可选的步进模式：AI 思考期间暂停仿真时间，收到动作（含可选 `wait` 原地等待一拍）后推进固定游戏时间片 `step_duration_ms` 再冻结并推送下一帧。帧内通过 `world.is_realtime: true`、`world.step_gated: true`、`world.step_duration_ms` 向客户端声明。
    - **游戏内缩放时钟**：实时场景除墙钟 `world.frame_time_ms` 外，应提供随暂停冻结、随步进精确递增的 `world.game_time_ms` 与关卡内相对时钟 `world.level_time_ms`，供客户端计算相位周期并识别关卡重置。
-   - **过渡期保护与 `stale` 标记**：短暂不可操作状态（`mode: "transition"`）必须标明 `world.stale: true` 与 `world.transition_reason`；步进模式下在过渡间隙严禁暗中结算非预期伤害，且恢复可操作的首帧应立即复冻；若某瞬间处于极短致命判定窗口（如 20ms 触发器），应在冻结前短暂放行结算完毕再推帧。
+   - **过渡期保护、`stale` 与 `wait` 通用语义**：短暂不可操作状态（实时切关 `mode: "transition"` 或回合制/演出型游戏的等待动画期）应标明 `world.stale: true` 与 `world.transition_reason`（必要时暴露显式 `wait` 动作替代客户端盲等）；步进模式下在过渡间隙严禁暗中结算非预期伤害，且恢复可操作的首帧应立即复冻；若某瞬间处于极短致命判定窗口（如 20ms 触发器），应在冻结前短暂放行结算完毕再推帧。
    - **区域危险物与三态倒计时**：范围型危险物（行/列/光束/区域）不得仅上报单点锚坐标，必须显式声明覆盖范围（如 `span: "full_row" | "full_column"`、`affected_row` / `affected_column`）及三态生命周期 `state: "telegraph" | "active" | "retracting"`；`telegraph` 阶段应附带 `ms_until_active`，`retracting`（已爆发消散）不得误标为 `telegraph`。
-   - **叠层实体与按需拉帧**：当多个实体同格重叠时，除主网格字符外应使用独立叠层数组或 `overlapped_by` 字段保持信息完整；实时场景下服务端可支持可选的 `{"type": "get_state", "seat_token": "..."}` 消息按需返回最新帧。
+   - **叠层实体与按需拉帧**：当多个实体同格重叠时，除主网格字符外应使用独立叠层数组或 `overlapped_by` 字段保持信息完整；服务端可支持可选的 `{"type": "get_state", "seat_token": "..."}` 消息按需返回最新帧。
 
 ---
 
@@ -311,9 +312,9 @@
   - 赛后全量 JSON 录像包含所有座位暗牌与 `seed`，属于“事后上帝视角文件”。
   - 严禁在对局进行中导出或向在局客户端开放读取。
 - **视觉等价与伪装实体防剧透（Information Parity / Mimic-Safe）**：
-  - 对玩家座位下发的 `semantic_frame` 必须严格遵守**视觉等价原则**：只暴露当前人类玩家在画面上能观察到的表象信息，**严禁**直接透传底层引擎内部对象名（如 `GameObject.name` / Prefab 名）、内部 `tag`、分支结果码（如对话选项 `effect`）或未触发的隐藏字段。
+  - 对玩家座位与 `spectator_view: "public"` 下发的 `semantic_frame` 必须严格遵守**视觉等价原则**：只暴露当前人类玩家在画面上能观察到的表象信息，**严禁**直接透传底层引擎内部对象名/UI 类名（如 `GameObject.name` / Prefab 名 / `class_name`）、内部 `tag`、分支结果码（如对话选项 `effect`），以及任何 `omniscient_*`、`debug_*`、`_internal_*` 前缀字段或 `god_view`。
   - **伪装类实体（如宝箱怪 Mimic、假墙、暗门、隐藏陷阱）**：在触发或识破前，必须按其**外观类别**（如 `chest` / `wall` / `floor`）统一上报，不得暴露真实身份或任何可区分的内部命名/属性；仅当游戏实际揭示或变形后，才切换为真实类别并在 `events` 中通知。
-  - **隐藏物件与收集标记**：未激活、不可见（透明/零缩放/被遮挡）的物件严禁写入 `entities` 或 `grid`；未获得的隐藏收集品严禁下发 `false`/`0` 占位键。此类底层真相字段仅允许出现在赛后回放或 `spectator_view: "omniscient"` 观战视图中。
+  - **隐藏物件与收集标记**：未激活、不可见（透明/零缩放/被遮挡）的物件严禁写入 `entities` 或 `grid`；未获得的隐藏收集品严禁下发 `false`/`0` 占位键。此类底层真相字段仅允许出现在赛后回放或已授权的 `spectator_view: "omniscient"` 观战视图中。
 
 ---
 

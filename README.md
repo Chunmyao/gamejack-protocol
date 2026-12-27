@@ -1,10 +1,10 @@
-# GameJack (GJ) v0.2
+# GameJack (GJ) v0.3
 
 > [!IMPORTANT]
-> **命名与免责声明**：本项目（开源仓库建议命名为 `gamejack-protocol`）为**非视觉、语义原生游戏外设协议**，与德国 Engelmann Software 旗下的 GameJack 光驱/镜像软件**无任何关联**。
+> **命名与免责声明**：本项目（开源仓库 `gamejack-protocol`）为**非视觉、语义原生游戏外设协议**，与德国 Engelmann Software 旗下的 GameJack 光驱/镜像软件**无任何关联**。
 
 > **当前仓库状态**：  
-> - **协议规范**：[SPEC.md](SPEC.md)（v0.2 封板稿）+ 正式 JSON Schema [schemas/gamejack-0.2.schema.json](schemas/gamejack-0.2.schema.json)  
+> - **协议规范**：[SPEC.md](SPEC.md)（**v0.3 正式封板稿**，完全向后兼容 v0.2）+ 正式 JSON Schema [schemas/gamejack-0.3.schema.json](schemas/gamejack-0.3.schema.json)（[v0.2 Schema](schemas/gamejack-0.2.schema.json) 保持兼容）  
 > - **原生 v0.2 参考实现与压测游戏**：`wumpus`（5×5 无坐标盲玩地牢）与 `splendor`（零改动桥接开源 MIT `Srivar-Burla/splendor` 复合动作《璀璨宝石》），含 `conformance/` 一致性测试套与纯静态回放器 [docs/replay.html](docs/replay.html)  
 > - **向后兼容 v0.1 演示**：《吹牛骰子》、《2048》（`term2048`）、《Elite-Poker》（Node + React GUI）及 [verify_gamejack.py](verify_gamejack.py)（11/11 回归通过）
 
@@ -52,17 +52,17 @@
 
 | 文件 / 目录 | 作用 |
 | :--- | :--- |
-| [SPEC.md](SPEC.md) | **GameJack v0.2** 封板协议规范 |
+| [SPEC.md](SPEC.md) | **GameJack v0.3** 正式封板协议规范（向后兼容 v0.2） |
 | [CHANGELOG.md](CHANGELOG.md) | 协议规范与参考实现变更日志 |
-| [schemas/gamejack-0.2.schema.json](schemas/gamejack-0.2.schema.json) | 正式 JSON Schema（Draft 2020-12，覆盖全部消息与赛后回放） |
-| [schemas/gamejack-0.3-draft.schema.json](schemas/gamejack-0.3-draft.schema.json) | v0.3-draft JSON Schema（向后兼容 v0.2，覆盖实时步进、动画元数据、危险物三态与 `get_state`） |
+| [schemas/gamejack-0.3.schema.json](schemas/gamejack-0.3.schema.json) | **正式 v0.3 JSON Schema**（Draft 2020-12，覆盖实时步进、异步过渡回执、防泄密约束与 `get_state`） |
+| [schemas/gamejack-0.2.schema.json](schemas/gamejack-0.2.schema.json) | v0.2 历史兼容 JSON Schema |
 | [docs/replay.html](docs/replay.html) | 纯静态 JSON 回放器（零依赖，可直接托管到 GitHub Pages） |
 | [docs/quickstart.md](docs/quickstart.md) | 极简接入指南（约 50 行 Python 例子 + 多语言最小清单） |
-| [docs/adapter-best-practices.md](docs/adapter-best-practices.md) | 引擎适配器实战避坑手册（坐标偏移、视口裁剪、实时步进模式、危险物三态） |
+| [docs/adapter-best-practices.md](docs/adapter-best-practices.md) | 引擎适配器实战避坑手册（Unity/UE5 坐标、步进模式、文件 IPC 侧信道隔离、UI 控件零遗漏与差分事件） |
 | [mcp_http_gateway.py](mcp_http_gateway.py) | 鉴权 Streamable HTTP MCP 网关（供云端 Agent 远程接入，支持 chunked 与断线接管） |
-| [conformance/check_server.py](conformance/check_server.py) | **独立黑盒体检仪**（仅依赖 `websockets`，跨语言验证任意 GJ v0.2 / v0.3-draft 服务端，支持 `--check-v03`） |
+| [conformance/check_server.py](conformance/check_server.py) | **独立黑盒体检仪**（仅依赖 `websockets`，跨语言验证任意 GJ v0.2 / v0.3 服务端，内置前缀防泄密扫描与 `--check-v03`） |
 | [conformance/test_v02_conformance.py](conformance/test_v02_conformance.py) | v0.2 通用一致性与 5×5 盲玩地牢测试套（9/9） |
-| [conformance/test_v03_realtime_and_gateway.py](conformance/test_v03_realtime_and_gateway.py) | v0.3-draft 实时步进、黑盒体检仪与 HTTP MCP 网关自动化测试套（5/5） |
+| [conformance/test_v03_realtime_and_gateway.py](conformance/test_v03_realtime_and_gateway.py) | v0.3 正式 Schema、前缀防泄密、实时步进与 HTTP MCP 网关自动化测试套（5/5） |
 | [conformance/test_splendor_v02.py](conformance/test_splendor_v02.py) | 开源《璀璨宝石》复合动作与暗牌预留压测（4/4） |
 | [server.py](server.py) | 统一 WebSocket + HTTP 服务端（支持 v0.2 与 v0.1） |
 | [game_wumpus.py](game_wumpus.py) | 5×5 无坐标盲玩地牢《猎杀乌姆帕斯》（原生 v0.2） |
