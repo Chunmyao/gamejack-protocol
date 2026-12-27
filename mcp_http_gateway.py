@@ -433,6 +433,19 @@ class MCPHttpHandler(BaseHTTPRequestHandler):
         return self.rfile.read(length)
 
     def do_POST(self) -> None:
+        try:
+            self._do_post_inner()
+        except Exception as exc:
+            logger.exception("Unhandled error in do_POST: %s", exc)
+            try:
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"jsonrpc": "2.0", "id": None, "error": {"code": -32603, "message": f"Internal gateway error: {exc}"}},
+                )
+            except Exception:
+                pass
+
+    def _do_post_inner(self) -> None:
         if not self._is_mcp_path():
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
             return
@@ -588,10 +601,19 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=int(os.environ.get("GJ_MCP_HTTP_PORT", "8781")))
     parser.add_argument("--uri", default=os.environ.get("GJ_URI", "ws://127.0.0.1:8765"))
     parser.add_argument("--token-file", default=os.environ.get("GJ_MCP_TOKEN_FILE", ""))
+    parser.add_argument("--log-file", default=os.environ.get("GJ_MCP_LOG_FILE", ""))
     parser.add_argument("--spectator-thought-url", default=os.environ.get("GJ_SPECTATOR_THOUGHT_URL", ""))
     parser.add_argument("--spectator-directives-url", default=os.environ.get("GJ_SPECTATOR_DIRECTIVES_URL", ""))
     parser.add_argument("--no-single-player-takeover", action="store_true")
     args = parser.parse_args()
+
+    if args.log_file:
+        lp = pathlib.Path(args.log_file)
+        lp.parent.mkdir(parents=True, exist_ok=True)
+        fh = logging.FileHandler(lp, encoding="utf-8")
+        fh.setFormatter(logging.Formatter("[gj-mcp-http] %(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S"))
+        logging.getLogger().addHandler(fh)
+        logger.info("Logging to %s", lp)
 
     CFG.host = args.host
     CFG.port = args.port
@@ -601,7 +623,9 @@ def main() -> None:
     CFG.spectator_directives_url = args.spectator_directives_url.strip()
     CFG.single_player_takeover = not args.no_single_player_takeover
 
-    if not os.environ.get("GJ_MCP_API_KEY") and not args.token_file:
+    if args.token_file:
+        logger.info("Using persistent API key file: %s", args.token_file)
+    elif not os.environ.get("GJ_MCP_API_KEY"):
         logger.info("Generated ephemeral API key (set GJ_MCP_API_KEY or --token-file to persist): %s", CFG.api_key)
 
     server = ThreadingHTTPServer((CFG.host, CFG.port), MCPHttpHandler)

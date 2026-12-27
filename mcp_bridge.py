@@ -304,11 +304,11 @@ class GameJackMCPBridge:
         world_status = world.get("status")
         if world_status == "finished":
             return True
-        if self._had_started_playing and world_status == "waiting":
-            if world.get("mode") == "transition":
-                return False
-            return True
         if (frame.get("last_action") or {}).get("ok") is False:
+            return True
+        if world.get("stale") is True or world.get("mode") == "transition":
+            return False
+        if self._had_started_playing and world_status == "waiting":
             return True
         return bool(frame.get("available_actions"))
 
@@ -680,8 +680,8 @@ class GameJackMCPBridge:
             if cur is None:
                 break
             cur_world = cur.get("world") or {}
-            if cur_world.get("status") == "waiting" and cur_world.get("mode") == "transition":
-                cur, _ = await self._wait_until_actionable(timeout=15.0)
+            if cur_world.get("stale") is True or cur_world.get("mode") == "transition":
+                cur, _ = await self._wait_until_actionable(timeout=5.0)
                 if cur is None:
                     break
                 cur_world = cur.get("world") or {}
@@ -733,10 +733,12 @@ class GameJackMCPBridge:
                     pass
             trace.append(step_entry)
             frame_world = (frame or {}).get("world") or {}
-            if ok and frame_world.get("status") == "waiting" and frame_world.get("mode") == "transition":
-                frame, _ = await self._wait_until_actionable(timeout=15.0)
-                stopped_reason = "transition"
-                break
+            if ok and (frame_world.get("stale") is True or frame_world.get("mode") == "transition"):
+                reason = frame_world.get("transition_reason")
+                frame, timed_out = await self._wait_until_actionable(timeout=5.0)
+                if timed_out or reason != "player_busy":
+                    stopped_reason = "transition"
+                    break
             if ok and any(
                 isinstance(ev, dict) and ev.get("urgency") == "interrupt"
                 for ev in ((frame or {}).get("events") or [])
