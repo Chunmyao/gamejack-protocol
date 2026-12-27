@@ -55,12 +55,14 @@
 | [SPEC.md](SPEC.md) | **GameJack v0.2** 封板协议规范 |
 | [CHANGELOG.md](CHANGELOG.md) | 协议规范与参考实现变更日志 |
 | [schemas/gamejack-0.2.schema.json](schemas/gamejack-0.2.schema.json) | 正式 JSON Schema（Draft 2020-12，覆盖全部消息与赛后回放） |
+| [schemas/gamejack-0.3-draft.schema.json](schemas/gamejack-0.3-draft.schema.json) | v0.3-draft JSON Schema（向后兼容 v0.2，覆盖实时步进、动画元数据、危险物三态与 `get_state`） |
 | [docs/replay.html](docs/replay.html) | 纯静态 JSON 回放器（零依赖，可直接托管到 GitHub Pages） |
 | [docs/quickstart.md](docs/quickstart.md) | 极简接入指南（约 50 行 Python 例子 + 多语言最小清单） |
 | [docs/adapter-best-practices.md](docs/adapter-best-practices.md) | 引擎适配器实战避坑手册（坐标偏移、视口裁剪、实时步进模式、危险物三态） |
 | [mcp_http_gateway.py](mcp_http_gateway.py) | 鉴权 Streamable HTTP MCP 网关（供云端 Agent 远程接入，支持 chunked 与断线接管） |
-| [conformance/check_server.py](conformance/check_server.py) | **独立黑盒体检仪**（仅依赖 `websockets`，跨语言验证任意 GJ v0.2 服务端） |
+| [conformance/check_server.py](conformance/check_server.py) | **独立黑盒体检仪**（仅依赖 `websockets`，跨语言验证任意 GJ v0.2 / v0.3-draft 服务端，支持 `--check-v03`） |
 | [conformance/test_v02_conformance.py](conformance/test_v02_conformance.py) | v0.2 通用一致性与 5×5 盲玩地牢测试套（9/9） |
+| [conformance/test_v03_realtime_and_gateway.py](conformance/test_v03_realtime_and_gateway.py) | v0.3-draft 实时步进、黑盒体检仪与 HTTP MCP 网关自动化测试套（5/5） |
 | [conformance/test_splendor_v02.py](conformance/test_splendor_v02.py) | 开源《璀璨宝石》复合动作与暗牌预留压测（4/4） |
 | [server.py](server.py) | 统一 WebSocket + HTTP 服务端（支持 v0.2 与 v0.1） |
 | [game_wumpus.py](game_wumpus.py) | 5×5 无坐标盲玩地牢《猎杀乌姆帕斯》（原生 v0.2） |
@@ -87,13 +89,15 @@ git clone https://github.com/Srivar-Burla/splendor.git third_party/splendor
 
 ### 5.2 跑通全部一致性、黑盒体检与回归测试
 ```bash
-.venv/bin/python conformance/test_v02_conformance.py   # 9/9 v0.2 一致性 + 5×5 地牢
-.venv/bin/python conformance/test_splendor_v02.py      # 4/4 《璀璨宝石》复合动作压测
-.venv/bin/python verify_gamejack.py                    # 11/11 v0.1 回归质检
+.venv/bin/python conformance/test_v02_conformance.py          # 9/9 v0.2 一致性 + 5×5 地牢
+.venv/bin/python conformance/test_v03_realtime_and_gateway.py  # 5/5 v0.3-draft 实时步进 + HTTP 网关
+.venv/bin/python conformance/test_splendor_v02.py              # 4/4 《璀璨宝石》复合动作压测
+.venv/bin/python verify_gamejack.py                            # 11/11 v0.1 回归质检
 
-# 黑盒体检仪（任意语言服务端跑起来后，一条命令自证合规）：
+# 黑盒体检仪（任意语言服务端跑起来后，一条命令自证合规；实时/步进服务端可加 --check-v03）：
 .venv/bin/python conformance/check_server.py --uri ws://127.0.0.1:8766 --players 1
 .venv/bin/python conformance/check_server.py --uri ws://127.0.0.1:8766 --players 2
+.venv/bin/python conformance/check_server.py --uri ws://127.0.0.1:8765 --players 1 --check-v03
 ```
 想给自己的游戏接入 GJ v0.2？请直接看 [docs/quickstart.md](docs/quickstart.md)。
 

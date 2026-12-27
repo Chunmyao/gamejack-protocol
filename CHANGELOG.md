@@ -2,6 +2,13 @@
 
 本文档记录 **GameJack (`gamejack-protocol`)** 协议规范与参考实现的重要变更。
 
+## 2026-12-27 — v0.3-draft 工程闭环：JSON Schema、黑盒体检仪升级与网关测试套
+
+### Added
+- **schemas/gamejack-0.3-draft.schema.json**：新增向后兼容 v0.2 的正式 Draft 2020-12 JSON Schema，覆盖 `get_state` 主动拉帧、步进实时字段（`is_realtime` / `step_gated` / `step_duration_ms` / 缩放时钟 / `stale` / `transition_reason` / `environment_motion`）、动画语义元数据（`anim_phase` / `anim_progress`）与区域危险物三态结构（`hazard_state` / `hazard_span` / `area_hazard`）。
+- **conformance/check_server.py**：新增第 8 项检查「v0.3-draft 实时步进与主动拉帧」（含 `--check-v03` 开关），自动校验实时步进字段、`anim_progress` 范围、`transition` 的 `stale` 约束以及 `get_state` 正常拉帧与伪造令牌拦截；纯回合制 v0.2 服务端保持自动跳过、向后兼容。
+- **conformance/test_v03_realtime_and_gateway.py**：新增 5/5 自动化测试套，覆盖 v0.3-draft Schema 与校验器正反向测试、内置 Mock 步进实时服务端黑盒体检、`mcp_bridge.py` 实时拉帧/`compact`/`interrupt` 急停/断线 `stale` 标记，以及 `mcp_http_gateway.py` 鉴权（401/Bearer/`X-API-Key`）、`chunked` 传输、会话清理与单人断线接管。
+
 ## 2026-12-27 — v0.3-draft：实时步进规范、引擎适配器避坑手册与远程 HTTP MCP 网关
 
 ### Added

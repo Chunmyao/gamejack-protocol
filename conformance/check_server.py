@@ -105,6 +105,53 @@ def _sample_action(
     return chosen["action"], params
 
 
+def _validate_anim_progress(obj: Any, label: str) -> None:
+    if isinstance(obj, dict):
+        if "anim_progress" in obj and obj["anim_progress"] is not None:
+            val = obj["anim_progress"]
+            assert isinstance(val, (int, float)) and not isinstance(val, bool), (
+                f"{label}: anim_progress must be number, got {val!r}"
+            )
+            assert 0.0 <= float(val) <= 1.0, f"{label}: anim_progress out of [0.0, 1.0]: {val}"
+        for v in obj.values():
+            _validate_anim_progress(v, label)
+    elif isinstance(obj, list):
+        for item in obj:
+            _validate_anim_progress(item, label)
+
+
+def _validate_v03_optional_fields(frame: dict[str, Any], label: str) -> None:
+    world = frame.get("world") or {}
+    if "is_realtime" in world:
+        assert isinstance(world["is_realtime"], bool), f"{label}: world.is_realtime must be bool"
+    if "step_gated" in world:
+        assert isinstance(world["step_gated"], bool), f"{label}: world.step_gated must be bool"
+        if world["step_gated"] is True:
+            assert world.get("is_realtime") is True, (
+                f"{label}: world.step_gated=true requires world.is_realtime=true"
+            )
+            sd = world.get("step_duration_ms")
+            assert isinstance(sd, int) and not isinstance(sd, bool) and sd > 0, (
+                f"{label}: world.step_gated=true requires positive int world.step_duration_ms, got {sd!r}"
+            )
+    if "step_duration_ms" in world:
+        sd = world["step_duration_ms"]
+        assert isinstance(sd, int) and not isinstance(sd, bool) and sd > 0, (
+            f"{label}: world.step_duration_ms must be positive int, got {sd!r}"
+        )
+    for clk in ("frame_time_ms", "game_time_ms", "level_time_ms"):
+        if clk in world and world[clk] is not None:
+            cv = world[clk]
+            assert isinstance(cv, int) and not isinstance(cv, bool) and cv >= 0, (
+                f"{label}: world.{clk} must be non-negative int, got {cv!r}"
+            )
+    if "stale" in world:
+        assert isinstance(world["stale"], bool), f"{label}: world.stale must be bool"
+    if world.get("mode") == "transition" and "stale" in world:
+        assert world["stale"] is True, f"{label}: world.mode='transition' must not set world.stale=false"
+    _validate_anim_progress(world, label)
+
+
 def _validate_frame_structure(frame: dict[str, Any], label: str) -> None:
     required = ("type", "protocol", "frame_id", "self", "world", "events", "available_actions")
     for key in required:
@@ -132,6 +179,7 @@ def _validate_frame_structure(frame: dict[str, Any], label: str) -> None:
     assert "seed" not in keys, f"{label}: 'seed' MUST NOT appear in live semantic_frame"
     assert "thought" not in keys, f"{label}: non-core 'thought' MUST NOT appear in v0.2 semantic_frame"
     assert "rules_summary" not in frame, f"{label}: 'rules_summary' should be sent once in joined, not repeated per frame"
+    _validate_v03_optional_fields(frame, label)
 
 
 @dataclass
@@ -190,12 +238,13 @@ async def run_checks(
     players: int,
     skip_spectate: bool,
     timeout: float,
+    check_v03: bool = False,
 ) -> int:
     rng = random.Random(2026)
     rep = Reporter()
     seats: list[SeatSession] = []
 
-    print(f"GameJack v0.2 Black-Box Conformance Checker -> {uri} (players={players})")
+    print(f"GameJack v0.2 / v0.3-draft Black-Box Conformance Checker -> {uri} (players={players})")
     print("-" * 72)
 
     try:
@@ -510,6 +559,49 @@ async def run_checks(
                 rep.ok("7. 多人对手视图字段检查", "所有座位 world.opponents 不含 private / seed")
             except Exception as exc:
                 rep.fail("7. 多人对手视图字段检查", str(exc))
+
+        # Check 8: v0.3-draft Realtime step-gated & on-demand get_state
+        s0 = seats[0]
+        world0 = s0.frame.get("world") or {}
+        is_rt = world0.get("is_realtime") is True
+        if not is_rt and not check_v03:
+            rep.skip(
+                "8. v0.3-draft 实时步进与主动拉帧",
+                "非实时回合制服务端，跳过 v0.3-draft 扩展探测 (可加 --check-v03 强制检查)",
+            )
+        else:
+            try:
+                _validate_v03_optional_fields(s0.frame, f"{s0.seat_id} (v0.3)")
+                prev_fid = s0.frame["frame_id"]
+                await s0.ws.send(json.dumps({"type": "get_state", "seat_token": s0.seat_token}))
+                pulled = await _recv_json(s0.ws, timeout)
+                assert pulled.get("type") == "semantic_frame", (
+                    f"Expected semantic_frame from get_state, got {pulled}"
+                )
+                assert pulled.get("frame_id", -1) >= prev_fid, (
+                    f"get_state returned older frame_id {pulled.get('frame_id')} < {prev_fid}"
+                )
+                _validate_frame_structure(pulled, f"{s0.seat_id} (get_state)")
+                s0.frame = pulled
+
+                # Forged seat_token on get_state MUST NOT return a semantic_frame
+                await s0.ws.send(json.dumps({"type": "get_state", "seat_token": "tok_forged_gj_probe"}))
+                forged_reply = await _recv_json(s0.ws, timeout)
+                assert forged_reply.get("type") != "semantic_frame", (
+                    f"Forged get_state leaked semantic_frame: {forged_reply}"
+                )
+
+                mode_desc = (
+                    f"step_gated={world0.get('step_gated')} step_ms={world0.get('step_duration_ms')}"
+                    if is_rt
+                    else "forced --check-v03"
+                )
+                rep.ok(
+                    "8. v0.3-draft 实时步进与主动拉帧",
+                    f"get_state 拉帧正常 (frame_id={pulled['frame_id']}), 伪造令牌已拦截 ({mode_desc})",
+                )
+            except Exception as exc:
+                rep.fail("8. v0.3-draft 实时步进与主动拉帧", str(exc))
     finally:
         for s in seats:
             try:
@@ -523,10 +615,11 @@ async def run_checks(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="GameJack v0.2 Black-Box Conformance Checker")
+    parser = argparse.ArgumentParser(description="GameJack v0.2 / v0.3-draft Black-Box Conformance Checker")
     parser.add_argument("--uri", default="ws://127.0.0.1:8765", help="Target GameJack WebSocket URI")
     parser.add_argument("--players", type=int, default=1, help="Number of players required to start (default: 1)")
     parser.add_argument("--skip-spectate", action="store_true", help="Skip public spectator probe")
+    parser.add_argument("--check-v03", action="store_true", help="Force v0.3-draft get_state & realtime checks")
     parser.add_argument("--timeout", type=float, default=5.0, help="Per-message timeout in seconds (default: 5.0)")
     args = parser.parse_args()
     code = asyncio.run(
@@ -535,6 +628,7 @@ def main() -> None:
             players=max(1, args.players),
             skip_spectate=args.skip_spectate,
             timeout=args.timeout,
+            check_v03=args.check_v03,
         )
     )
     sys.exit(code)
