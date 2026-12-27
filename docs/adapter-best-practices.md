@@ -73,3 +73,20 @@
 4. **异步过场、脚本回调与竞态吸收**
    - 脚本驱动的选项弹窗（如 UE5 异步事件命令）点击底层按钮控件可能只触发空回调，应优先绑定驱动该弹窗的原生命令处理器（如 `WaitChoice::HandleChoiceSelected`）。
    - 演出等待期显式提供 `wait` 动作替代客户端盲等；对话翻页（`dialogue_next`）在帧切换瞬间产生的竞态可由服务端吸收，并在过场动画期间通过 `action_ack.transitioning = true` 或 `world.stale = true` 提示客户端等待切帧，避免误连点。
+
+---
+
+## 5. Godot 引擎无侵入注入、进程内 WebSocket 与富样式字符网格实战经验
+
+1. **零改动 `.pck` 的无侵入注入（`override.cfg` AutoLoad）**
+   - 对于未加密 `.pck` 且未禁用 `override.cfg` 的 Godot 3.x 商业游戏，无需重打包原版 `.pck` 或依赖第三方 Hook 框架：在 `.exe` 同级目录放置 `override.cfg`，在 `[autoload]` 下注册本地 `.gd` 桥接脚本即可在游戏启动时自动挂载单例节点。
+   - 卸载时删除 `override.cfg` 即可 100% 恢复原版，对游戏文件零侵入。
+2. **进程内原生 `WebSocketServer` 的两个必踩坑**
+   - **`pause_mode = Node.PAUSE_MODE_PROCESS`**：Godot 游戏打开暂停菜单或切场过场时通常会调用 `get_tree().paused = true`，若桥接节点沿用默认暂停策略，`_process()` 会停止轮询 `_server.poll()`，导致 WebSocket 连接假死或握手超时。必须在 `_ready()` 中强制设置 `pause_mode = Node.PAUSE_MODE_PROCESS`。
+   - **避免在握手前用裸 TCP 探针探测端口**：Godot 3 的 `WebSocketServer` 在同一端口收到未发 HTTP Upgrade 的裸 TCP 探测连接时，可能短暂干扰紧随其后的真实 WebSocket 握手；自动化测试应直接带重试发起 WebSocket 连接。
+3. **富样式字符网格的低 Token 表达与防剧透红线**
+   - 文字解谜类游戏（如《文字游戏》）中，汉字本身同时承担地形、实体与谜面角色。应输出紧凑的 `grid_rows`（字符串数组）作为主网格，再以稀疏列表 `styled_cells` 仅标注颜色异常、旋转、打字机动态文本（`typed`）及翻页标记（`dialog_end`），避免对每个空格/白字重复序列化 JSON 对象。
+   - **严守 Information Parity**：绝不读取或暴露地图脚本中的谜底规则（如 `sentence_rules` 正则表）或尚未被玩家主动翻开的提示词库（如 `murmur_data.json`）；仅输出已绘制在屏幕上的可见高亮框（如 `EffectLayer.effects_to_draw`）与已揭开的提示文本。
+4. **单帧快照同步与合法动作即时推帧**
+   - 玩家重连或主动 `get_state` 拉取快照时，应保持当前 `frame_id` 不自增并同步内部状态签名缓存（`_last_state_sig`），防止后台定时轮询误判状态变更而推发多余帧。
+   - 收到合法 `semantic_action` 并返回 `action_ack(ok=true)` 后，应立即推送一帧最新 `semantic_frame`（而重复 `action_id` 返回 `duplicate=true` 时不推帧），确保幂等防重与客户端帧号严格对齐。
