@@ -2,6 +2,14 @@
 
 本文档记录 **GameJack (`gamejack-protocol`)** 协议规范与参考实现的重要变更。
 
+## 2026-12-27 — 结构化 `self` 保留 / `seat_token` 重连 / 批处理每步回执
+
+### Added
+- **mcp_bridge.py**：
+  - `_format_state_payload()` 现默认透传 `frame.self.public` 为顶层 `self` 字段（即使在 `compact=true` 模式下也保留），AI 无需再从 `summary` 文本中正则解析自身状态。
+  - `gamejack_join` 新增可选 `seat_token` 参数并在返回值中透传 `seat_token`，支持客户端跨会话断线顶号恢复座位；加入失败时附带结构化 `error_code`（如 `seat_occupied` / `connection_failed` / `handshake_failed`）。
+  - `tool_act_batch()` 的 `trace` 数组现包含每步 `frame_id`、精简 `self` 快照（<=240 字节时自动附带）以及失败时的 `error`/`detail`，便于精准定位失败步骤。
+
 ## 2026-12-27 — MCP `instructions` 自主游玩引导
 
 ### Added
