@@ -2,6 +2,13 @@
 
 本文档记录 **GameJack (`gamejack-protocol`)** 协议规范与参考实现的重要变更。
 
+## 2026-12-27 — v0.3-draft：实时步进规范、引擎适配器避坑手册与远程 HTTP MCP 网关
+
+### Added
+- **SPEC.md**：新增第 5 节第 6 条「实时与半实时动作游戏扩展（Realtime & Step-Gated Extension，v0.3-draft，完全向后兼容 v0.2）」，标准化步进模式（`is_realtime` / `step_gated` / `step_duration_ms` / `wait`）、游戏内缩放时钟（`game_time_ms` / `level_time_ms`）、`transition` 过渡期保护与 `stale` 标记、区域危险物三态倒计时（`span` / `affected_row` / `affected_column` / `ms_until_active`）及 `get_state` 主动拉帧。
+- **docs/adapter-best-practices.md**：新增游戏无关的引擎适配器实战避坑手册，系统总结物理中心 vs. 父节点偏移、视口裁剪、子对象失活、同格叠层、步进模式、单帧抖动缓冲与无剧透探索模式。
+- **mcp_http_gateway.py**：正式收编 100% 游戏无关的鉴权 Streamable HTTP MCP 网关（支持 Bearer / `X-API-Key` 鉴权、`Transfer-Encoding: chunked`、单人座位断线接管、可选旁观思考流转发与人类暂停/指令旁路）。
+
 ## 2026-12-27 — `get_state` 断线缓存帧增加 `stale` 标记
 
 ### Added

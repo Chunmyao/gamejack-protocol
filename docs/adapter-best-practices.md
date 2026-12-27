@@ -1,0 +1,57 @@
+# GameJack 引擎适配器开发与避坑指南（Adapter Best Practices）
+
+本文档沉淀自真实游戏引擎（如 Unity / Godot / Unreal）接入 GameJack 协议的实战经验，聚焦**跨引擎通用的语义提取陷阱、实时动作关卡适配与人机信息等价（Information Parity）**。
+
+---
+
+## 1. 空间坐标与可见性（杜绝“AI 看见人类看不见的东西”）
+
+1. **物理碰撞中心 vs. 父节点锚点（1 格偏移陷阱）**
+   - 许多 2D 引擎中，父节点 `Transform.position` 只是美术或动画枢轴，真实判定盒 `Collider2D` 往往带有局部偏移（`offset`）。
+   - **错误做法**：直接读 `transform.position`，或仅在碰撞体激活时读 `collider.bounds.center`（未激活碰撞体的 `bounds.center` 在部分引擎中会退化为 `(0, 0, 0)`，导致回退坐标与相邻实体碰撞产生同格重复条目）。
+   - **正确做法**：优先使用 `collider.transform.TransformPoint(collider.offset)`——无论碰撞体当前是否激活，都能拿到完全一致的真实世界坐标。
+2. **主摄像机视口裁剪（屏外物体泄露）**
+   - 场景中经常在镜头外预先摆放待命对象、远端锚点或装饰性物理块。
+   - 必须在入帧前用主摄像机视口（`WorldToViewportPoint` ∈ `[0, 1]`）与渲染可见性（`Renderer.enabled`、透明度 `alpha > 0.05`、非零缩放、`isVisible`）过滤，并将网格边界 `[min_x..max_x, min_y..max_y]` 裁剪到当前可见区域内。
+3. **子对象失活 vs. 父节点残留（打碎后幽灵目标）**
+   - 引擎销毁可破坏目标时，常只对子组件/子节点调用 `SetActive(false)`，而把父节点 `Transform` 留在场景列表里。
+   - 扫描目标列表时，必须验证**实际承担交互/渲染的子组件**仍然 `activeInHierarchy` 且可见，否则物体打碎后仍会残留在语义帧里误导 AI。
+4. **同格重叠实体（遮挡冲突）**
+   - 当地面机关、可拾取物、可推箱子、敌人、目标点或主角可能位于同一格时，单字符网格只能画一个符号。
+   - **推荐做法**：按视觉遮挡优先级画主网格（动态实体优先于静态触发点），同时提供独立叠层（如 `spike_rows`、`hazard_rows`）并在实体对象上附加 `overlapped_by` 字段。
+
+---
+
+## 2. 实时 / 弹幕 / 动画驱动关卡适配
+
+1. **步进模式（Step-Gated Mode）解决云端延迟**
+   - 当远程 LLM 单次往返延迟（1–3 秒）大于游戏内反应窗口（0.3–0.8 秒）时，原速实时在物理上不可玩。
+   - 在适配层引入可配置的步进模式（`world.is_realtime = true`、`world.step_gated = true`、`world.step_duration_ms = 250`）：
+     - 等待 AI 决策期间冻结仿真时间（`Time.timeScale = 0`）；
+     - 提供 `wait` 动作允许原地等待一拍；
+     - 收到动作后恢复仿真推进一个时间片，结算完毕再冻结并推帧；
+     - **隔离游戏原生暂停菜单**：单独维护 `_isStepFrozen` 标志，绝不覆盖游戏原生暂停菜单对 `Time.timeScale` 的控制；AI 断线或离开实时解谜态时必须立即解冻。
+2. **游戏缩放时钟 vs. 墙钟**
+   - 墙钟（`unscaledTime`）在冻结期间仍会增长，AI 无法用它计算周期相位。
+   - 必须额外下发缩放时钟 `world.game_time_ms`（冻结时静止、每步精确递增 `step_duration_ms`）和 `world.level_time_ms`（场景重载/死亡重置时归零，用于可靠检测即死重置）。
+3. **过渡期（`transition`）防空跑与免伤护盾**
+   - 若某步结束时游戏正处于短暂位移锁或动画锁（`mode: "transition"`），不能简单解冻等几百毫秒后再轮询——否则游戏会在 AI 无法操作的空隙里暗中推进并结算伤害。
+   - **正确做法**：在 `Update()` 中**逐帧检测**可操作状态，恢复可操作的首帧立刻复冻推帧；在步骤间隙的短暂 `transition` 中开启临时免伤保护（仅当角色原本无无敌时），并为 `transition` 帧打上 `world.stale = true` 与 `world.transition_reason`。
+4. **避开极短致命窗口停帧**
+   - 若某机关的致命碰撞体仅开启极短时间（如 20ms），冻结前应检查是否正处于该窗口内，若是则额外放行 30ms 让伤害判定结算干净再停帧。
+
+---
+
+## 3. 危险物、动画与事件语义
+
+1. **动画语义等价（不泄内部名、不压成布尔值）**
+   - 用语义阶段 `anim_phase`（`rising` / `retracting` / `charging` / `active` / `idle`）+ 归一化进度 `anim_progress (0.0..1.0)` + `world.environment_motion` 表达人眼可见的变化趋势。
+2. **危险物三态与单帧抖动缓冲**
+   - 严格区分 `telegraph`（预警中，附 `ms_until_active`）→ `active`（致命）→ `retracting`（已爆发消散，安全）。
+   - 若逻辑计时由协程 `WaitForSeconds(T)` 驱动，不要用动画剪辑 `normalizedTime` 猜是否已爆发（剪辑长度与逻辑时长可能不一致）；应按对象实例记录游戏时钟出生时刻，并在切入 `retracting` 时预留 ~40ms 的单帧抖动缓冲。
+3. **范围型危险物必须声明命中跨度**
+   - 贯穿整行/整列的危险物除锚点 `(x, y)` 外，必须显式提供 `axis`、`span`（`full_row` / `full_column`）及 `affected_row` / `affected_column`，并对同格多实例按严重度去重（`active > telegraph > retracting`）。
+4. **状态变化事件不要只绑在单一动作上**
+   - 生命值变化、死亡/重置检测必须对所有动作（包括 `wait`）和后台 `Update()` 生效；实体数量差值对比（如“击碎/解锁”）必须限定在同一场景且保持同模式时，避免切入对话或切关时产生假事件。
+5. **无剧透探索模式（Discovery Mode）**
+   - 若评测目标是考察 AI 自主探索规则的能力，`rules_summary` 应仅包含**基础操作、坐标系与画面图例**，不提前剧透机关结算时机与隐藏机制；确保每步 `events` 如实反馈客观结果，让 AI 通过试错自行归纳规则。

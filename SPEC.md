@@ -283,7 +283,13 @@
    - 通用 AI 客户端仅在 `available_actions` 非空（或需要响应的 `interrupt` 场景）时唤醒决策；非视觉外壳在新帧含 `interrupt` 时打断上一帧未播报完的旧语音，但按顺序播报同帧内事件。
 5. **动画语义等价（Animation-to-Semantics Parity，实时/动画驱动场景）**
    - 凡是游戏通过视觉动画（如升起、缩回、闪烁蓄力、传送带滚动）向人类传达“即将发生的变化”与趋势的机制，适配器不应将其压缩为静态布尔值。
-   - 推荐为动态实体输出语义阶段 `anim_phase`（如 `"rising"` / `"retracting"` / `"charging"` / `"active"` / `"idle"`）与归一化进度 `anim_progress`（`0.0..1.0`），并在场景存在可见整体运动时输出 `world.environment_motion`（如 `{"floor_scroll": "down", "active": true}`），同时严禁直接泄漏底层引擎的内部剪辑名或资源名。
+   - 推荐为动态实体输出语义阶段 `anim_phase`（如 `"rising"` / `"retracting"` / `"charging"` / `"active"` / `"idle"`）与归一化进度 `anim_progress`（`0.0..1.0`），并在场景存在可见整体运动时输出 `world.environment_motion`（如 `{"arena_scroll": "down", "standing_player_drift_relative_to_screen": "up", "active": true}`），同时严禁直接泄漏底层引擎的内部剪辑名或资源名。
+6. **实时与半实时动作游戏扩展（Realtime & Step-Gated Extension，v0.3-draft，完全向后兼容 v0.2）**
+   - **步进模式（Step-Gated Mode）**：面向高频实时动作/弹幕关卡，当远程 AI 往返延迟（如 1–3 秒）远大于游戏内反应窗口时，适配器可提供可选的步进模式：AI 思考期间暂停仿真时间，收到动作（含可选 `wait` 原地等待一拍）后推进固定游戏时间片 `step_duration_ms` 再冻结并推送下一帧。帧内通过 `world.is_realtime: true`、`world.step_gated: true`、`world.step_duration_ms` 向客户端声明。
+   - **游戏内缩放时钟**：实时场景除墙钟 `world.frame_time_ms` 外，应提供随暂停冻结、随步进精确递增的 `world.game_time_ms` 与关卡内相对时钟 `world.level_time_ms`，供客户端计算相位周期并识别关卡重置。
+   - **过渡期保护与 `stale` 标记**：短暂不可操作状态（`mode: "transition"`）必须标明 `world.stale: true` 与 `world.transition_reason`；步进模式下在过渡间隙严禁暗中结算非预期伤害，且恢复可操作的首帧应立即复冻；若某瞬间处于极短致命判定窗口（如 20ms 触发器），应在冻结前短暂放行结算完毕再推帧。
+   - **区域危险物与三态倒计时**：范围型危险物（行/列/光束/区域）不得仅上报单点锚坐标，必须显式声明覆盖范围（如 `span: "full_row" | "full_column"`、`affected_row` / `affected_column`）及三态生命周期 `state: "telegraph" | "active" | "retracting"`；`telegraph` 阶段应附带 `ms_until_active`，`retracting`（已爆发消散）不得误标为 `telegraph`。
+   - **叠层实体与按需拉帧**：当多个实体同格重叠时，除主网格字符外应使用独立叠层数组或 `overlapped_by` 字段保持信息完整；实时场景下服务端可支持可选的 `{"type": "get_state", "seat_token": "..."}` 消息按需返回最新帧。
 
 ---
 
