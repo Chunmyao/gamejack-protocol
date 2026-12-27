@@ -2,6 +2,11 @@
 
 本文档记录 **GameJack (`gamejack-protocol`)** 协议规范与参考实现的重要变更。
 
+## 2026-12-27 — 实时关卡 `get_state` 主动拉帧支持
+
+### Added
+- **mcp_bridge.py**：`tool_get_state()` 在 `world.is_realtime == true` 的 v0.2 实时场景中会向服务端发送 `{"type": "get_state", "seat_token": ...}` 请求并等待最新帧（超时 `1.5s`，服务端不支持时优雅回退到缓存帧），避免静置轮询始终拿到旧快照。
+
 ## 2026-12-27 — 结构化 `self` 保留 / `seat_token` 重连 / 批处理每步回执
 
 ### Added

@@ -544,6 +544,21 @@ class GameJackMCPBridge:
         reconn_err = await self._ensure_connected()
         if reconn_err is not None and self._latest_frame is None:
             return True, {"error": reconn_err}
+        if (
+            self._ws is not None
+            and not self._closed
+            and self._is_v02
+            and self._seat_token
+            and bool(((self._latest_frame or {}).get("world") or {}).get("is_realtime"))
+        ):
+            seq_before = self._frame_seq
+            try:
+                await self._ws.send(
+                    json.dumps({"type": "get_state", "seat_token": self._seat_token}, ensure_ascii=False)
+                )
+                await self._wait_for_frame(after_seq=seq_before, timeout=1.5)
+            except Exception:
+                pass
         return False, self._format_state_payload(include_recent_events=True)
 
     async def _send_single_action(
