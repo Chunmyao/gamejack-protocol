@@ -2,6 +2,11 @@
 
 本文档记录 **GameJack (`gamejack-protocol`)** 协议规范与参考实现的重要变更。
 
+## 2026-12-27 — `get_state` 断线缓存帧增加 `stale` 标记
+
+### Added
+- **mcp_bridge.py**：`tool_get_state()` 在自动重连失败但仍返回本地缓存快照时，明确附加 `connected: false`、`stale: true` 与 `disconnect_error`，避免客户端误以为对局仍在进行中。
+
 ## 2026-12-27 — 规范补充：动画语义等价（Animation-to-Semantics Parity）
 
 ### Added

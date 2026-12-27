@@ -544,6 +544,11 @@ class GameJackMCPBridge:
         reconn_err = await self._ensure_connected()
         if reconn_err is not None and self._latest_frame is None:
             return True, {"error": reconn_err}
+        if reconn_err is not None:
+            return False, self._format_state_payload(
+                {"connected": False, "stale": True, "disconnect_error": reconn_err},
+                include_recent_events=True,
+            )
         if (
             self._ws is not None
             and not self._closed
