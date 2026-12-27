@@ -281,6 +281,9 @@
 4. **紧急度分级**
    - `urgency` 严格限定为三种取值：`interrupt`、`normal`、`background`，用于控制语音打断与事件唤醒。
    - 通用 AI 客户端仅在 `available_actions` 非空（或需要响应的 `interrupt` 场景）时唤醒决策；非视觉外壳在新帧含 `interrupt` 时打断上一帧未播报完的旧语音，但按顺序播报同帧内事件。
+5. **动画语义等价（Animation-to-Semantics Parity，实时/动画驱动场景）**
+   - 凡是游戏通过视觉动画（如升起、缩回、闪烁蓄力、传送带滚动）向人类传达“即将发生的变化”与趋势的机制，适配器不应将其压缩为静态布尔值。
+   - 推荐为动态实体输出语义阶段 `anim_phase`（如 `"rising"` / `"retracting"` / `"charging"` / `"active"` / `"idle"`）与归一化进度 `anim_progress`（`0.0..1.0`），并在场景存在可见整体运动时输出 `world.environment_motion`（如 `{"floor_scroll": "down", "active": true}`），同时严禁直接泄漏底层引擎的内部剪辑名或资源名。
 
 ---
 

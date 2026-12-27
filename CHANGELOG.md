@@ -2,6 +2,11 @@
 
 本文档记录 **GameJack (`gamejack-protocol`)** 协议规范与参考实现的重要变更。
 
+## 2026-12-27 — 规范补充：动画语义等价（Animation-to-Semantics Parity）
+
+### Added
+- **SPEC.md**：在第 5 节新增「动画语义等价」约束，明确实时/动画驱动场景不应将升起、缩回、闪烁蓄力、传送带滚动等变化压缩为静态布尔值，推荐使用 `anim_phase`、`anim_progress`（`0.0..1.0`）和 `world.environment_motion` 表达趋势，同时严禁泄漏底层引擎内部剪辑名。
+
 ## 2026-12-27 — 实时关卡 `get_state` 主动拉帧支持
 
 ### Added
