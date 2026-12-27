@@ -2,6 +2,11 @@
 
 本文档记录 **GameJack (`gamejack-protocol`)** 协议规范与参考实现的重要变更。
 
+## 2026-12-27 — MCP `instructions` 自主游玩引导
+
+### Added
+- **mcp_bridge.py**：在 `initialize` 响应中返回 100% 游戏无关的 `instructions` 字段，自动引导接入的 MCP 客户端优先阅读 `rules_summary`、使用 `compact: true` 省 Token、批量提交确定性序列（`gamejack_act_batch`）、遇到 `stopped_reason` 重新核对状态并持续自主游玩，大幅减少用户手写提示词长度。
+
 ## 2026-12-27 — 断线自动重连 / `interrupt` 急停 / `compact` 精简模式
 
 ### Added
