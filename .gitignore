@@ -5,3 +5,4 @@ __pycache__/
 .env
 third_party/
 .gamejack_launcher.log
+AGENTS.md
