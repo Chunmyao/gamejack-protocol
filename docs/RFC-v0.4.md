@@ -1,10 +1,14 @@
 # RFC: GameJack (GJ) v0.4 Protocol Extensions
 
-- **Status**: Draft RFC
+- **Status**: Promoted to `SPEC.md` v0.4 (`schemas/gamejack-0.4.schema.json`)
 - **Target Version**: `0.4`（严格向后兼容 `0.2` / `0.3` 同主版本族）
-- **Motivated By**: 《文字遊戲：第零章》（Godot 3.3.2）、《斗地主 / 德州扑克》及商业单机 Mod 实测反馈
+- **Motivated By**: 《文字遊戲：第零章》（Godot 3.3.2）、《酒鬼女神的酒诡》（UE5）、《斗地主 / 德州扑克》及商业单机 Mod 实测反馈
 
 > **核心铁律不变**：协议只管跨实现必须一致的语义，策略与部署不进规范；同主版本下，新增字段与消息类型一律可选、可安全忽略。
+
+> **当前参考实现落地情况**：
+> - `pukey-goddess-gj-mod` (`protocol: "0.4"`, 8/8 离线测试通过)：已落地 `action_ack.settled_frame_id`、`action_ack.feedback` 及 `get_asset` 标准 `asset_not_found` 占位响应；无 2D 网格（不适用 `grid_diff`）。
+> - `wordgame-gj-mod` (`protocol: "0.3"`) + `mcp_bridge.py`：已落地 Settle 窗口（通过 `events` 表达反馈）与桥接层本地 `world.grid_diff` 压缩；`asset_ref` 尚未接入。
 
 ---
 

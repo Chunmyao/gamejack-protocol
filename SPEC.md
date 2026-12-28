@@ -1,6 +1,6 @@
-# GameJack (GJ) v0.3 Protocol Specification
+# GameJack (GJ) v0.4 Protocol Specification
 
-> **定位**：面向回合制游戏、脚本演出与实时动态交互环境的**非视觉、语义原生（Semantic-Native）通用外设协议**（v0.3 为 v0.2 的严格向后兼容超集）。  
+> **定位**：面向回合制游戏、脚本演出与实时动态交互环境的**非视觉、语义原生（Semantic-Native）通用外设协议**（v0.4 为 v0.2 / v0.3 的严格向后兼容超集）。  
 > **核心铁律**：**协议只管跨实现必须一致的语义，策略与部署不进规范。**
 
 ---
@@ -40,11 +40,11 @@
 
 ## 2. 两层字段模型（信封 vs. 信纸）
 
-为避免语义混杂与边界膨胀，GJ v0.2 严格只分两层：
+为避免语义混杂与边界膨胀，GJ v0.x 严格只分两层：
 
 | 层级 | 比喻 | 包含内容 | 归属与规则 |
 | :--- | :--- | :--- | :--- |
-| **协议层** | **信封** | `type`、`protocol`、`seat_token`、`spectator_token`、`spectator_view`、`seat_id`、`rules_summary`、`frame_id`、`action_id`、`self.private`、`self.public`、`world`、`events`（含 `urgency`、`trust`、`from`）、`available_actions`（含 `action`、`label`、`desc`、`params` 表单定义）、`action_ack`（`ok`、`error`、`detail`、`duplicate`、`transitioning`）、`turn_timeout_sec`、`seed`（仅限赛后回放） | 由 **GJ 协议定死**（含必填与可选协议字段），跨实现必须含义一致。 |
+| **协议层** | **信封** | `type`、`protocol`、`seat_token`、`spectator_token`、`spectator_view`、`seat_id`、`rules_summary`、`frame_id`、`action_id`、`self.private`、`self.public`、`world`（含可选 `assets`、`grid_diff`、`grid_diff_base_frame`）、`events`（含 `urgency`、`trust`、`from`）、`available_actions`（含 `action`、`label`、`desc`、`params` 表单定义）、`action_ack`（`ok`、`error`、`detail`、`duplicate`、`transitioning`、`settled_frame_id`、`feedback`）、`get_state`（含可选 `full_grid`）、`get_asset` / `asset_data`、`turn_timeout_sec`、`seed`（仅限赛后回放） | 由 **GJ 协议定死**（含必填与可选协议字段），跨实现必须含义一致。 |
 | **游戏层** | **信纸** | `params` 里的具体参数；`self.private`、`self.public`、`world` 与 `events[].data` 里的具体业务字段 | **100% 由具体游戏规则决定**。命名、校验规则与推送对象由游戏自行决定，并放入对应的协议隔离槽位中。 |
 
 > **关于 `thought`（旁白 / 内心独白）的明确边界**：  
@@ -56,7 +56,7 @@
 ## 3. 通信模型、版本协商与降级保证
 
 - **传输模型**：纯 WebSocket（UTF-8 JSON 文本帧），服务端主动推送 `semantic_frame`，客户端回传 `semantic_action` 并接收 `action_ack` 回执，摆脱拉模式轮询。
-- **版本格式**：`protocol` 采用 `"<major>.<minor>"` 主/次版本号字符串（本规范为 `"0.3"`，与 `"0.2"` 同属 `0.x` 兼容族）。
+- **版本格式**：`protocol` 采用 `"<major>.<minor>"` 主/次版本号字符串（本规范为 `"0.4"`，与 `"0.2"`、`"0.3"` 同属 `0.x` 兼容族）。
 - **版本降级保证条款**：
   - 同主版本下，次版本新增字段**一律可选、可安全忽略**（客户端与服务端对不认识的可选字段静默跳过）。
   - 任何破坏性的语义变更或安全边界变更**必须升级主版本号**。
@@ -243,7 +243,8 @@
 ```
 
 - **动作幂等性**：网络抖动导致同一 `action_id` 重复到达时，服务端**仅执行一次**，后续重复请求**直接返回原始回执（完整保留原 `ok` 与结果字段）并附加 `"duplicate": true` 标记**，不触发重复出招，也不误判为失败。
-- **异步过渡提示（`transitioning`，可选，v0.3）**：当动作已被游戏引擎受理、但目标界面/脚本正处于过场动画或淡出阶段尚未切帧时，服务端可在成功回执中附带 `"transitioning": true`，提示客户端等待下一帧而非误判失败重发。
+- **异步过渡提示（`transitioning`，可选，v0.3+）**：当动作已被游戏引擎受理、但目标界面/脚本正处于过场动画或淡出阶段尚未切帧时，服务端可在成功回执中附带 `"transitioning": true`，提示客户端等待下一帧而非误判失败重发。
+- **结算帧与机读反馈（`settled_frame_id` / `feedback`，可选，v0.4）**：服务端可在成功回执中返回 `settled_frame_id`（严格对应本次动作结算结果所在的 `semantic_frame.frame_id`）及结构化 `feedback` 对象（`outcome`: `"applied" | "turned" | "blocked" | "no_effect" | "triggered_cutscene"`；可选 `reason` 短因码与 `summary` 简短可读描述）。
 
 ```json
 {
@@ -291,6 +292,10 @@
    - **过渡期保护、`stale` 与 `wait` 通用语义**：短暂不可操作状态（实时切关 `mode: "transition"` 或回合制/演出型游戏的等待动画期）应标明 `world.stale: true` 与 `world.transition_reason`（必要时暴露显式 `wait` 动作替代客户端盲等）；步进模式下在过渡间隙严禁暗中结算非预期伤害，且恢复可操作的首帧应立即复冻；若某瞬间处于极短致命判定窗口（如 20ms 触发器），应在冻结前短暂放行结算完毕再推帧。
    - **区域危险物与三态倒计时**：范围型危险物（行/列/光束/区域）不得仅上报单点锚坐标，必须显式声明覆盖范围（如 `span: "full_row" | "full_column"`、`affected_row` / `affected_column`）及三态生命周期 `state: "telegraph" | "active" | "retracting"`；`telegraph` 阶段应附带 `ms_until_active`，`retracting`（已爆发消散）不得误标为 `telegraph`。
    - **叠层实体与按需拉帧**：当多个实体同格重叠时，除主网格字符外应使用独立叠层数组或 `overlapped_by` 字段保持信息完整；服务端可支持可选的 `{"type": "get_state", "seat_token": "..."}` 消息按需返回最新帧。
+7. **受控多模态、结算屏障与增量网格扩展（v0.4，完全向后兼容 v0.2 / v0.3）**
+   - **受控多模态附件（`world.assets` / `get_asset` / `asset_data`）**：`semantic_frame` 禁止内联 Base64 素材，只允许在 `world.assets` 中声明当前对人类玩家可见的轻量 `asset_ref`（必填 `asset_id`、`kind`、`mime`、`alt`）。客户端按需发送 `get_asset` 请求，服务端返回 `asset_data`（Base64 + 可选 `sha256`）或标准错误（`asset_not_found` / `asset_not_visible` / `asset_too_large`）。
+   - **Action Settle Barrier（推荐行为）**：实时引擎 Mod 注入动作后，建议在动作未结算前抑制中间帧推送，待动画/冷却结束且连续稳定后再广播最新帧，并在 `action_ack` 中携带 `settled_frame_id` 与 `feedback`。
+   - **增量网格（`world.grid_diff`）**：字符/瓦片网格游戏在地图与视口不变且变化格数较小（建议 `<= 64` 或不超过总格数的 15%）时，可下发 `grid_diff` 与 `grid_diff_base_frame` 替代全量 `grid_rows`；`get_state` 支持可选 `full_grid: true` 强制拉取全量快照。
 
 ---
 
