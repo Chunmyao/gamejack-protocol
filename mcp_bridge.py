@@ -234,14 +234,19 @@ class GameJackMCPBridge:
         self._latest_frame: dict[str, Any] | None = None
         self._events: deque[dict[str, Any]] = deque(maxlen=EVENT_WINDOW_SIZE)
         self._unread_events: deque[dict[str, Any]] = deque(maxlen=60)
+        self._event_seq: int = 0
+        self._event_log: deque[tuple[int, dict[str, Any]]] = deque(maxlen=200)
         self._had_started_playing: bool = False
         self._frame_seq: int = 0
         self._ack_seq: int = 0
         self._last_ack: dict[str, Any] | None = None
+        self._last_ack_frame_seq: int = 0
+        self._ack_by_id: dict[str, tuple[dict[str, Any], int]] = {}
         self._last_seen_frame_id: int = -1
         self._is_v02: bool = False
         self._rules_summary: str | None = None
         self._frame_cond = asyncio.Condition()
+        self._call_lock = asyncio.Lock()
         self._last_error: str | None = None
         self._closed: bool = False
         self._last_join_name: str | None = None
@@ -276,11 +281,19 @@ class GameJackMCPBridge:
                             for ev in msg.get("events") or []:
                                 self._events.append(ev)
                                 self._unread_events.append(ev)
+                                self._event_seq += 1
+                                self._event_log.append((self._event_seq, ev))
                         self._frame_seq += 1
                         self._frame_cond.notify_all()
                 elif mtype == "action_ack":
                     async with self._frame_cond:
                         self._last_ack = msg
+                        self._last_ack_frame_seq = self._frame_seq
+                        aid = msg.get("action_id")
+                        if isinstance(aid, str) and aid:
+                            if len(self._ack_by_id) >= 64:
+                                self._ack_by_id.clear()
+                            self._ack_by_id[aid] = (msg, self._frame_seq)
                         self._ack_seq += 1
                         self._frame_cond.notify_all()
                 elif mtype == "error":
@@ -313,18 +326,35 @@ class GameJackMCPBridge:
         except TimeoutError:
             return self._latest_frame
 
-    async def _wait_for_ack(self, after_ack_seq: int, timeout: float = 5.0) -> dict[str, Any] | None:
-        async def _inner() -> dict[str, Any] | None:
+    async def _wait_for_ack(
+        self,
+        after_ack_seq: int,
+        action_id: str | None = None,
+        timeout: float = 5.0,
+    ) -> tuple[dict[str, Any] | None, int]:
+        async def _inner() -> tuple[dict[str, Any] | None, int]:
             async with self._frame_cond:
                 await self._frame_cond.wait_for(
-                    lambda: self._ack_seq > after_ack_seq or self._last_error is not None or self._closed
+                    lambda: (action_id is not None and action_id in self._ack_by_id)
+                    or (
+                        self._ack_seq > after_ack_seq
+                        and (not action_id or not (self._last_ack or {}).get("action_id"))
+                    )
+                    or self._last_error is not None
+                    or self._closed
                 )
-                return self._last_ack if self._ack_seq > after_ack_seq else None
+                if action_id is not None and action_id in self._ack_by_id:
+                    return self._ack_by_id.pop(action_id)
+                if self._ack_seq > after_ack_seq and (
+                    not action_id or not (self._last_ack or {}).get("action_id")
+                ):
+                    return self._last_ack, self._last_ack_frame_seq
+                return None, self._frame_seq
 
         try:
             return await asyncio.wait_for(_inner(), timeout=timeout)
         except TimeoutError:
-            return None
+            return None, self._frame_seq
 
     def _is_actionable(self, frame: dict[str, Any] | None) -> bool:
         if frame is None:
@@ -567,6 +597,9 @@ class GameJackMCPBridge:
         self._frame_seq = 0
         self._ack_seq = 0
         self._last_ack = None
+        self._last_ack_frame_seq = 0
+        self._ack_by_id.clear()
+        self._last_seen_frame_id = -1
         self._recv_task = asyncio.create_task(self._recv_loop(ws))
         await self._wait_for_frame(after_seq=0, timeout=5.0)
         return None
@@ -586,11 +619,15 @@ class GameJackMCPBridge:
         self._last_error = None
         self._events.clear()
         self._unread_events.clear()
+        self._event_seq = 0
+        self._event_log.clear()
         self._had_started_playing = False
         self._latest_frame = None
         self._frame_seq = 0
         self._ack_seq = 0
         self._last_ack = None
+        self._last_ack_frame_seq = 0
+        self._ack_by_id.clear()
         self._last_seen_frame_id = -1
         self._is_v02 = False
         self._rules_summary = None
@@ -670,6 +707,7 @@ class GameJackMCPBridge:
         self._last_error = None
         seq_before = self._frame_seq
         ack_seq_before = self._ack_seq
+        action_id: str | None = None
         outbound: dict[str, Any] = {
             "type": "semantic_action",
             "seat_token": self._seat_token,
@@ -678,7 +716,8 @@ class GameJackMCPBridge:
             "params": params,
         }
         if self._is_v02:
-            outbound["action_id"] = f"act_{secrets.token_hex(6)}"
+            action_id = f"act_{secrets.token_hex(6)}"
+            outbound["action_id"] = action_id
         elif isinstance(raw_thought, str) and raw_thought.strip():
             outbound["thought"] = raw_thought.strip()[:500]
         try:
@@ -687,12 +726,15 @@ class GameJackMCPBridge:
             return False, None, f"发送动作失败: {exc}"
 
         if self._is_v02:
-            ack = await self._wait_for_ack(ack_seq_before, timeout=5.0)
+            ack, seq_at_ack = await self._wait_for_ack(
+                ack_seq_before, action_id=action_id, timeout=5.0
+            )
             if ack is None:
                 return False, None, self._last_error or "等待 action_ack 超时"
+            self._last_ack = ack
             if ack.get("ok") is False:
                 return False, self._latest_frame, None
-            frame = await self._wait_for_frame(after_seq=seq_before, timeout=5.0)
+            frame = await self._wait_for_frame(after_seq=seq_at_ack, timeout=5.0)
             if frame is None and self._last_error:
                 return False, None, self._last_error
             return True, frame, None
@@ -798,6 +840,9 @@ class GameJackMCPBridge:
                 break
 
             prev_mode = cur_world.get("mode")
+            prev_map = cur_world.get("map_name")
+            prev_frame_id = cur.get("frame_id")
+            step_ev_seq_before = self._event_seq
             cur_pub = (cur.get("self") or {}).get("public") or {}
             prev_pos = cur_pub.get("position") if isinstance(cur_pub, dict) else None
             prev_facing = cur_pub.get("facing") if isinstance(cur_pub, dict) else None
@@ -810,13 +855,26 @@ class GameJackMCPBridge:
                 not ok
                 and isinstance(self._last_ack, dict)
                 and self._last_ack.get("error") == "stale_frame"
-                and ((self._latest_frame or {}).get("world") or {}).get("mode") == prev_mode
             ):
-                ok, frame, err = await self._send_single_action(
-                    action_name, params, move.get("thought")
+                latest = self._latest_frame
+                latest_world = (latest.get("world") or {}) if isinstance(latest, dict) else {}
+                has_interrupt_ev = any(
+                    isinstance(ev, dict) and ev.get("urgency") == "interrupt"
+                    for seq, ev in self._event_log
+                    if seq > step_ev_seq_before
                 )
-                if err is not None:
-                    return True, {"error": err, "executed": len(trace), "trace": trace}
+                if (
+                    isinstance(latest, dict)
+                    and latest.get("frame_id") != prev_frame_id
+                    and latest_world.get("mode") == prev_mode
+                    and latest_world.get("map_name") == prev_map
+                    and not has_interrupt_ev
+                ):
+                    ok, frame, err = await self._send_single_action(
+                        action_name, params, move.get("thought")
+                    )
+                    if err is not None:
+                        return True, {"error": err, "executed": len(trace), "trace": trace}
 
             step_entry: dict[str, Any] = {
                 "step": idx + 1,
@@ -853,10 +911,30 @@ class GameJackMCPBridge:
                 if timed_out or reason != "player_busy":
                     stopped_reason = "transition"
                     break
-            frame_evs = (frame or {}).get("events") or []
+            step_evs = [ev for seq, ev in self._event_log if seq > step_ev_seq_before]
+            if not step_evs:
+                step_evs = (frame or {}).get("events") or []
+            step_kinds = [
+                str(ev.get("kind"))
+                for ev in step_evs
+                if isinstance(ev, dict)
+                and ev.get("kind") in (
+                    "word_pushed",
+                    "struggled",
+                    "move_blocked",
+                    "accept_empty",
+                    "backspace_empty",
+                    "backspace_failed",
+                    "pull_failed",
+                    "sentence_legal",
+                    "map_changed",
+                )
+            ]
+            if step_kinds:
+                step_entry["events"] = step_kinds
             if ok and any(
                 isinstance(ev, dict) and ev.get("urgency") == "interrupt"
-                for ev in frame_evs
+                for ev in step_evs
             ):
                 stopped_reason = "interrupt"
                 break
@@ -864,7 +942,7 @@ class GameJackMCPBridge:
                 fail_ev_kind = next(
                     (
                         str(ev.get("kind"))
-                        for ev in frame_evs
+                        for ev in step_evs
                         if isinstance(ev, dict)
                         and ev.get("kind") in ("accept_empty", "backspace_empty", "backspace_failed", "pull_failed")
                     ),
@@ -892,13 +970,13 @@ class GameJackMCPBridge:
                 after_pos = after_pub.get("position") if isinstance(after_pub, dict) else None
                 pushed_or_struggled = any(
                     isinstance(ev, dict) and ev.get("kind") in ("word_pushed", "struggled")
-                    for ev in frame_evs
+                    for ev in step_evs
                 )
                 if after_pos == prev_pos and not pushed_or_struggled:
                     stuck_streak += 1
                     has_blocked_ev = any(
                         isinstance(ev, dict) and ev.get("kind") == "move_blocked"
-                        for ev in frame_evs
+                        for ev in step_evs
                     )
                     if has_blocked_ev or stuck_streak >= 2:
                         stopped_reason = "blocked"
@@ -971,24 +1049,25 @@ class GameJackMCPBridge:
             if not isinstance(tool_args, dict):
                 tool_args = {}
 
-            if tool_name == "gamejack_join":
-                is_err, body = await self.tool_join(tool_args)
-            elif tool_name == "gamejack_get_state":
-                is_err, body = await self.tool_get_state(tool_args)
-            elif tool_name == "gamejack_act":
-                is_err, body = await self.tool_act(tool_args)
-            elif tool_name == "gamejack_act_batch":
-                is_err, body = await self.tool_act_batch(tool_args)
-            elif tool_name == "gamejack_wait_turn":
-                is_err, body = await self.tool_wait_turn(tool_args)
-            elif tool_name == "gamejack_leave":
-                is_err, body = await self.tool_leave()
-            else:
-                return {
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "error": {"code": -32601, "message": f"Unknown tool: {tool_name}"},
-                }
+            async with self._call_lock:
+                if tool_name == "gamejack_join":
+                    is_err, body = await self.tool_join(tool_args)
+                elif tool_name == "gamejack_get_state":
+                    is_err, body = await self.tool_get_state(tool_args)
+                elif tool_name == "gamejack_act":
+                    is_err, body = await self.tool_act(tool_args)
+                elif tool_name == "gamejack_act_batch":
+                    is_err, body = await self.tool_act_batch(tool_args)
+                elif tool_name == "gamejack_wait_turn":
+                    is_err, body = await self.tool_wait_turn(tool_args)
+                elif tool_name == "gamejack_leave":
+                    is_err, body = await self.tool_leave()
+                else:
+                    return {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": {"code": -32601, "message": f"Unknown tool: {tool_name}"},
+                    }
 
             return {
                 "jsonrpc": "2.0",

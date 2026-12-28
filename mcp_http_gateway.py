@@ -39,6 +39,7 @@ logging.basicConfig(
 logger = logging.getLogger("gamejack.mcp.http")
 
 GATED_TOOLS = {"gamejack_act", "gamejack_act_batch"}
+SESSION_TTL_SEC = 1800.0
 
 
 class GatewayConfig:
@@ -92,23 +93,63 @@ class SessionStore:
 
     def get_or_create(self, session_id: str | None) -> tuple[str, GameJackMCPBridge]:
         now = time.time()
+        expired: list[tuple[str, GameJackMCPBridge]] = []
         with self._lock:
+            stale_sids = [s for s, (_, ts) in self._sessions.items() if now - ts > SESSION_TTL_SEC and s != session_id]
+            for s in stale_sids:
+                entry = self._sessions.pop(s, None)
+                self._meta.pop(s, None)
+                if entry is not None:
+                    expired.append((s, entry[0]))
             if session_id and session_id in self._sessions:
                 bridge, _ = self._sessions[session_id]
                 self._sessions[session_id] = (bridge, now)
-                return session_id, bridge
-            sid = session_id or f"gj_{secrets.token_hex(12)}"
-            bridge = GameJackMCPBridge(CFG.gj_uri)
-            self._sessions[sid] = (bridge, now)
-            self._meta[sid] = {"client_name": "Remote-MCP", "last_resp_ts": None, "directive_after": 0}
-            return sid, bridge
+                result = (session_id, bridge)
+            else:
+                sid = session_id or f"gj_{secrets.token_hex(12)}"
+                bridge = GameJackMCPBridge(CFG.gj_uri)
+                self._sessions[sid] = (bridge, now)
+                self._meta[sid] = {"client_name": "Remote-MCP", "last_resp_ts": None, "directive_after": 0}
+                result = (sid, bridge)
+        for old_sid, old_bridge in expired:
+            logger.info("Expiring idle session %s", old_sid[:10])
+            try:
+                asyncio.run_coroutine_threadsafe(old_bridge.tool_leave(), ASYNC_LOOP)
+            except Exception:
+                pass
+        return result
+
+    def pop_expired(self, ttl_sec: float = SESSION_TTL_SEC) -> list[tuple[str, GameJackMCPBridge]]:
+        now = time.time()
+        expired: list[tuple[str, GameJackMCPBridge]] = []
+        with self._lock:
+            stale_sids = [s for s, (_, ts) in self._sessions.items() if now - ts > ttl_sec]
+            for s in stale_sids:
+                entry = self._sessions.pop(s, None)
+                self._meta.pop(s, None)
+                if entry is not None:
+                    expired.append((s, entry[0]))
+        return expired
 
     def get_meta(self, session_id: str) -> dict[str, Any]:
         with self._lock:
-            return self._meta.setdefault(
+            return dict(
+                self._meta.setdefault(
+                    session_id,
+                    {"client_name": "Remote-MCP", "last_resp_ts": None, "directive_after": 0},
+                )
+            )
+
+    def get_meta_snapshot(self, session_id: str) -> dict[str, Any]:
+        return self.get_meta(session_id)
+
+    def update_meta(self, session_id: str, **kwargs: Any) -> None:
+        with self._lock:
+            meta = self._meta.setdefault(
                 session_id,
                 {"client_name": "Remote-MCP", "last_resp_ts": None, "directive_after": 0},
             )
+            meta.update(kwargs)
 
     def delete(self, session_id: str | None) -> GameJackMCPBridge | None:
         if not session_id:
@@ -232,7 +273,9 @@ def _fmt_pos(pos: Any) -> str:
 
 def _extract_event_flags(body: dict[str, Any]) -> tuple[list[str], list[str]]:
     ev_list = body.get("events_safe")
-    if not isinstance(ev_list, list):
+    if isinstance(ev_list, str):
+        ev_list = [ln for ln in ev_list.splitlines() if ln.strip() and ln.strip() != "(暂无事件)"]
+    elif not isinstance(ev_list, list):
         ev_list = []
     fails: list[str] = []
     notes: list[str] = []
@@ -347,6 +390,7 @@ def _build_batch_outcome(
             cur_facing = tr_self.get("facing")
             kind = "ok"
             res_txt = ""
+            tr_evs = tr.get("events") if isinstance(tr.get("events"), list) else []
             if not tr_ok:
                 kind = "fail"
                 has_fail = True
@@ -359,9 +403,12 @@ def _build_batch_outcome(
                     has_warn = True
                     res_txt = f"转向 {cur_facing}"
                 elif prev_pos and cur_pos and cur_pos == prev_pos:
-                    kind = "blocked"
-                    has_fail = True
-                    res_txt = "受阻"
+                    if "word_pushed" in tr_evs or "struggled" in tr_evs:
+                        res_txt = "推字" if "word_pushed" in tr_evs else "挣扎"
+                    else:
+                        kind = "blocked"
+                        has_fail = True
+                        res_txt = "受阻"
                 else:
                     res_txt = _fmt_pos(cur_pos) or "已移"
             else:
@@ -722,6 +769,155 @@ class MCPHttpHandler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
+    def _handle_single_rpc(
+        self,
+        sid: str,
+        bridge: GameJackMCPBridge,
+        payload: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        method = payload.get("method")
+        meta = SESSIONS.get_meta_snapshot(sid)
+        req_ts = time.time()
+        if method == "initialize":
+            cinfo = (payload.get("params") or {}).get("clientInfo") if isinstance(payload.get("params"), dict) else None
+            if isinstance(cinfo, dict) and cinfo.get("name"):
+                SESSIONS.update_meta(sid, client_name=str(cinfo["name"]))
+                meta["client_name"] = str(cinfo["name"])
+        think_ms = int((req_ts - meta["last_resp_ts"]) * 1000) if meta.get("last_resp_ts") else 0
+
+        tool_name = ""
+        if method == "tools/call" and isinstance(payload.get("params"), dict):
+            tool_name = str(payload["params"].get("name") or "")
+
+        if CFG.single_player_takeover and tool_name == "gamejack_join":
+            for old_sid, old_bridge in SESSIONS.pop_others(sid):
+                logger.info("Releasing stale session %s before new join", old_sid[:10])
+                try:
+                    asyncio.run_coroutine_threadsafe(old_bridge.tool_leave(), ASYNC_LOOP).result(timeout=5.0)
+                except Exception:
+                    pass
+            time.sleep(0.3)
+
+        logger.info("POST /mcp sid=%s method=%s", sid[:10], method)
+
+        directive_texts: list[str] = []
+        if tool_name in GATED_TOOLS and CFG.spectator_directives_url:
+            after_id = int(meta.get("directive_after", 0))
+            info = _fetch_directives(after_id)
+            was_paused = False
+            if info and info.get("paused"):
+                was_paused = True
+                deadline = time.time() + CFG.pause_max_wait_sec
+                while info and info.get("paused") and time.time() < deadline:
+                    time.sleep(1.0)
+                    info = _fetch_directives(after_id)
+                if info and info.get("paused"):
+                    logger.info("Blocked %s: AI paused by human", tool_name)
+                    _post_thought_async({
+                        "agent": getattr(bridge, "_last_join_name", None) or meta.get("client_name"),
+                        "frame_id": None,
+                        "latency_ms": 0,
+                        "in_tokens": 0,
+                        "out_tokens": 0,
+                        "action": f"paused {tool_name}",
+                        "params": {},
+                        "reason": "Paused by human spectator; action was not executed.",
+                    })
+                    return _tool_text_result(
+                        payload.get("id"),
+                        json.dumps(
+                            {
+                                "status": "paused_by_human",
+                                "executed": False,
+                                "message": (
+                                    "The human spectator has PAUSED the AI. Your action was NOT executed. "
+                                    "Stop acting; do not retry in a loop. Wait for the user to resume."
+                                ),
+                            },
+                            ensure_ascii=False,
+                        ),
+                        is_error=True,
+                    )
+            if info:
+                latest_id = int(info.get("latest_id", after_id) or 0)
+                SESSIONS.update_meta(sid, directive_after=latest_id)
+                new_one_shots = [
+                    str(d["text"])
+                    for d in (info.get("one_shot") or [])
+                    if isinstance(d, dict) and d.get("text")
+                ]
+                for t in new_one_shots:
+                    directive_texts.append(f"[one-shot] {t}")
+                for d in info.get("persistent") or []:
+                    if isinstance(d, dict) and d.get("text"):
+                        directive_texts.append(f"[persistent] {d['text']}")
+                if was_paused and new_one_shots:
+                    logger.info("Aborted %s after pause due to new human directive(s)", tool_name)
+                    _post_thought_async({
+                        "agent": getattr(bridge, "_last_join_name", None) or meta.get("client_name"),
+                        "frame_id": None,
+                        "latency_ms": 0,
+                        "in_tokens": 0,
+                        "out_tokens": 0,
+                        "action": f"aborted {tool_name}",
+                        "params": {},
+                        "reason": "Queued pre-pause action aborted because human issued new directive(s).",
+                    })
+                    aborted_resp = _tool_text_result(
+                        payload.get("id"),
+                        json.dumps(
+                            {
+                                "status": "aborted_by_human_directive",
+                                "executed": False,
+                                "message": (
+                                    "The human spectator paused you and issued new directive(s). "
+                                    "Your queued pre-pause action was NOT executed. "
+                                    "Follow the directives below before acting again."
+                                ),
+                                "directives": directive_texts,
+                            },
+                            ensure_ascii=False,
+                        ),
+                        is_error=True,
+                    )
+                    aborted_resp["result"]["content"].append({
+                        "type": "text",
+                        "text": "HUMAN DIRECTIVES from the spectator dashboard (follow them with priority):\n"
+                        + "\n".join(directive_texts),
+                    })
+                    return aborted_resp
+        elif tool_name == "gamejack_get_state" and CFG.spectator_directives_url:
+            after_id = int(meta.get("directive_after", 0))
+            info = _fetch_directives(after_id)
+            if info:
+                latest_id = int(info.get("latest_id", after_id) or 0)
+                SESSIONS.update_meta(sid, directive_after=latest_id)
+                for d in info.get("one_shot") or []:
+                    if isinstance(d, dict) and d.get("text"):
+                        directive_texts.append(f"[one-shot] {d['text']}")
+                for d in info.get("persistent") or []:
+                    if isinstance(d, dict) and d.get("text"):
+                        directive_texts.append(f"[persistent] {d['text']}")
+
+        before_snap = _snapshot_bridge_state(bridge) if method == "tools/call" else {}
+        fut = asyncio.run_coroutine_threadsafe(bridge.handle_request(payload), ASYNC_LOOP)
+        resp = fut.result(timeout=120.0)
+
+        SESSIONS.update_meta(sid, last_resp_ts=time.time())
+        if method == "tools/list":
+            _enrich_tools_list_response(resp)
+        elif method == "tools/call":
+            _forward_tool_call_to_spectator(sid, bridge, payload, resp, think_ms, before_snap)
+            if directive_texts and isinstance(resp, dict) and isinstance(resp.get("result"), dict):
+                content = resp["result"].get("content")
+                if isinstance(content, list):
+                    content.append({
+                        "type": "text",
+                        "text": "HUMAN DIRECTIVES from the spectator dashboard (follow them with priority):\n"
+                        + "\n".join(directive_texts),
+                    })
+        return resp
+
     def _do_post_inner(self) -> None:
         if not self._is_mcp_path():
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
@@ -749,10 +945,10 @@ class MCPHttpHandler(BaseHTTPRequestHandler):
             for item in payload:
                 if not isinstance(item, dict):
                     continue
-                fut = asyncio.run_coroutine_threadsafe(bridge.handle_request(item), ASYNC_LOOP)
                 try:
-                    resp = fut.result(timeout=120.0)
+                    resp = self._handle_single_rpc(sid, bridge, item)
                 except Exception as exc:
+                    logger.exception("MCP batch handler error: %s", exc)
                     resp = {"jsonrpc": "2.0", "id": item.get("id"), "error": {"code": -32603, "message": str(exc)}}
                 if resp is not None:
                     responses.append(resp)
@@ -766,83 +962,8 @@ class MCPHttpHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}})
             return
 
-        method = payload.get("method")
-        meta = SESSIONS.get_meta(sid)
-        req_ts = time.time()
-        if method == "initialize":
-            cinfo = (payload.get("params") or {}).get("clientInfo") if isinstance(payload.get("params"), dict) else None
-            if isinstance(cinfo, dict) and cinfo.get("name"):
-                meta["client_name"] = str(cinfo["name"])
-        think_ms = int((req_ts - meta["last_resp_ts"]) * 1000) if meta.get("last_resp_ts") else 0
-
-        tool_name = ""
-        if method == "tools/call" and isinstance(payload.get("params"), dict):
-            tool_name = str(payload["params"].get("name") or "")
-
-        if CFG.single_player_takeover and tool_name == "gamejack_join":
-            for old_sid, old_bridge in SESSIONS.pop_others(sid):
-                logger.info("Releasing stale session %s before new join", old_sid[:10])
-                try:
-                    asyncio.run_coroutine_threadsafe(old_bridge.tool_leave(), ASYNC_LOOP).result(timeout=5.0)
-                except Exception:
-                    pass
-            time.sleep(0.3)
-
-        logger.info("POST /mcp sid=%s method=%s", sid[:10], method)
-
-        directive_texts: list[str] = []
-        if tool_name in GATED_TOOLS and CFG.spectator_directives_url:
-            info = _fetch_directives(int(meta.get("directive_after", 0)))
-            if info and info.get("paused"):
-                deadline = time.time() + CFG.pause_max_wait_sec
-                while info and info.get("paused") and time.time() < deadline:
-                    time.sleep(1.0)
-                    info = _fetch_directives(int(meta.get("directive_after", 0)))
-                if info and info.get("paused"):
-                    logger.info("Blocked %s: AI paused by human", tool_name)
-                    _post_thought_async({
-                        "agent": getattr(bridge, "_last_join_name", None) or meta.get("client_name"),
-                        "frame_id": None,
-                        "latency_ms": 0,
-                        "in_tokens": 0,
-                        "out_tokens": 0,
-                        "action": f"paused {tool_name}",
-                        "params": {},
-                        "reason": "Paused by human spectator; action was not executed.",
-                    })
-                    self._send_json(
-                        HTTPStatus.OK,
-                        _tool_text_result(
-                            payload.get("id"),
-                            json.dumps(
-                                {
-                                    "status": "paused_by_human",
-                                    "executed": False,
-                                    "message": (
-                                        "The human spectator has PAUSED the AI. Your action was NOT executed. "
-                                        "Stop acting; do not retry in a loop. Wait for the user to resume."
-                                    ),
-                                },
-                                ensure_ascii=False,
-                            ),
-                            is_error=True,
-                        ),
-                        extra_hdrs,
-                    )
-                    return
-            if info:
-                meta["directive_after"] = int(info.get("latest_id", meta.get("directive_after", 0)) or 0)
-                for d in info.get("one_shot") or []:
-                    if isinstance(d, dict) and d.get("text"):
-                        directive_texts.append(f"[one-shot] {d['text']}")
-                for d in info.get("persistent") or []:
-                    if isinstance(d, dict) and d.get("text"):
-                        directive_texts.append(f"[persistent] {d['text']}")
-
-        before_snap = _snapshot_bridge_state(bridge) if method == "tools/call" else {}
-        fut = asyncio.run_coroutine_threadsafe(bridge.handle_request(payload), ASYNC_LOOP)
         try:
-            resp = fut.result(timeout=120.0)
+            resp = self._handle_single_rpc(sid, bridge, payload)
         except Exception as exc:
             logger.exception("MCP handler error: %s", exc)
             self._send_json(
@@ -851,20 +972,6 @@ class MCPHttpHandler(BaseHTTPRequestHandler):
                 extra_hdrs,
             )
             return
-
-        meta["last_resp_ts"] = time.time()
-        if method == "tools/list":
-            _enrich_tools_list_response(resp)
-        elif method == "tools/call":
-            _forward_tool_call_to_spectator(sid, bridge, payload, resp, think_ms, before_snap)
-            if directive_texts and isinstance(resp, dict) and isinstance(resp.get("result"), dict):
-                content = resp["result"].get("content")
-                if isinstance(content, list):
-                    content.append({
-                        "type": "text",
-                        "text": "HUMAN DIRECTIVES from the spectator dashboard (follow them with priority):\n"
-                        + "\n".join(directive_texts),
-                    })
 
         if resp is None:
             self._send_empty(HTTPStatus.ACCEPTED, extra_hdrs)

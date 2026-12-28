@@ -589,6 +589,319 @@ async def test_5_mcp_http_gateway_auth_chunked_and_takeover() -> None:
     print("[PASS] 5. mcp_http_gateway 鉴权、chunked 传输、会话清理与单人接管验证")
 
 
+async def test_6_outcome_string_events_and_batch_push() -> None:
+    fails, notes = gw._extract_event_flags({"events_safe": "(暂无事件)"})
+    assert fails == [] and notes == [], f"Expected empty flags for placeholder, got {(fails, notes)}"
+
+    fails, notes = gw._extract_event_flags(
+        {"events_safe": "[SYSTEM:BACKGROUND] 向 right 推动了文字\n[SYSTEM:BACKGROUND] 其他提示"}
+    )
+    assert fails == [] and any("推动了文字" in n for n in notes), (fails, notes)
+
+    before = {"frame_id": 10, "mode": "map_explore", "map_name": "m1", "position": {"x": 5, "y": 5}, "facing": "right"}
+    push_body = {
+        "frame_id": 11,
+        "action_accepted": True,
+        "events_safe": "[SYSTEM:BACKGROUND] 向 right 推动了文字",
+        "self": {"position": {"x": 5, "y": 5}, "facing": "right", "facing_char": "門"},
+        "world": {"mode": "map_explore", "map_name": "m1"},
+    }
+    out_push = gw._build_single_outcome("move", {"direction": "right"}, before, push_body, False)
+    assert out_push["status"] == "ok", f"Push in place should be ok, got {out_push}"
+
+    empty_body = {
+        "frame_id": 12,
+        "action_accepted": True,
+        "events_safe": "[SYSTEM:BACKGROUND] 面前 1 格为空位「＿」，交互无反应",
+        "self": {"position": {"x": 5, "y": 5}, "facing": "right", "facing_char": "＿"},
+        "world": {"mode": "map_explore", "map_name": "m1"},
+    }
+    out_empty = gw._build_single_outcome("accept", {}, before, empty_body, False)
+    assert out_empty["status"] == "fail" and out_empty["fail_events"], f"accept_empty should be fail, got {out_empty}"
+
+    batch_body = {
+        "frame_id": 13,
+        "executed": 1,
+        "trace": [
+            {
+                "step": 1,
+                "action": "move",
+                "ok": True,
+                "frame_id": 13,
+                "events": ["word_pushed"],
+                "self": {"position": {"x": 5, "y": 5}, "facing": "right"},
+            }
+        ],
+        "self": {"position": {"x": 5, "y": 5}, "facing": "right", "facing_char": "門"},
+    }
+    out_batch = gw._build_batch_outcome([{"action": "move", "params": {"direction": "right"}}], before, batch_body, False)
+    assert out_batch["status"] == "ok" and out_batch["steps"][0]["kind"] == "ok", out_batch
+    print("[PASS] 6. events_safe 字符串解析与单步/批量推字及空挥结果判定")
+
+
+async def test_7_bridge_unsolicited_frame_and_batch_guards() -> None:
+    # A) Unsolicited frame BEFORE action_ack must NOT satisfy _send_single_action's post-ack wait
+    srv_a = MockRealtimeV03Server()
+    sent_actions: list[str] = []
+
+    async def handle_unsolicited(ws: Any) -> None:
+        raw_first = await ws.recv()
+        first = json.loads(raw_first)
+        if first.get("type") != "join":
+            return
+        srv_a.seat_token = "tok_unsol"
+        await ws.send(json.dumps({"type": "joined", "protocol": "0.3", "seat_id": "player_1", "seat_token": "tok_unsol"}))
+        f0 = srv_a._build_frame(spectator=False)
+        f0["frame_id"] = 1
+        f0["world"]["mode"] = "map_explore"
+        f0["world"]["map_name"] = "m1"
+        f0["self"]["public"]["position"] = {"x": 1, "y": 1}
+        f0["self"]["public"]["facing"] = "right"
+        await ws.send(json.dumps(f0))
+
+        async for raw in ws:
+            msg = json.loads(raw)
+            if msg.get("type") != "semantic_action":
+                continue
+            aid = msg.get("action_id")
+            sent_actions.append(str(msg.get("action")))
+            # First send an unsolicited stale frame BEFORE action_ack
+            unsol = srv_a._build_frame(spectator=False)
+            unsol["frame_id"] = 2
+            unsol["world"]["mode"] = "map_explore"
+            unsol["world"]["map_name"] = "m1"
+            unsol["self"]["public"]["position"] = {"x": 1, "y": 1}
+            unsol["self"]["public"]["facing"] = "right"
+            await ws.send(json.dumps(unsol))
+            await asyncio.sleep(0.02)
+            # Send wrong-id ack first to verify action_id matching ignores it
+            await ws.send(json.dumps({"type": "action_ack", "action_id": "wrong_id", "ok": True}))
+            # Now send matching ack
+            await ws.send(json.dumps({"type": "action_ack", "action_id": aid, "ok": True}))
+            await asyncio.sleep(0.02)
+            # Now send actual post-action frame
+            post = srv_a._build_frame(spectator=False)
+            post["frame_id"] = 3
+            post["world"]["mode"] = "map_explore"
+            post["world"]["map_name"] = "m1"
+            post["self"]["public"]["position"] = {"x": 2, "y": 1}
+            post["self"]["public"]["facing"] = "right"
+            await ws.send(json.dumps(post))
+
+    server_a = await websockets.serve(handle_unsolicited, "127.0.0.1", 0)
+    port_a = server_a.sockets[0].getsockname()[1]
+    bridge_a = GameJackMCPBridge(f"ws://127.0.0.1:{port_a}")
+    try:
+        is_err, _ = await bridge_a.tool_join({"name": "UnsolTest"})
+        assert not is_err
+        is_err, body = await bridge_a.tool_act({"action": "move", "params": {"direction": "right"}})
+        assert not is_err and body["frame_id"] == 3 and body["self"]["position"] == {"x": 2, "y": 1}, body
+    finally:
+        await bridge_a.tool_leave()
+        server_a.close()
+        await server_a.wait_closed()
+
+    # B) act_batch stops on intermediate interrupt during player_busy AND does NOT retry stale_frame across map change
+    async def handle_batch_guards(ws: Any) -> None:
+        raw_first = await ws.recv()
+        if json.loads(raw_first).get("type") != "join":
+            return
+        await ws.send(json.dumps({"type": "joined", "protocol": "0.3", "seat_id": "player_1", "seat_token": "tok_bg"}))
+        mode = {"step": 0}
+
+        def make_frame(fid: int, map_name: str, stale: bool = False, reason: str = "", evs: list[dict[str, Any]] | None = None, pos_x: int = 1) -> dict[str, Any]:
+            w: dict[str, Any] = {"status": "playing", "mode": "map_explore", "map_name": map_name, "stale": stale}
+            if reason:
+                w["transition_reason"] = reason
+            return {
+                "type": "semantic_frame",
+                "protocol": "0.3",
+                "frame_id": fid,
+                "self": {"id": "player_1", "public": {"position": {"x": pos_x, "y": 1}, "facing": "right"}, "private": {}},
+                "world": w,
+                "events": evs or [],
+                "available_actions": [{"action": "move", "params": {"direction": {"type": "enum", "values": ["right"]}}}],
+            }
+
+        await ws.send(json.dumps(make_frame(1, "mapA")))
+        async for raw in ws:
+            msg = json.loads(raw)
+            if msg.get("type") != "semantic_action":
+                continue
+            mode["step"] += 1
+            aid = msg.get("action_id")
+            if mode["step"] == 1:
+                # First: deliver player_busy frame WITH interrupt event, then settled frame with empty events
+                await ws.send(json.dumps({"type": "action_ack", "action_id": aid, "ok": True}))
+                await ws.send(json.dumps(make_frame(
+                    2, "mapA", stale=True, reason="player_busy",
+                    evs=[{"kind": "sentence_legal", "urgency": "interrupt", "trust": "system", "text": "solved"}],
+                    pos_x=2,
+                )))
+                await asyncio.sleep(0.02)
+                await ws.send(json.dumps(make_frame(3, "mapA", stale=False, evs=[], pos_x=2)))
+            elif mode["step"] == 2:
+                # Simulate map change with same mode='map_explore' returning stale_frame
+                await ws.send(json.dumps(make_frame(
+                    4, "mapB", stale=False,
+                    evs=[{"kind": "map_changed", "urgency": "interrupt", "trust": "system", "text": "mapA->mapB"}],
+                    pos_x=1,
+                )))
+                await ws.send(json.dumps({"type": "action_ack", "action_id": aid, "ok": False, "error": "stale_frame"}))
+            else:
+                # Should never retry step 2!
+                await ws.send(json.dumps({"type": "action_ack", "action_id": aid, "ok": True}))
+                await ws.send(json.dumps(make_frame(5, "mapB", pos_x=99)))
+
+    server_b = await websockets.serve(handle_batch_guards, "127.0.0.1", 0)
+    port_b = server_b.sockets[0].getsockname()[1]
+    bridge_b = GameJackMCPBridge(f"ws://127.0.0.1:{port_b}")
+    try:
+        is_err, _ = await bridge_b.tool_join({"name": "BatchGuard"})
+        assert not is_err
+        is_err, res1 = await bridge_b.tool_act_batch({
+            "moves": [
+                {"action": "move", "params": {"direction": "right"}},
+                {"action": "move", "params": {"direction": "right"}},
+            ],
+            "delay_ms": 0,
+        })
+        assert not is_err and res1["executed"] == 1 and res1["stopped_reason"] == "interrupt", res1
+        assert "sentence_legal" in res1["trace"][0].get("events", []), res1
+
+        is_err, res2 = await bridge_b.tool_act_batch({
+            "moves": [{"action": "move", "params": {"direction": "right"}}],
+            "delay_ms": 0,
+        })
+        assert not is_err and res2["executed"] == 1 and res2["stopped_reason"] == "stale_frame", res2
+    finally:
+        await bridge_b.tool_leave()
+        server_b.close()
+        await server_b.wait_closed()
+    print("[PASS] 7. mcp_bridge 非请求帧防抢跑、action_id 匹配、中间中断早停与跨图禁重试")
+
+
+async def test_8_gateway_pause_abort_and_batch_gate() -> None:
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    dir_state = {"paused": False, "latest_id": 0, "one_shot": [], "persistent": []}
+
+    class MockDirHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:
+            after = 0
+            if "after=" in self.path:
+                after = int(self.path.split("after=", 1)[1].split("&", 1)[0])
+            payload = {
+                "paused": dir_state["paused"],
+                "latest_id": dir_state["latest_id"],
+                "one_shot": [d for d in dir_state["one_shot"] if d["id"] > after],
+                "persistent": list(dir_state["persistent"]),
+            }
+            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    dir_srv = HTTPServer(("127.0.0.1", 0), MockDirHandler)
+    dir_port = dir_srv.server_address[1]
+    dir_thread = threading.Thread(target=dir_srv.serve_forever, daemon=True)
+    dir_thread.start()
+
+    async with _run_mock_ws() as (ws_uri, srv):
+        old_uri, old_key, old_dir, old_wait = (
+            gw.CFG.gj_uri,
+            gw.CFG.api_key,
+            gw.CFG.spectator_directives_url,
+            gw.CFG.pause_max_wait_sec,
+        )
+        test_key = "gj_test_pause_key_1234567890"
+        gw.CFG.gj_uri = ws_uri
+        gw.CFG.api_key = test_key
+        gw.CFG.spectator_directives_url = f"http://127.0.0.1:{dir_port}/directives"
+        gw.CFG.pause_max_wait_sec = 3.0
+
+        httpd = gw.ThreadingHTTPServer(("127.0.0.1", 0), gw.MCPHttpHandler)
+        gw_port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+
+        try:
+            st, hdrs, _ = await asyncio.to_thread(
+                _http_post_json,
+                gw_port,
+                "/mcp",
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                {"Authorization": f"Bearer {test_key}"},
+            )
+            assert st == 200
+            sid = hdrs["mcp-session-id"]
+            st, _, _ = await asyncio.to_thread(
+                _http_post_json,
+                gw_port,
+                "/mcp",
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "gamejack_join", "arguments": {"name": "PauseTest"}}},
+                {"Authorization": f"Bearer {test_key}", "Mcp-Session-Id": sid},
+            )
+            assert st == 200
+            start_pos = list(srv.pos)
+
+            # A) Pause -> add one-shot directive -> unpause => abort queued action
+            dir_state["paused"] = True
+
+            def _unpause_with_directive() -> None:
+                import time
+                time.sleep(0.35)
+                dir_state["latest_id"] = 1
+                dir_state["one_shot"].append({"id": 1, "text": "不要往右走，先往左"})
+                dir_state["paused"] = False
+
+            ut = threading.Thread(target=_unpause_with_directive, daemon=True)
+            ut.start()
+            st, _, resp = await asyncio.to_thread(
+                _http_post_json,
+                gw_port,
+                "/mcp",
+                {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "gamejack_act", "arguments": {"action": "move", "params": {"direction": "right"}}}},
+                {"Authorization": f"Bearer {test_key}", "Mcp-Session-Id": sid},
+            )
+            ut.join(timeout=2)
+            assert st == 200 and resp["result"]["isError"] is True, resp
+            abort_body = json.loads(resp["result"]["content"][0]["text"])
+            assert abort_body["status"] == "aborted_by_human_directive" and abort_body["executed"] is False, abort_body
+            assert srv.pos == start_pos, f"Aborted action must not move player: {srv.pos} vs {start_pos}"
+
+            # B) JSON-RPC array batch MUST respect pause gate
+            dir_state["paused"] = True
+            gw.CFG.pause_max_wait_sec = 0.2
+            st, _, batch_resp = await asyncio.to_thread(
+                _http_post_json,
+                gw_port,
+                "/mcp",
+                [{"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "gamejack_act", "arguments": {"action": "move", "params": {"direction": "right"}}}}],
+                {"Authorization": f"Bearer {test_key}", "Mcp-Session-Id": sid},
+            )
+            assert st == 200 and isinstance(batch_resp, list) and len(batch_resp) == 1, batch_resp
+            assert batch_resp[0]["result"]["isError"] is True, batch_resp
+            pause_body = json.loads(batch_resp[0]["result"]["content"][0]["text"])
+            assert pause_body["status"] == "paused_by_human", pause_body
+            assert srv.pos == start_pos
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            dir_srv.shutdown()
+            dir_srv.server_close()
+            gw.CFG.gj_uri = old_uri
+            gw.CFG.api_key = old_key
+            gw.CFG.spectator_directives_url = old_dir
+            gw.CFG.pause_max_wait_sec = old_wait
+    print("[PASS] 8. 网关暂停→新指令中止旧动作与 JSON-RPC 数组批量门控验证")
+
+
 async def main() -> None:
     print("GameJack v0.3-draft Realtime & HTTP MCP Gateway Test Suite")
     print("=" * 72)
@@ -597,8 +910,11 @@ async def main() -> None:
     await test_3_mcp_bridge_realtime_pull_and_compact()
     await test_4_mcp_bridge_interrupt_stop_and_stale_disconnect()
     await test_5_mcp_http_gateway_auth_chunked_and_takeover()
+    await test_6_outcome_string_events_and_batch_push()
+    await test_7_bridge_unsolicited_frame_and_batch_guards()
+    await test_8_gateway_pause_abort_and_batch_gate()
     print("=" * 72)
-    print("ALL 5/5 v0.3-draft REALTIME & GATEWAY TESTS PASSED!")
+    print("ALL 8/8 v0.3-draft REALTIME & GATEWAY TESTS PASSED!")
 
 
 if __name__ == "__main__":
