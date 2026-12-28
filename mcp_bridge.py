@@ -841,6 +841,15 @@ class GameJackMCPBridge:
             if ok and (frame_world.get("stale") is True or frame_world.get("mode") == "transition"):
                 reason = frame_world.get("transition_reason")
                 frame, timed_out = await self._wait_until_actionable(timeout=5.0)
+                frame_world = (frame or {}).get("world") or {}
+                step_entry["frame_id"] = (frame or {}).get("frame_id")
+                settled_pub = ((frame or {}).get("self") or {}).get("public")
+                if isinstance(settled_pub, dict) and settled_pub:
+                    try:
+                        if len(json.dumps(settled_pub, ensure_ascii=False, separators=(",", ":"))) <= 240:
+                            step_entry["self"] = settled_pub
+                    except Exception:
+                        pass
                 if timed_out or reason != "player_busy":
                     stopped_reason = "transition"
                     break
