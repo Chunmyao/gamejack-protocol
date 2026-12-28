@@ -511,6 +511,12 @@ class GameJackMCPBridge:
                 last_action["error"] = self._last_ack["error"]
             if self._last_ack.get("detail"):
                 last_action["detail"] = self._last_ack["detail"]
+            if "settled_frame_id" in self._last_ack and self._last_ack["settled_frame_id"] is not None:
+                last_action["settled_frame_id"] = self._last_ack["settled_frame_id"]
+            if isinstance(self._last_ack.get("feedback"), dict):
+                last_action["feedback"] = self._last_ack["feedback"]
+            if self._last_ack.get("transitioning") is True:
+                last_action["transitioning"] = True
 
         payload = {
             "seat_id": self._seat_id,
