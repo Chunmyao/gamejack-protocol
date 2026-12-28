@@ -480,6 +480,24 @@ class GameJackMCPBridge:
                 for k, v in raw_world.items()
                 if k != "labels" and not (omit_entities and k == "entities")
             }
+            if self._compact and isinstance(world.get("styled_cells"), list):
+                filtered_styled = [
+                    c
+                    for c in world["styled_cells"]
+                    if isinstance(c, dict)
+                    and (
+                        str(c.get("color") or "").lower() not in ("", "#ffffff")
+                        or bool(c.get("rotation"))
+                        or bool(c.get("glow"))
+                        or bool(c.get("dialog_end"))
+                        or ("opacity" in c)
+                        or bool(c.get("sprite_anim"))
+                    )
+                ]
+                if filtered_styled:
+                    world["styled_cells"] = filtered_styled
+                else:
+                    world.pop("styled_cells", None)
             self._apply_delta_grid(world, frame.get("frame_id"), force_full_grid)
         else:
             world = raw_world or {}
@@ -600,6 +618,7 @@ class GameJackMCPBridge:
         self._last_ack_frame_seq = 0
         self._ack_by_id.clear()
         self._last_seen_frame_id = -1
+        self._reset_grid_baseline()
         self._recv_task = asyncio.create_task(self._recv_loop(ws))
         await self._wait_for_frame(after_seq=0, timeout=5.0)
         return None

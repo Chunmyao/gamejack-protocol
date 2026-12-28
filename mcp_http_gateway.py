@@ -109,7 +109,7 @@ class SessionStore:
                 sid = session_id or f"gj_{secrets.token_hex(12)}"
                 bridge = GameJackMCPBridge(CFG.gj_uri)
                 self._sessions[sid] = (bridge, now)
-                self._meta[sid] = {"client_name": "Remote-MCP", "last_resp_ts": None, "directive_after": 0}
+                self._meta[sid] = {"client_name": "Remote-MCP", "last_resp_ts": None, "directive_after": 0, "directive_boot_id": ""}
                 result = (sid, bridge)
         for old_sid, old_bridge in expired:
             logger.info("Expiring idle session %s", old_sid[:10])
@@ -136,7 +136,7 @@ class SessionStore:
             return dict(
                 self._meta.setdefault(
                     session_id,
-                    {"client_name": "Remote-MCP", "last_resp_ts": None, "directive_after": 0},
+                    {"client_name": "Remote-MCP", "last_resp_ts": None, "directive_after": 0, "directive_boot_id": ""},
                 )
             )
 
@@ -147,7 +147,7 @@ class SessionStore:
         with self._lock:
             meta = self._meta.setdefault(
                 session_id,
-                {"client_name": "Remote-MCP", "last_resp_ts": None, "directive_after": 0},
+                {"client_name": "Remote-MCP", "last_resp_ts": None, "directive_after": 0, "directive_boot_id": ""},
             )
             meta.update(kwargs)
 
@@ -201,6 +201,26 @@ def _fetch_directives(after_id: int) -> dict[str, Any] | None:
             return data if isinstance(data, dict) else None
     except Exception:
         return None
+
+
+def _fetch_directives_for_session(sid: str, meta: dict[str, Any]) -> dict[str, Any] | None:
+    after_id = int(meta.get("directive_after", 0))
+    info = _fetch_directives(after_id)
+    if not info:
+        return None
+    boot_id = str(info.get("boot_id") or "")
+    prev_boot_id = str(meta.get("directive_boot_id") or "")
+    if boot_id and prev_boot_id and boot_id != prev_boot_id:
+        logger.info("Spectator boot_id changed (%s -> %s); resetting directive cursor for %s", prev_boot_id, boot_id, sid[:10])
+        meta["directive_after"] = 0
+        meta["directive_boot_id"] = boot_id
+        SESSIONS.update_meta(sid, directive_after=0, directive_boot_id=boot_id)
+        refetched = _fetch_directives(0)
+        return refetched if refetched is not None else info
+    if boot_id and boot_id != prev_boot_id:
+        meta["directive_boot_id"] = boot_id
+        SESSIONS.update_meta(sid, directive_boot_id=boot_id)
+    return info
 
 
 def _tool_text_result(req_id: Any, text: str, is_error: bool = False) -> dict[str, Any]:
@@ -802,15 +822,14 @@ class MCPHttpHandler(BaseHTTPRequestHandler):
 
         directive_texts: list[str] = []
         if tool_name in GATED_TOOLS and CFG.spectator_directives_url:
-            after_id = int(meta.get("directive_after", 0))
-            info = _fetch_directives(after_id)
+            info = _fetch_directives_for_session(sid, meta)
             was_paused = False
             if info and info.get("paused"):
                 was_paused = True
                 deadline = time.time() + CFG.pause_max_wait_sec
                 while info and info.get("paused") and time.time() < deadline:
-                    time.sleep(1.0)
-                    info = _fetch_directives(after_id)
+                    time.sleep(0.25)
+                    info = _fetch_directives_for_session(sid, meta)
                 if info and info.get("paused"):
                     logger.info("Blocked %s: AI paused by human", tool_name)
                     _post_thought_async({
@@ -839,7 +858,9 @@ class MCPHttpHandler(BaseHTTPRequestHandler):
                         is_error=True,
                     )
             if info:
+                after_id = int(meta.get("directive_after", 0))
                 latest_id = int(info.get("latest_id", after_id) or 0)
+                meta["directive_after"] = latest_id
                 SESSIONS.update_meta(sid, directive_after=latest_id)
                 new_one_shots = [
                     str(d["text"])
@@ -887,10 +908,11 @@ class MCPHttpHandler(BaseHTTPRequestHandler):
                     })
                     return aborted_resp
         elif tool_name == "gamejack_get_state" and CFG.spectator_directives_url:
-            after_id = int(meta.get("directive_after", 0))
-            info = _fetch_directives(after_id)
+            info = _fetch_directives_for_session(sid, meta)
             if info:
+                after_id = int(meta.get("directive_after", 0))
                 latest_id = int(info.get("latest_id", after_id) or 0)
+                meta["directive_after"] = latest_id
                 SESSIONS.update_meta(sid, directive_after=latest_id)
                 for d in info.get("one_shot") or []:
                     if isinstance(d, dict) and d.get("text"):

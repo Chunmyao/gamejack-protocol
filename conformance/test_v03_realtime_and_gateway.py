@@ -902,6 +902,96 @@ async def test_8_gateway_pause_abort_and_batch_gate() -> None:
     print("[PASS] 8. 网关暂停→新指令中止旧动作与 JSON-RPC 数组批量门控验证")
 
 
+async def test_9_compact_styled_cells_and_boot_id_reset() -> None:
+    # A) compact=True strips plain white unrotated typed cells while preserving styled/glow/dialog_end/opacity/sprite_anim
+    b = GameJackMCPBridge("ws://127.0.0.1:1")
+    b._compact = True
+    b._last_sent_grid_rows = ["abc"]
+    b._latest_frame = {
+        "frame_id": 5,
+        "world": {
+            "status": "playing",
+            "mode": "map_explore",
+            "map_name": "m1",
+            "grid_rows": ["我門"],
+            "styled_cells": [
+                {"x": 1, "y": 1, "char": "你", "color": "#ffffff", "rotation": 0, "typed": True, "dialog_end": False},
+                {"x": 2, "y": 1, "char": "好", "color": "#ff0000", "rotation": 0, "typed": True, "dialog_end": False},
+                {"x": 3, "y": 1, "char": "▼", "color": "#ffffff", "rotation": 0, "typed": False, "dialog_end": True},
+                {"x": 4, "y": 1, "char": "光", "color": "#ffffff", "rotation": 0, "typed": False, "glow": True},
+                {"x": 5, "y": 1, "char": "淡", "color": "#ffffff", "rotation": 0, "typed": False, "opacity": 0.5},
+            ],
+        },
+        "available_actions": [],
+    }
+    formatted = b._format_state_payload(force_full_grid=True)
+    kept_chars = [c["char"] for c in formatted["world"]["styled_cells"]]
+    assert kept_chars == ["好", "▼", "光", "淡"], f"Unexpected styled_cells: {kept_chars}"
+
+    # Verify _ensure_connected resets grid baseline when reconnecting
+    async with _run_mock_ws() as (ws_uri, _srv):
+        b2 = GameJackMCPBridge(ws_uri)
+        is_err, _ = await b2.tool_join({"name": "ReconnBase", "compact": True})
+        assert not is_err
+        b2._last_sent_grid_rows = ["stale_row"]
+        b2._closed = True
+        err = await b2._ensure_connected()
+        assert err is None and b2._last_sent_grid_rows is None, (err, b2._last_sent_grid_rows)
+        await b2.tool_leave()
+
+    # B) Gateway resets directive_after to 0 when spectator boot_id changes
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    dir_state = {"boot_id": "boot_1", "latest_id": 5, "one_shot": [{"id": 5, "text": "旧指令"}]}
+
+    class BootDirHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:
+            after = int(self.path.split("after=", 1)[1].split("&", 1)[0]) if "after=" in self.path else 0
+            payload = {
+                "boot_id": dir_state["boot_id"],
+                "paused": False,
+                "latest_id": dir_state["latest_id"],
+                "one_shot": [d for d in dir_state["one_shot"] if d["id"] > after],
+                "persistent": [],
+            }
+            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    dir_srv = HTTPServer(("127.0.0.1", 0), BootDirHandler)
+    dir_port = dir_srv.server_address[1]
+    threading.Thread(target=dir_srv.serve_forever, daemon=True).start()
+    old_url = gw.CFG.spectator_directives_url
+    gw.CFG.spectator_directives_url = f"http://127.0.0.1:{dir_port}/directives"
+    try:
+        sid, _ = gw.SESSIONS.get_or_create("test_boot_sid")
+        meta = gw.SESSIONS.get_meta_snapshot(sid)
+        info1 = gw._fetch_directives_for_session(sid, meta)
+        assert info1 and info1["boot_id"] == "boot_1"
+        gw.SESSIONS.update_meta(sid, directive_after=5)
+        meta = gw.SESSIONS.get_meta_snapshot(sid)
+        # Simulate spectator restart: boot_id changes and directive_seq resets to 1
+        dir_state["boot_id"] = "boot_2"
+        dir_state["latest_id"] = 1
+        dir_state["one_shot"] = [{"id": 1, "text": "重启后新指令"}]
+        info2 = gw._fetch_directives_for_session(sid, meta)
+        assert info2 and info2["boot_id"] == "boot_2"
+        assert [d["text"] for d in info2["one_shot"]] == ["重启后新指令"], info2
+        assert gw.SESSIONS.get_meta_snapshot(sid)["directive_after"] == 0
+        gw.SESSIONS.delete(sid)
+    finally:
+        gw.CFG.spectator_directives_url = old_url
+        dir_srv.shutdown()
+        dir_srv.server_close()
+    print("[PASS] 9. compact styled_cells 去重、重连基线重置与旁观台 boot_id 游标重置")
+
+
 async def main() -> None:
     print("GameJack v0.3-draft Realtime & HTTP MCP Gateway Test Suite")
     print("=" * 72)
@@ -913,8 +1003,9 @@ async def main() -> None:
     await test_6_outcome_string_events_and_batch_push()
     await test_7_bridge_unsolicited_frame_and_batch_guards()
     await test_8_gateway_pause_abort_and_batch_gate()
+    await test_9_compact_styled_cells_and_boot_id_reset()
     print("=" * 72)
-    print("ALL 8/8 v0.3-draft REALTIME & GATEWAY TESTS PASSED!")
+    print("ALL 9/9 v0.3-draft REALTIME & GATEWAY TESTS PASSED!")
 
 
 if __name__ == "__main__":
