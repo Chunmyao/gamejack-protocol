@@ -20,6 +20,7 @@ import argparse
 import asyncio
 import json
 import random
+import secrets
 import sys
 from dataclasses import dataclass
 from typing import Any
@@ -419,7 +420,7 @@ async def run_checks(
             accepted_msg: dict[str, Any] | None = None
             for attempt in range(5):
                 act_name, act_params = _sample_action(active.frame["available_actions"], rng)
-                aid = f"chk_idem_{attempt + 1:03d}"
+                aid = f"chk_idem_{secrets.token_hex(4)}_{attempt + 1:03d}"
                 candidate = {
                     "type": "semantic_action",
                     "seat_token": active.seat_token,
