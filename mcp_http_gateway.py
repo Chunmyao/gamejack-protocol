@@ -176,24 +176,270 @@ def _format_move_brief(move: dict[str, Any]) -> str:
     return act
 
 
+def _snapshot_bridge_state(bridge: GameJackMCPBridge) -> dict[str, Any]:
+    latest = getattr(bridge, "_latest_frame", None)
+    if not isinstance(latest, dict):
+        return {}
+    world = latest.get("world") if isinstance(latest.get("world"), dict) else {}
+    self_blk = latest.get("self") if isinstance(latest.get("self"), dict) else {}
+    pub = self_blk.get("public") if isinstance(self_blk.get("public"), dict) else {}
+    return {
+        "frame_id": latest.get("frame_id"),
+        "mode": world.get("mode"),
+        "map_name": world.get("map_name"),
+        "position": dict(pub["position"]) if isinstance(pub.get("position"), dict) else None,
+        "facing": pub.get("facing"),
+        "facing_char": pub.get("facing_char"),
+        "pulling": pub.get("pulling"),
+    }
+
+
+def _extract_resp_body(resp: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(resp, dict):
+        return {}
+    result = resp.get("result")
+    if not isinstance(result, dict):
+        return {}
+    content = result.get("content")
+    if not isinstance(content, list):
+        return {}
+    for item in content:
+        if isinstance(item, dict) and item.get("type") == "text":
+            try:
+                parsed = json.loads(item.get("text") or "")
+                if isinstance(parsed, dict):
+                    return parsed
+            except Exception:
+                pass
+    return {}
+
+
 def _extract_frame_id(resp: dict[str, Any] | None, bridge: GameJackMCPBridge) -> Any:
-    if isinstance(resp, dict):
-        result = resp.get("result")
-        if isinstance(result, dict):
-            content = result.get("content")
-            if isinstance(content, list):
-                for item in content:
-                    if isinstance(item, dict) and item.get("type") == "text":
-                        try:
-                            parsed = json.loads(item.get("text") or "")
-                            if isinstance(parsed, dict) and "frame_id" in parsed:
-                                return parsed["frame_id"]
-                        except Exception:
-                            pass
+    body = _extract_resp_body(resp)
+    if "frame_id" in body:
+        return body["frame_id"]
     latest = getattr(bridge, "_latest_frame", None)
     if isinstance(latest, dict):
         return latest.get("frame_id")
     return None
+
+
+def _fmt_pos(pos: Any) -> str:
+    if isinstance(pos, dict) and "x" in pos and "y" in pos:
+        return f"({pos['x']},{pos['y']})"
+    return ""
+
+
+def _extract_event_flags(body: dict[str, Any]) -> tuple[list[str], list[str]]:
+    ev_list = body.get("events_safe")
+    if not isinstance(ev_list, list):
+        ev_list = []
+    fails: list[str] = []
+    notes: list[str] = []
+    fail_markers = ("accept_empty", "backspace_empty", "backspace_failed", "pull_failed", "move_blocked", "交互无反应", "挥剑删字无目标", "删字失败", "拉字失败", "移动受阻", "地图边界", "不可见阻挡")
+    for ev in ev_list:
+        s = str(ev).strip()
+        if not s:
+            continue
+        if any(m in s for m in fail_markers):
+            fails.append(s)
+        else:
+            notes.append(s)
+    return fails, notes
+
+
+def _build_single_outcome(
+    action: str,
+    act_params: dict[str, Any],
+    before: dict[str, Any],
+    body: dict[str, Any],
+    is_err: bool,
+) -> dict[str, Any]:
+    after_self = body.get("self") if isinstance(body.get("self"), dict) else {}
+    after_world = body.get("world") if isinstance(body.get("world"), dict) else {}
+    after_pos = after_self.get("position") if isinstance(after_self.get("position"), dict) else None
+    after_facing = after_self.get("facing")
+    after_fc = after_self.get("facing_char")
+    after_mode = after_world.get("mode")
+    after_map = after_world.get("map_name")
+    before_pos = before.get("position")
+    before_facing = before.get("facing")
+    before_mode = before.get("mode")
+    before_map = before.get("map_name")
+
+    accepted = body.get("action_accepted")
+    last_act = body.get("last_action") if isinstance(body.get("last_action"), dict) else {}
+    fail_evs, note_evs = _extract_event_flags(body)
+
+    status = "ok"
+    parts: list[str] = []
+
+    if is_err or accepted is False or last_act.get("ok") is False:
+        status = "fail"
+        err_code = body.get("error") or last_act.get("error") or "rejected"
+        detail = last_act.get("detail") or ""
+        parts.append(f"执行被拒 ({err_code}{': ' + str(detail) if detail else ''})")
+    elif fail_evs:
+        status = "fail"
+        parts.append(fail_evs[0])
+    elif action == "move":
+        pushed_or_struggled = any(("推动了文字" in n or "挣扎" in n) for n in note_evs)
+        if before_pos and after_pos and before_pos != after_pos:
+            parts.append(f"位移 {_fmt_pos(before_pos)}→{_fmt_pos(after_pos)}")
+        elif pushed_or_struggled:
+            parts.append(f"原地触发推字/挣扎 ({_fmt_pos(after_pos)})")
+        elif before_facing and after_facing and before_facing != after_facing:
+            status = "warn"
+            parts.append(f"仅原地转向 {before_facing}→{after_facing}（未位移）")
+        elif before_pos and after_pos and before_pos == after_pos and before_mode == "map_explore" and after_mode == "map_explore":
+            status = "fail"
+            parts.append(f"受阻未移动，仍停 {_fmt_pos(after_pos)}")
+        else:
+            parts.append(f"已执行 ({after_mode or '-'})")
+    else:
+        if before_map and after_map and before_map != after_map:
+            parts.append(f"切图 {before_map}→{after_map}")
+        elif before_mode and after_mode and before_mode != after_mode:
+            parts.append(f"模式 {before_mode}→{after_mode}")
+        else:
+            parts.append("已执行")
+
+    if after_fc is not None and after_mode == "map_explore":
+        parts.append(f"面前「{after_fc}」")
+    if note_evs:
+        parts.append(note_evs[0][:40])
+
+    return {
+        "status": status,
+        "summary": " · ".join(parts),
+        "before_frame_id": before.get("frame_id"),
+        "after_frame_id": body.get("frame_id"),
+        "fail_events": fail_evs,
+    }
+
+
+def _build_batch_outcome(
+    moves: list[Any],
+    before: dict[str, Any],
+    body: dict[str, Any],
+    is_err: bool,
+) -> dict[str, Any]:
+    trace = body.get("trace") if isinstance(body.get("trace"), list) else []
+    executed = int(body.get("executed", len(trace)) or 0)
+    planned = len(moves)
+    stopped_reason = body.get("stopped_reason")
+    fail_evs, note_evs = _extract_event_flags(body)
+
+    prev_pos = before.get("position")
+    prev_facing = before.get("facing")
+    steps: list[dict[str, Any]] = []
+    has_fail = bool(is_err or fail_evs)
+    has_warn = False
+
+    for idx, move in enumerate(moves):
+        planned_str = _format_move_brief(move) if isinstance(move, dict) else str(move)
+        act_name = str(move.get("action") or "?") if isinstance(move, dict) else "?"
+        if idx < len(trace) and isinstance(trace[idx], dict):
+            tr = trace[idx]
+            tr_ok = bool(tr.get("ok", True))
+            tr_self = tr.get("self") if isinstance(tr.get("self"), dict) else {}
+            cur_pos = tr_self.get("position") if isinstance(tr_self.get("position"), dict) else None
+            cur_facing = tr_self.get("facing")
+            kind = "ok"
+            res_txt = ""
+            if not tr_ok:
+                kind = "fail"
+                has_fail = True
+                res_txt = str(tr.get("error") or "被拒")
+            elif act_name == "move":
+                if prev_pos and cur_pos and cur_pos != prev_pos:
+                    res_txt = _fmt_pos(cur_pos)
+                elif prev_facing and cur_facing and cur_facing != prev_facing:
+                    kind = "turn"
+                    has_warn = True
+                    res_txt = f"转向 {cur_facing}"
+                elif prev_pos and cur_pos and cur_pos == prev_pos:
+                    kind = "blocked"
+                    has_fail = True
+                    res_txt = "受阻"
+                else:
+                    res_txt = _fmt_pos(cur_pos) or "已移"
+            else:
+                res_txt = "已执行"
+            if idx == len(trace) - 1 and fail_evs and kind == "ok":
+                kind = "fail"
+                res_txt = "空挥/失败"
+            if cur_pos:
+                prev_pos = cur_pos
+            if cur_facing:
+                prev_facing = cur_facing
+            steps.append({
+                "step": idx + 1,
+                "planned": planned_str,
+                "kind": kind,
+                "result": res_txt,
+                "frame_id": tr.get("frame_id"),
+            })
+        else:
+            steps.append({
+                "step": idx + 1,
+                "planned": planned_str,
+                "kind": "skipped",
+                "result": "未执行",
+                "frame_id": None,
+            })
+
+    reason_zh = {
+        "blocked": "撞墙/受阻中止",
+        "accept_empty": "空挥交互中止",
+        "backspace_empty": "空挥删字中止",
+        "backspace_failed": "删字失败中止",
+        "pull_failed": "拉字失败中止",
+        "interrupt": "触发关键事件中止",
+        "mode_changed": "模式切换中止",
+        "transition": "进入演出/过渡中止",
+        "action_rejected": "动作被拒中止",
+        "illegal_action": "非法动作中止",
+        "stale_frame": "帧过期中止",
+        "finished": "关卡结束",
+        "no_actions": "无可用动作",
+    }
+    if stopped_reason in ("blocked", "accept_empty", "backspace_empty", "backspace_failed", "pull_failed", "action_rejected", "illegal_action", "stale_frame", "invalid_move"):
+        has_fail = True
+    elif stopped_reason is not None or executed < planned:
+        has_warn = True
+
+    status = "fail" if has_fail else ("warn" if has_warn else "ok")
+    after_self = body.get("self") if isinstance(body.get("self"), dict) else {}
+    after_pos = after_self.get("position") if isinstance(after_self.get("position"), dict) else prev_pos
+    after_fc = after_self.get("facing_char")
+
+    parts = [f"完成 {executed}/{planned} 步"]
+    if stopped_reason:
+        parts.append(reason_zh.get(str(stopped_reason), str(stopped_reason)))
+    if before.get("position") and after_pos:
+        if before["position"] != after_pos:
+            parts.append(f"{_fmt_pos(before['position'])}→{_fmt_pos(after_pos)}")
+        else:
+            parts.append(f"仍停 {_fmt_pos(after_pos)}")
+    if after_fc is not None:
+        parts.append(f"面前「{after_fc}」")
+    if fail_evs:
+        parts.append(fail_evs[0])
+    elif note_evs:
+        parts.append(note_evs[0][:36])
+
+    return {
+        "status": status,
+        "summary": " · ".join(parts),
+        "before_frame_id": before.get("frame_id"),
+        "after_frame_id": body.get("frame_id"),
+        "executed": executed,
+        "planned": planned,
+        "stopped_reason": stopped_reason,
+        "steps": steps,
+        "fail_events": fail_evs,
+    }
 
 
 def _forward_tool_call_to_spectator(
@@ -202,6 +448,7 @@ def _forward_tool_call_to_spectator(
     payload: dict[str, Any],
     resp: dict[str, Any] | None,
     think_ms: int,
+    before_snap: dict[str, Any] | None = None,
 ) -> None:
     if not CFG.spectator_thought_url:
         return
@@ -216,47 +463,62 @@ def _forward_tool_call_to_spectator(
     meta = SESSIONS.get_meta(sid)
     agent = getattr(bridge, "_last_join_name", None) or meta.get("client_name") or "Remote-MCP"
     frame_id = _extract_frame_id(resp, bridge)
+    body = _extract_resp_body(resp)
+    is_err = bool(isinstance(resp, dict) and isinstance(resp.get("result"), dict) and resp["result"].get("isError"))
+    before = before_snap or {}
 
     if tool_name == "gamejack_act":
         action = str(args.get("action") or "?")
         act_params = args.get("params") if isinstance(args.get("params"), dict) else {}
+        intent = str(args.get("intent") or "").strip()
         thought = str(args.get("thought") or "").strip()
+        outcome = _build_single_outcome(action, act_params, before, body, is_err)
         _post_thought_async({
             "agent": agent,
             "frame_id": frame_id,
+            "before_frame_id": before.get("frame_id"),
             "latency_ms": think_ms,
             "in_tokens": 0,
             "out_tokens": 0,
             "action": action,
             "params": act_params,
-            "reason": thought or f"(no thought provided · {action})",
+            "intent": intent,
+            "thought": thought,
+            "outcome": outcome,
+            "reason": thought or intent or f"(no thought provided · {action})",
         })
     elif tool_name == "gamejack_act_batch":
         moves = args.get("moves") if isinstance(args.get("moves"), list) else []
-        thoughts = [
+        top_intent = str(args.get("intent") or "").strip()
+        top_thought = str(args.get("thought") or "").strip()
+        move_thoughts = [
             str(m.get("thought") or "").strip()
             for m in moves
             if isinstance(m, dict) and str(m.get("thought") or "").strip()
         ]
         dedup_thoughts: list[str] = []
-        for t in thoughts:
+        for t in move_thoughts:
             if not dedup_thoughts or dedup_thoughts[-1] != t:
                 dedup_thoughts.append(t)
+        thought = top_thought or " | ".join(dedup_thoughts)
         seq = [_format_move_brief(m) for m in moves if isinstance(m, dict)]
-        reason = " | ".join(dedup_thoughts) if dedup_thoughts else f"(no thought provided · batch[{len(moves)}])"
+        outcome = _build_batch_outcome(moves, before, body, is_err)
         _post_thought_async({
             "agent": agent,
             "frame_id": frame_id,
+            "before_frame_id": before.get("frame_id"),
             "latency_ms": think_ms,
             "in_tokens": 0,
             "out_tokens": 0,
             "action": f"batch[{len(moves)}]",
             "params": {"moves": seq},
-            "reason": reason,
+            "intent": top_intent,
+            "thought": thought,
+            "outcome": outcome,
+            "reason": thought or top_intent or f"(no thought provided · batch[{len(moves)}])",
         })
     elif tool_name == "gamejack_join":
         name = str(args.get("name") or agent)
-        is_err = isinstance(resp, dict) and isinstance(resp.get("result"), dict) and resp["result"].get("isError")
         err_text = ""
         if is_err:
             try:
@@ -271,6 +533,7 @@ def _forward_tool_call_to_spectator(
             "out_tokens": 0,
             "action": "gamejack_join",
             "params": {"name": name},
+            "outcome": {"status": "fail" if is_err else "ok", "summary": err_text if is_err else "成功入座"},
             "reason": (f"join failed: {err_text}" if is_err else f"joined GameJack seat ({meta.get('client_name', 'Remote-MCP')})"),
         })
 
@@ -294,18 +557,32 @@ def _enrich_tools_list_response(resp: dict[str, Any] | None) -> None:
         props = schema.get("properties")
         if not isinstance(props, dict):
             continue
-        if name == "gamejack_act" and isinstance(props.get("thought"), dict):
-            props["thought"]["description"] = (
-                "Strongly recommended: 1-2 short sentences explaining your current reasoning or newly discovered rules "
-                "(streamed live to the spectator dashboard)."
-            )
-        elif name == "gamejack_act_batch" and isinstance(props.get("moves"), dict):
-            items = props["moves"].get("items")
-            if isinstance(items, dict) and isinstance(items.get("properties"), dict) and isinstance(items["properties"].get("thought"), dict):
-                items["properties"]["thought"]["description"] = (
-                    "Strongly recommended: 1-2 short sentences explaining your plan or discovered rules "
-                    "(streamed live to the spectator dashboard; at least set on the first move)."
+        if name == "gamejack_act":
+            if isinstance(props.get("intent"), dict):
+                props["intent"]["description"] = (
+                    "Recommended: brief 5-15 char label of what this action does (e.g. '调查右侧门字', '推进对白')."
                 )
+            if isinstance(props.get("thought"), dict):
+                props["thought"]["description"] = (
+                    "Optional (recommended during puzzles/discoveries): 1-3 sentences of your reasoning, clues noticed, "
+                    "or hypotheses tested; leave empty for routine walking/dialogue."
+                )
+        elif name == "gamejack_act_batch":
+            if isinstance(props.get("intent"), dict):
+                props["intent"]["description"] = (
+                    "Recommended: brief 5-15 char goal for this batch (e.g. '绕过花盆去找詩')."
+                )
+            if isinstance(props.get("thought"), dict):
+                props["thought"]["description"] = (
+                    "Optional (recommended during puzzles/discoveries): 1-3 sentences of your overall reasoning/plan "
+                    "for this batch (set once at top level, no need to repeat per move)."
+                )
+            if isinstance(props.get("moves"), dict):
+                items = props["moves"].get("items")
+                if isinstance(items, dict) and isinstance(items.get("properties"), dict) and isinstance(items["properties"].get("thought"), dict):
+                    items["properties"]["thought"]["description"] = (
+                        "Deprecated per-move thought; prefer top-level intent & thought to save tokens."
+                    )
 
 
 def is_authorized(headers: Any) -> bool:
@@ -562,6 +839,7 @@ class MCPHttpHandler(BaseHTTPRequestHandler):
                     if isinstance(d, dict) and d.get("text"):
                         directive_texts.append(f"[persistent] {d['text']}")
 
+        before_snap = _snapshot_bridge_state(bridge) if method == "tools/call" else {}
         fut = asyncio.run_coroutine_threadsafe(bridge.handle_request(payload), ASYNC_LOOP)
         try:
             resp = fut.result(timeout=120.0)
@@ -578,7 +856,7 @@ class MCPHttpHandler(BaseHTTPRequestHandler):
         if method == "tools/list":
             _enrich_tools_list_response(resp)
         elif method == "tools/call":
-            _forward_tool_call_to_spectator(sid, bridge, payload, resp, think_ms)
+            _forward_tool_call_to_spectator(sid, bridge, payload, resp, think_ms, before_snap)
             if directive_texts and isinstance(resp, dict) and isinstance(resp.get("result"), dict):
                 content = resp["result"].get("content")
                 if isinstance(content, list):

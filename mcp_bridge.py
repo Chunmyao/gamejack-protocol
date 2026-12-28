@@ -55,7 +55,10 @@ MCP_INSTRUCTIONS = (
     "gamejack_act_batch (up to 50 steps) instead of single-step round-trips. If a batch stops "
     "early (stopped_reason: transition, interrupt, mode_changed, action_rejected, or finished), "
     "inspect the returned updated state before planning further.\n"
-    "5. Continue playing autonomously across turns and stages without stopping to ask for "
+    "5. When delta_grid is enabled (default), consecutive frames on the same map & viewport "
+    "with <=64 changed cells return world.grid_diff ([{x, y, c}]) instead of world.grid_rows "
+    "to save tokens. Call gamejack_get_state(full_grid=true) whenever you want the full grid.\n"
+    "6. Continue playing autonomously across turns and stages without stopping to ask for "
     "routine confirmation; briefly summarize key decisions in 1-2 sentences."
 )
 
@@ -81,6 +84,10 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "boolean",
                     "description": "Optional compact mode: omit redundant world.entities when world.grid is present to save tokens while still keeping structured self state (default: false).",
                 },
+                "delta_grid": {
+                    "type": "boolean",
+                    "description": "Optional delta grid mode (default: true): on consecutive frames with the same map & viewport and <=64 changed cells, return world.grid_diff ([{x, y, c}]) instead of world.grid_rows to save tokens.",
+                },
                 "seat_token": {
                     "type": "string",
                     "description": "Optional seat_token returned by a previous gamejack_join to reclaim/resume an existing seat after disconnect.",
@@ -97,7 +104,12 @@ TOOLS: list[dict[str, Any]] = [
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {},
+            "properties": {
+                "full_grid": {
+                    "type": "boolean",
+                    "description": "Optional: set true to force returning the full world.grid_rows snapshot instead of world.grid_diff (default: false).",
+                },
+            },
             "additionalProperties": False,
         },
     },
@@ -118,9 +130,13 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "object",
                     "description": "Optional parameters matching the chosen action's params schema.",
                 },
+                "intent": {
+                    "type": "string",
+                    "description": "Optional short action intent (5-15 chars) shown on spectator header.",
+                },
                 "thought": {
                     "type": "string",
-                    "description": "Optional (used on v0.1 broadcast servers only; omitted on v0.2/v0.3 servers to save tokens).",
+                    "description": "Optional reasoning/hypothesis (1-3 sentences, used for spectator telemetry or v0.1 servers).",
                 },
             },
             "required": ["action"],
@@ -155,6 +171,14 @@ TOOLS: list[dict[str, Any]] = [
                         "required": ["action"],
                         "additionalProperties": False,
                     },
+                },
+                "intent": {
+                    "type": "string",
+                    "description": "Optional short batch intent (5-15 chars) summarizing this sequence for spectators.",
+                },
+                "thought": {
+                    "type": "string",
+                    "description": "Optional reasoning/hypothesis (1-3 sentences) behind this batch for spectators.",
                 },
                 "delay_ms": {
                     "type": "integer",
@@ -223,6 +247,11 @@ class GameJackMCPBridge:
         self._last_join_name: str | None = None
         self._last_join_uri: str | None = None
         self._compact: bool = False
+        self._delta_grid: bool = True
+        self._delta_grid_streak: int = 0
+        self._last_sent_grid_rows: list[str] | None = None
+        self._last_sent_grid_key: tuple[Any, ...] | None = None
+        self._last_sent_grid_frame_id: int | None = None
 
     async def _recv_loop(self, ws: ClientConnection) -> None:
         try:
@@ -344,12 +373,66 @@ class GameJackMCPBridge:
                 compact.append({"action": a["action"]})
         return compact
 
+    def _reset_grid_baseline(self) -> None:
+        self._last_sent_grid_rows = None
+        self._last_sent_grid_key = None
+        self._last_sent_grid_frame_id = None
+        self._delta_grid_streak = 0
+
+    def _apply_delta_grid(self, world: dict[str, Any], frame_id: Any, force_full_grid: bool) -> None:
+        cur_rows = world.get("grid_rows")
+        if not isinstance(cur_rows, list) or not cur_rows:
+            self._reset_grid_baseline()
+            return
+        vp = world.get("viewport") if isinstance(world.get("viewport"), dict) else {}
+        gs = world.get("grid_size") if isinstance(world.get("grid_size"), dict) else {}
+        vp_x = int(vp.get("x", 0))
+        vp_y = int(vp.get("y", 0))
+        cur_key = (world.get("map_name"), vp_x, vp_y, gs.get("width"), gs.get("height"))
+        sent_diff = False
+        if (
+            self._delta_grid
+            and not force_full_grid
+            and self._delta_grid_streak < 15
+            and self._last_sent_grid_rows is not None
+            and self._last_sent_grid_key == cur_key
+            and len(cur_rows) == len(self._last_sent_grid_rows)
+        ):
+            diffs: list[dict[str, Any]] = []
+            too_many = False
+            for gy, (cur_line, prev_line) in enumerate(zip(cur_rows, self._last_sent_grid_rows)):
+                if cur_line == prev_line:
+                    continue
+                if len(cur_line) != len(prev_line):
+                    too_many = True
+                    break
+                for gx, (c_ch, p_ch) in enumerate(zip(cur_line, prev_line)):
+                    if c_ch != p_ch:
+                        diffs.append({"x": vp_x + gx, "y": vp_y + gy, "c": c_ch})
+                        if len(diffs) > 64:
+                            too_many = True
+                            break
+                if too_many:
+                    break
+            if not too_many:
+                world.pop("grid_rows", None)
+                world["grid_diff"] = diffs
+                world["grid_diff_base_frame"] = self._last_sent_grid_frame_id
+                self._delta_grid_streak += 1
+                sent_diff = True
+        if not sent_diff:
+            self._delta_grid_streak = 0
+        self._last_sent_grid_rows = list(cur_rows)
+        self._last_sent_grid_key = cur_key
+        self._last_sent_grid_frame_id = frame_id if isinstance(frame_id, int) else None
+
     def _format_state_payload(
         self,
         extra: dict[str, Any] | None = None,
         *,
         include_recent_events: bool = False,
         drain_unread: bool = False,
+        force_full_grid: bool = False,
     ) -> dict[str, Any]:
         frame = self._latest_frame
         if frame is None:
@@ -367,8 +450,10 @@ class GameJackMCPBridge:
                 for k, v in raw_world.items()
                 if k != "labels" and not (omit_entities and k == "entities")
             }
+            self._apply_delta_grid(world, frame.get("frame_id"), force_full_grid)
         else:
             world = raw_world or {}
+            self._reset_grid_baseline()
 
         last_action = frame.get("last_action")
         if last_action is None and self._is_v02 and self._last_ack is not None:
@@ -494,6 +579,8 @@ class GameJackMCPBridge:
         target_uri = str(args.get("uri") or "").strip() or self.uri
         resume_token = str(args.get("seat_token") or "").strip() or None
         self._compact = bool(args.get("compact", False))
+        self._delta_grid = bool(args.get("delta_grid", True))
+        self._reset_grid_baseline()
         self._last_join_name = name
         self._last_join_uri = target_uri
         self._last_error = None
@@ -543,9 +630,10 @@ class GameJackMCPBridge:
             if timed_out:
                 extra["waiting_for_opponent"] = True
 
-        return False, self._format_state_payload(extra, drain_unread=True)
+        return False, self._format_state_payload(extra, drain_unread=True, force_full_grid=True)
 
-    async def tool_get_state(self) -> tuple[bool, dict[str, Any]]:
+    async def tool_get_state(self, args: dict[str, Any] | None = None) -> tuple[bool, dict[str, Any]]:
+        force_full = bool((args or {}).get("full_grid", False))
         reconn_err = await self._ensure_connected()
         if reconn_err is not None and self._latest_frame is None:
             return True, {"error": reconn_err}
@@ -553,6 +641,7 @@ class GameJackMCPBridge:
             return False, self._format_state_payload(
                 {"connected": False, "stale": True, "disconnect_error": reconn_err},
                 include_recent_events=True,
+                force_full_grid=force_full,
             )
         if (
             self._ws is not None
@@ -569,7 +658,7 @@ class GameJackMCPBridge:
                 await self._wait_for_frame(after_seq=seq_before, timeout=1.5)
             except Exception:
                 pass
-        return False, self._format_state_payload(include_recent_events=True)
+        return False, self._format_state_payload(drain_unread=True, force_full_grid=force_full)
 
     async def _send_single_action(
         self,
@@ -675,6 +764,7 @@ class GameJackMCPBridge:
 
         trace: list[dict[str, Any]] = []
         stopped_reason: str | None = None
+        stuck_streak = 0
         for idx, move in enumerate(moves):
             cur = self._latest_frame
             if cur is None:
@@ -707,11 +797,26 @@ class GameJackMCPBridge:
                 stopped_reason = "mode_changed"
                 break
 
+            prev_mode = cur_world.get("mode")
+            cur_pub = (cur.get("self") or {}).get("public") or {}
+            prev_pos = cur_pub.get("position") if isinstance(cur_pub, dict) else None
+            prev_facing = cur_pub.get("facing") if isinstance(cur_pub, dict) else None
             ok, frame, err = await self._send_single_action(
                 action_name, params, move.get("thought")
             )
             if err is not None:
                 return True, {"error": err, "executed": len(trace), "trace": trace}
+            if (
+                not ok
+                and isinstance(self._last_ack, dict)
+                and self._last_ack.get("error") == "stale_frame"
+                and ((self._latest_frame or {}).get("world") or {}).get("mode") == prev_mode
+            ):
+                ok, frame, err = await self._send_single_action(
+                    action_name, params, move.get("thought")
+                )
+                if err is not None:
+                    return True, {"error": err, "executed": len(trace), "trace": trace}
 
             step_entry: dict[str, Any] = {
                 "step": idx + 1,
@@ -739,15 +844,60 @@ class GameJackMCPBridge:
                 if timed_out or reason != "player_busy":
                     stopped_reason = "transition"
                     break
+            frame_evs = (frame or {}).get("events") or []
             if ok and any(
                 isinstance(ev, dict) and ev.get("urgency") == "interrupt"
-                for ev in ((frame or {}).get("events") or [])
+                for ev in frame_evs
             ):
                 stopped_reason = "interrupt"
                 break
+            if ok:
+                fail_ev_kind = next(
+                    (
+                        str(ev.get("kind"))
+                        for ev in frame_evs
+                        if isinstance(ev, dict)
+                        and ev.get("kind") in ("accept_empty", "backspace_empty", "backspace_failed", "pull_failed")
+                    ),
+                    None,
+                )
+                if fail_ev_kind is not None:
+                    stopped_reason = fail_ev_kind
+                    break
             if not ok or frame_world.get("status") == "finished":
-                stopped_reason = "action_rejected" if not ok else "finished"
+                if not ok:
+                    ack_err = self._last_ack.get("error") if isinstance(self._last_ack, dict) else None
+                    stopped_reason = str(ack_err) if ack_err else "action_rejected"
+                else:
+                    stopped_reason = "finished"
                 break
+            if (
+                action_name == "move"
+                and prev_mode == "map_explore"
+                and ((frame or {}).get("world") or {}).get("mode") == "map_explore"
+                and prev_pos is not None
+                and prev_facing is not None
+                and params.get("direction") == prev_facing
+            ):
+                after_pub = ((frame or {}).get("self") or {}).get("public") or {}
+                after_pos = after_pub.get("position") if isinstance(after_pub, dict) else None
+                pushed_or_struggled = any(
+                    isinstance(ev, dict) and ev.get("kind") in ("word_pushed", "struggled")
+                    for ev in frame_evs
+                )
+                if after_pos == prev_pos and not pushed_or_struggled:
+                    stuck_streak += 1
+                    has_blocked_ev = any(
+                        isinstance(ev, dict) and ev.get("kind") == "move_blocked"
+                        for ev in frame_evs
+                    )
+                    if has_blocked_ev or stuck_streak >= 2:
+                        stopped_reason = "blocked"
+                        break
+                else:
+                    stuck_streak = 0
+            else:
+                stuck_streak = 0
             if delay_ms > 0 and idx < len(moves) - 1:
                 await asyncio.sleep(delay_ms / 1000.0)
 
@@ -776,6 +926,7 @@ class GameJackMCPBridge:
         self._seat_id = None
         self._last_join_uri = None
         self._closed = True
+        self._reset_grid_baseline()
         return False, {"left": True, "uri": self.uri}
 
     async def handle_request(self, req: dict[str, Any]) -> dict[str, Any] | None:
@@ -814,7 +965,7 @@ class GameJackMCPBridge:
             if tool_name == "gamejack_join":
                 is_err, body = await self.tool_join(tool_args)
             elif tool_name == "gamejack_get_state":
-                is_err, body = await self.tool_get_state()
+                is_err, body = await self.tool_get_state(tool_args)
             elif tool_name == "gamejack_act":
                 is_err, body = await self.tool_act(tool_args)
             elif tool_name == "gamejack_act_batch":
