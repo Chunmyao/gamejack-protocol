@@ -1,7 +1,7 @@
 {
   "type": "frame",
   "v": "0.5",
-  "frame": 12,
+  "seq": 12,
   "turn_timeout_ms": 30000,
   "summary": "Your turn.",
   "self": {
@@ -17,7 +17,7 @@
     "step_gated": true,
     "step_duration_ms": 250,
     "game_time_ms": 1500,
-    "base_frame": 11,
+    "base_seq": 11,
     "grid_diff": [{ "x": 3, "y": 4, "c": "d" }]
   },
   "events": [
@@ -39,7 +39,7 @@
         "indices": { "type": "int[]", "min_items": 1, "max_items": 2, "item_min": 0, "item_max": 2 },
         "target": {
           "type": "object",
-          "fields": {
+          "properties": {
             "x": { "type": "int", "min": 0 },
             "y": { "type": "int", "min": 0 }
           }

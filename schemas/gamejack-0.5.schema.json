@@ -7,7 +7,7 @@
     { "$ref": "#/$defs/join" },
     { "$ref": "#/$defs/joined" },
     { "$ref": "#/$defs/frame" },
-    { "$ref": "#/$defs/act" },
+    { "$ref": "#/$defs/action" },
     { "$ref": "#/$defs/ack" },
     { "$ref": "#/$defs/error" },
     { "$ref": "#/$defs/sync" },
@@ -97,7 +97,7 @@
     },
     "joined": {
       "type": "object",
-      "required": ["type", "v", "seat", "token"],
+      "required": ["type", "v"],
       "properties": {
         "type": { "const": "joined" },
         "v": { "$ref": "#/$defs/version" },
@@ -107,7 +107,18 @@
         "view": { "$ref": "#/$defs/spectator_view" },
         "rules": { "type": "string" },
         "capabilities": { "$ref": "#/$defs/capabilities" }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "not": {
+              "properties": { "role": { "const": "spectator" } },
+              "required": ["role"]
+            }
+          },
+          "then": { "required": ["seat", "token"] }
+        }
+      ]
     },
     "event": {
       "type": "object",
@@ -154,11 +165,11 @@
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["type", "fields"],
+          "required": ["type", "properties"],
           "properties": {
             "type": { "const": "object" },
             "optional": { "type": "boolean" },
-            "fields": {
+            "properties": {
               "type": "object",
               "additionalProperties": { "$ref": "#/$defs/primitive_param_spec" }
             }
@@ -183,11 +194,11 @@
     },
     "frame": {
       "type": "object",
-      "required": ["type", "frame", "self", "world", "actions"],
+      "required": ["type", "seq", "self", "world", "actions"],
       "properties": {
         "type": { "const": "frame" },
         "v": { "$ref": "#/$defs/version" },
-        "frame": { "type": "integer", "minimum": 0 },
+        "seq": { "type": "integer", "minimum": 0 },
         "turn_timeout_ms": { "type": "integer", "minimum": 1 },
         "summary": { "type": "string" },
         "role": { "$ref": "#/$defs/role" },
@@ -212,7 +223,7 @@
             "game_time_ms": { "type": "integer", "minimum": 0 },
             "stale": { "type": "boolean" },
             "transition_reason": { "type": "string", "minLength": 1 },
-            "base_frame": { "type": "integer", "minimum": 0 },
+            "base_seq": { "type": "integer", "minimum": 0 },
             "grid_diff": {
               "type": "array",
               "items": { "$ref": "#/$defs/grid_diff_cell" }
@@ -250,16 +261,16 @@
         ]
       }
     },
-    "act": {
+    "action": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "token", "id", "frame", "action"],
+      "required": ["type", "token", "id", "seq", "name"],
       "properties": {
-        "type": { "const": "act" },
+        "type": { "const": "action" },
         "token": { "type": "string", "minLength": 1 },
         "id": { "type": "string", "minLength": 1 },
-        "frame": { "type": "integer", "minimum": 0 },
-        "action": { "type": "string", "minLength": 1 },
+        "seq": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string", "minLength": 1 },
         "params": { "type": "object", "default": {} }
       }
     },
@@ -273,7 +284,7 @@
         "code": { "$ref": "#/$defs/error_code" },
         "message": { "type": "string" },
         "duplicate": { "type": "boolean" },
-        "settled_frame": { "type": "integer", "minimum": 0 },
+        "settled_seq": { "type": "integer", "minimum": 0 },
         "feedback": { "$ref": "#/$defs/action_feedback" },
         "actions": {
           "type": "array",

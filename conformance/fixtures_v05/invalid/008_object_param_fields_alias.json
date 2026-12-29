@@ -1,6 +1,6 @@
 {
   "type": "frame",
-  "frame": 1,
+  "seq": 1,
   "self": { "seat": "player_1" },
   "world": { "status": "playing" },
   "actions": [
@@ -9,7 +9,7 @@
       "params": {
         "target": {
           "type": "object",
-          "properties": {
+          "fields": {
             "x": { "type": "int" }
           }
         }

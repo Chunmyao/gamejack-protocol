@@ -1,6 +1,6 @@
 {
   "type": "frame",
-  "frame": 1,
+  "seq": 1,
   "seed": 123,
   "self": { "seat": "player_1" },
   "world": { "status": "playing" },

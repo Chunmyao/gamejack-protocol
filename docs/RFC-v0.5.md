@@ -12,34 +12,34 @@
 
 本草案将 v0.4 演进过程中积累的同义词、双别名和前缀冗余一次收敛，目标是一套可直接冻结到 `v1.0` 的极简契约：
 
-1. **一词一意**：座位统一 `seat`，凭证统一 `token`，帧号统一 `frame`。
-2. **去冗余前缀**：`semantic_frame` → `frame`，`semantic_action` → `act`，`available_actions` → `actions`。
-3. **构词对称**：`join`/`joined`、`act`/`ack`；旁观并入 `join` + `role: "spectator"`。
+1. **一词一意**：信封座位统一 `seat`（游戏层轮到谁行动由游戏在 `world` 自定，如 `active_seat` / `turn_seat`），凭证统一 `token`，帧序号统一 `seq`（消除 `type:"frame"` 与键名自指）。
+2. **去冗余前缀**：`semantic_frame` → `frame`，`semantic_action` → `action`，`available_actions` → `actions`。
+3. **构词对称**：`join`/`joined`、`action`/`ack`；旁观并入 `join` + `role: "spectator"`。
 4. **统一错误结构**：所有错误（含连接级 `error` 与动作级 `ack`）统一使用 `code` + `message`。
 5. **单位与布尔统一**：时间统一 `_ms`，布尔统一去 `is_`（`realtime`、`step_gated`、`stale`）。
 6. **高频缺省沉默**：默认可省略 `v`（推帧）、`role`、`private`、`public`、`events`、`urgency`、`trust`、`params`、`destructive`。
-7. **消除双别名**：`object` 参数仅保留 `fields`（移除 `properties`）；移除旧 `transitioning` 与 `"turned"`。
+7. **消除双别名**：`object` 参数统一使用 JSON Schema 通用键名 `properties`（移除 `fields`）；移除旧 `transitioning` 与 `"turned"`。
 
 ### v0.4 → v0.5 字段对照表
 
 | 类别 | v0.4 | v0.5 | 说明 |
 | :--- | :--- | :--- | :--- |
 | 版本键 | `protocol` | `v` | 1-Token 短词；`frame` 中可省略 |
-| 握手旁观 | `spectate` / `spectating` | `join` / `joined` + `role: "spectator"` | 移除平行握手消息 |
+| 握手旁观 | `spectate` / `spectating` | `join` / `joined` + `role: "spectator"` | 移除平行握手；旁观者 `joined` 无需 `seat`/`token` |
 | 凭证 | `seat_token` / `spectator_token` | `token` | 全协议统一 |
-| 座位 | `seat_id` / `self.id` / `active_seat` | `seat` | 全协议统一 |
+| 信封座位 | `seat_id` / `self.id` | `seat` | 信封统一（`world` 内回合归属由游戏层自定） |
 | 规则 | `rules_summary` | `rules` | 仅在 `joined` 中下发一次 |
 | 推帧消息 | `semantic_frame` | `frame` | 极简帧仅 5 个必填字段 |
-| 帧号 | `frame_id` / `settled_frame_id` / `grid_diff_base_frame` | `frame` / `settled_frame` / `base_frame` | 统一后缀 |
+| 帧序号 | `frame_id` / `settled_frame_id` / `grid_diff_base_frame` | `seq` / `settled_seq` / `base_seq` | 行业通用，避免与 `type:"frame"` 自指 |
 | 超时 | `turn_timeout_sec` | `turn_timeout_ms` | 时间单位统一毫秒 |
 | 摘要 | `summary_text` | `summary` | 去除冗余后缀 |
 | 动作表 | `available_actions[].action` | `actions[].name` | 避免外内层重复 `action` |
-| 动作消息 | `semantic_action` + `action_id` | `act` + `id` | 短词对齐 |
+| 动作消息 | `semantic_action` + `action_id` + `action` | `action` + `id` + `name` | 调用侧 `name` 与 `actions[].name` 完全同名 |
 | 回执消息 | `action_ack` + `action_id` | `ack` + `id` | 短词对齐 |
 | 错误字段 | `error` + `detail` | `code` + `message` | 不再与 `type: "error"` 撞车 |
 | 拉帧消息 | `get_state` | `sync` | 同步语义更清晰 |
 | 布尔与枚举 | `is_realtime` / `triggered_cutscene` / `turned` | `realtime` / `transitioning` / `applied` | 移除 `is_` 与特化枚举 |
-| Object 参数 | `fields` / `properties` | `fields` | 仅保留单一规范键 |
+| Object 参数 | `fields` / `properties` | `properties` | 仅保留 JSON Schema 行业规范键 |
 
 ---
 
@@ -60,6 +60,12 @@ WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再�
 ```json
 { "type": "join", "v": "0.5", "role": "spectator", "view": "public" }
 ```
+
+```json
+{ "type": "joined", "v": "0.5", "role": "spectator", "view": "public" }
+```
+
+玩家入座响应（`role` 为 `"player"` 或省略时 **MUST** 包含 `seat` 与 `token`）：
 
 ```json
 {
@@ -85,7 +91,7 @@ WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再�
 ```json
 {
   "type": "frame",
-  "frame": 1,
+  "seq": 1,
   "self": { "seat": "player_1" },
   "world": { "status": "playing" },
   "actions": [{ "name": "pass" }]
@@ -97,7 +103,7 @@ WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再�
 ```json
 {
   "type": "frame",
-  "frame": 12,
+  "seq": 12,
   "turn_timeout_ms": 30000,
   "self": {
     "seat": "player_1",
@@ -111,7 +117,9 @@ WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再�
     "realtime": true,
     "step_gated": true,
     "step_duration_ms": 250,
-    "game_time_ms": 1500
+    "game_time_ms": 1500,
+    "base_seq": 11,
+    "grid_diff": [{ "x": 3, "y": 4, "c": "d" }]
   },
   "events": [
     { "text": "Player 2 drew a card." },
@@ -123,7 +131,14 @@ WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再�
       "label": "Play cards",
       "desc": "Pick 1 to 2 card indices.",
       "params": {
-        "indices": { "type": "int[]", "min_items": 1, "max_items": 2, "item_min": 0, "item_max": 2 }
+        "indices": { "type": "int[]", "min_items": 1, "max_items": 2, "item_min": 0, "item_max": 2 },
+        "target": {
+          "type": "object",
+          "properties": {
+            "x": { "type": "int", "min": 0 },
+            "y": { "type": "int", "min": 0 }
+          }
+        }
       }
     }
   ]
@@ -133,13 +148,13 @@ WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再�
 - `frame` **MUST NOT** 在任意嵌套层级包含 `seed` 或 `thought`，也 **MUST NOT** 包含顶层 `rules`。
 - `events[].trust` 为 `"player_speech"` 时 **MUST** 包含 `from`。
 
-#### `act`
+#### `action`
 
 ```json
-{ "type": "act", "token": "tok_a1b2c3", "id": "act_001", "frame": 12, "action": "pass" }
+{ "type": "action", "token": "tok_a1b2c3", "id": "act_001", "seq": 12, "name": "pass" }
 ```
 
-- `act` **MUST NOT** 包含未知字段（`additionalProperties: false`）。
+- `action` **MUST NOT** 包含未知字段（`additionalProperties: false`）。
 
 #### `ack`
 
@@ -150,7 +165,7 @@ WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再�
   "type": "ack",
   "id": "act_001",
   "ok": true,
-  "settled_frame": 13,
+  "settled_seq": 13,
   "feedback": { "outcome": "applied", "reason": "passed", "summary": "Turn passed." }
 }
 ```
@@ -163,7 +178,7 @@ WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再�
   "id": "act_002",
   "ok": false,
   "code": "stale_frame",
-  "message": "Expected frame 13, got 12"
+  "message": "Expected seq 13, got 12"
 }
 ```
 
@@ -199,7 +214,7 @@ WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再�
 | `events[].urgency` | `"normal"` |
 | `events[].trust` | `"system"` |
 | `actions[].destructive` | `false` |
-| `actions[].params` / `act.params` | `{}` |
+| `actions[].params` / `action.params` | `{}` |
 
 ---
 
