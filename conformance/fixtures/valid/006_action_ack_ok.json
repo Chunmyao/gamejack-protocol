@@ -1,0 +1,11 @@
+{
+  "type": "action_ack",
+  "action_id": "act_001",
+  "ok": true,
+  "settled_frame_id": 13,
+  "feedback": {
+    "outcome": "applied",
+    "reason": "cards_played",
+    "summary": "Played 2 card(s)."
+  }
+}

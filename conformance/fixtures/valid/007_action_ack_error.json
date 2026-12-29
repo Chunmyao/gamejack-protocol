@@ -1,0 +1,7 @@
+{
+  "type": "action_ack",
+  "action_id": "act_002",
+  "ok": false,
+  "error": "stale_frame",
+  "detail": "Expected frame_id 14, got 12"
+}

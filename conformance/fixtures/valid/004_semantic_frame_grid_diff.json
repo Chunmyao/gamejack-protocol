@@ -1,0 +1,26 @@
+{
+  "type": "semantic_frame",
+  "protocol": "0.4",
+  "frame_id": 2,
+  "self": {
+    "id": "player_1",
+    "private": { "stamina": 268 },
+    "public": { "name": "Farmer" }
+  },
+  "world": {
+    "status": "playing",
+    "location": "Farm",
+    "grid_diff_base_frame": 1,
+    "grid_diff": [
+      { "x": 8, "y": 7, "c": "," }
+    ]
+  },
+  "events": [],
+  "available_actions": [
+    {
+      "action": "use_tool",
+      "label": "Use tool",
+      "params": {}
+    }
+  ]
+}

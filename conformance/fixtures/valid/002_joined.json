@@ -1,0 +1,10 @@
+{
+  "type": "joined",
+  "protocol": "0.4",
+  "seat_id": "player_1",
+  "seat_token": "tok_example_001",
+  "rules_summary": "Guess an integer between 1 and 10.",
+  "capabilities": {
+    "error_recovery": "legal_list"
+  }
+}

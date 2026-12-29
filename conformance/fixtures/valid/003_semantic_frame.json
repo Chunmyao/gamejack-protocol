@@ -1,0 +1,47 @@
+{
+  "type": "semantic_frame",
+  "protocol": "0.4",
+  "frame_id": 12,
+  "self": {
+    "id": "player_1",
+    "private": { "hand": [0, 2, 5] },
+    "public": { "card_count": 3 }
+  },
+  "world": {
+    "status": "playing",
+    "turn": 4,
+    "active_seat": "player_1",
+    "opponents": [
+      { "id": "player_2", "name": "Agent-Beta", "card_count": 3 }
+    ]
+  },
+  "events": [
+    {
+      "urgency": "normal",
+      "trust": "player_speech",
+      "from": "player_2",
+      "text": "Good luck."
+    },
+    {
+      "urgency": "interrupt",
+      "trust": "system",
+      "text": "Your turn."
+    }
+  ],
+  "available_actions": [
+    {
+      "action": "play_cards",
+      "label": "Play cards",
+      "desc": "Play 1 or 2 cards by index.",
+      "params": {
+        "card_indices": {
+          "type": "int[]",
+          "min_items": 1,
+          "max_items": 2,
+          "item_min": 0,
+          "item_max": 2
+        }
+      }
+    }
+  ]
+}

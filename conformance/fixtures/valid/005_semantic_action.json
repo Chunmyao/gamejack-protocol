@@ -1,0 +1,10 @@
+{
+  "type": "semantic_action",
+  "seat_token": "tok_example_001",
+  "action_id": "act_001",
+  "frame_id": 12,
+  "action": "play_cards",
+  "params": {
+    "card_indices": [0, 2]
+  }
+}

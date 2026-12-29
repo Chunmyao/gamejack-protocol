@@ -1,0 +1,12 @@
+{
+  "type": "semantic_frame",
+  "protocol": "0.4",
+  "frame_id": 1,
+  "self": { "id": "player_1", "private": {}, "public": {} },
+  "world": {
+    "status": "playing",
+    "step_gated": true
+  },
+  "events": [],
+  "available_actions": []
+}

@@ -1,0 +1,10 @@
+{
+  "type": "semantic_frame",
+  "protocol": "0.4",
+  "frame_id": 1,
+  "seed": 42,
+  "self": { "id": "player_1", "private": {}, "public": {} },
+  "world": { "status": "playing" },
+  "events": [],
+  "available_actions": []
+}
