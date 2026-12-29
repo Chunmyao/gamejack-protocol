@@ -243,8 +243,8 @@
 ```
 
 - **动作幂等性**：网络抖动导致同一 `action_id` 重复到达时，服务端**仅执行一次**，后续重复请求**直接返回原始回执（完整保留原 `ok` 与结果字段）并附加 `"duplicate": true` 标记**，不触发重复出招，也不误判为失败。
-- **异步过渡提示（`transitioning`，可选，v0.3+）**：当动作已被游戏引擎受理、但目标界面/脚本正处于过场动画或淡出阶段尚未切帧时，服务端可在成功回执中附带 `"transitioning": true`，提示客户端等待下一帧而非误判失败重发。
-- **结算帧与机读反馈（`settled_frame_id` / `feedback`，可选，v0.4）**：服务端可在成功回执中返回 `settled_frame_id`（严格对应本次动作结算结果所在的 `semantic_frame.frame_id`）及结构化 `feedback` 对象（`outcome`: `"applied" | "turned" | "blocked" | "no_effect" | "triggered_cutscene"`；可选 `reason` 短因码与 `summary` 简短可读描述）。
+- **异步过渡提示（`transitioning`，v0.3 兼容字段）**：早期用于提示动作已受理但处于过场淡出阶段；**v0.4+ 新实现推荐**改用下方的 `feedback.outcome: "triggered_cutscene"`（配合下一帧的 `world.stale: true` 与 `world.transition_reason`），避免在多个字段间重复表达过渡状态。
+- **结算帧与机读反馈（`settled_frame_id` / `feedback`，可选，v0.4）**：服务端可在成功回执中返回 `settled_frame_id`（严格对应本次动作结算结果所在的 `semantic_frame.frame_id`）及结构化 `feedback` 对象（通用 4 态 `outcome`: `"applied" | "blocked" | "no_effect" | "triggered_cutscene"`；可选 `reason` 短因码与 `summary` 简短可读描述）。`"turned"` 仅为 v0.4 向后兼容保留，新适配器推荐改用 `"applied"` + `reason: "facing_changed"`。
 
 ```json
 {
@@ -283,20 +283,22 @@
 4. **紧急度分级**
    - `urgency` 严格限定为三种取值：`interrupt`、`normal`、`background`，用于控制语音打断与事件唤醒。
    - 通用 AI 客户端仅在 `available_actions` 非空（或需要响应的 `interrupt` 场景）时唤醒决策；非视觉外壳在新帧含 `interrupt` 时打断上一帧未播报完的旧语音，但按顺序播报同帧内事件。
-5. **动画语义等价（Animation-to-Semantics Parity，实时/动画驱动场景）**
+> **核心 vs. 可选扩展分层说明**：以下 **1–4 项** 为所有游戏必须遵守的核心协议约束；**5–7 项** 为按游戏类型启用的可选扩展或游戏层推荐约定，简单回合制游戏无需实现，也不得因此增加额外字段开销。
+
+5. **动画语义等价（Animation-to-Semantics Parity，实时/动画驱动场景推荐约定）**
    - 凡是游戏通过视觉动画（如升起、缩回、闪烁蓄力、传送带滚动）向人类传达“即将发生的变化”与趋势的机制，适配器不应将其压缩为静态布尔值。
-   - 推荐为动态实体输出语义阶段 `anim_phase`（如 `"rising"` / `"retracting"` / `"charging"` / `"active"` / `"idle"`）与归一化进度 `anim_progress`（`0.0..1.0`），并在场景存在可见整体运动时输出 `world.environment_motion`（如 `{"arena_scroll": "down", "standing_player_drift_relative_to_screen": "up", "active": true}`），同时严禁直接泄漏底层引擎的内部剪辑名或资源名。
-6. **实时步进与异步过渡扩展（Realtime, Step-Gated & Async Transitions，v0.3，完全向后兼容 v0.2）**
+   - 推荐为动态实体输出语义阶段 `anim_phase`（如 `"rising"` / `"retracting"` / `"charging"` / `"active"` / `"idle"`）与归一化进度 `anim_progress`（`0.0..1.0`）；整体场景滚动等表现（如示例中的 `world.environment_motion`）属于**动作/弹幕类游戏的游戏层推荐约定**（详见 `docs/adapter-best-practices.md`），不作为核心信封必填/通用字段，同时严禁直接泄漏底层引擎的内部剪辑名或资源名。
+6. **实时步进与异步过渡扩展（Realtime, Step-Gated & Async Transitions，v0.3 可选扩展，完全向后兼容 v0.2）**
    - **步进模式（Step-Gated Mode）**：面向高频实时动作/弹幕关卡，当远程 AI 往返延迟（如 1–3 秒）远大于游戏内反应窗口时，适配器可提供可选的步进模式：AI 思考期间暂停仿真时间，收到动作（含可选 `wait` 原地等待一拍）后推进固定游戏时间片 `step_duration_ms` 再冻结并推送下一帧。帧内通过 `world.is_realtime: true`、`world.step_gated: true`、`world.step_duration_ms` 向客户端声明。
-   - **游戏内缩放时钟**：实时场景除墙钟 `world.frame_time_ms` 外，应提供随暂停冻结、随步进精确递增的 `world.game_time_ms` 与关卡内相对时钟 `world.level_time_ms`，供客户端计算相位周期并识别关卡重置。
+   - **游戏内缩放时钟**：实时场景除墙钟 `world.frame_time_ms` 外，可提供随暂停冻结、随步进精确递增的 `world.game_time_ms` 供客户端计算相位周期；`world.level_time_ms` 属于**关卡型动作游戏的推荐游戏层约定**，不要求其他类型游戏实现。
    - **过渡期保护、`stale` 与 `wait` 通用语义**：短暂不可操作状态（实时切关 `mode: "transition"` 或回合制/演出型游戏的等待动画期）应标明 `world.stale: true` 与 `world.transition_reason`（必要时暴露显式 `wait` 动作替代客户端盲等）；步进模式下在过渡间隙严禁暗中结算非预期伤害，且恢复可操作的首帧应立即复冻；若某瞬间处于极短致命判定窗口（如 20ms 触发器），应在冻结前短暂放行结算完毕再推帧。
-   - **区域危险物与三态倒计时**：范围型危险物（行/列/光束/区域）不得仅上报单点锚坐标，必须显式声明覆盖范围（如 `span: "full_row" | "full_column"`、`affected_row` / `affected_column`）及三态生命周期 `state: "telegraph" | "active" | "retracting"`；`telegraph` 阶段应附带 `ms_until_active`，`retracting`（已爆发消散）不得误标为 `telegraph`。
+   - **区域危险物与三态倒计时（游戏层推荐约定）**：`area_hazard`（`span: "full_row" | "full_column"`、`affected_row` / `affected_column`、`state: "telegraph" | "active" | "retracting"`、`ms_until_active`）属于**动作/弹幕类游戏的游戏层推荐命名**，详见 `docs/adapter-best-practices.md`；核心协议不要求非弹幕游戏携带此类字段。
    - **叠层实体与按需拉帧**：当多个实体同格重叠时，除主网格字符外应使用独立叠层数组或 `overlapped_by` 字段保持信息完整；服务端可支持可选的 `{"type": "get_state", "seat_token": "..."}` 消息按需返回最新帧。
-7. **受控多模态、结算屏障、错误恢复与增量网格扩展（v0.4，完全向后兼容 v0.2 / v0.3）**
-   - **受控多模态附件（`world.assets` / `get_asset` / `asset_data`）**：`semantic_frame` 禁止内联 Base64 素材，只允许在 `world.assets` 中声明当前对人类玩家可见的轻量 `asset_ref`（必填 `asset_id`、`kind`、`mime`、`alt`）。客户端按需发送 `get_asset` 请求，服务端返回 `asset_data`（Base64 + 可选 `sha256`）或标准错误（`asset_not_found` / `asset_not_visible` / `asset_too_large`）。
+7. **受控多模态、结算屏障、错误恢复与增量网格扩展（v0.4 可选扩展，完全向后兼容 v0.2 / v0.3）**
+   - **受控多模态附件（`world.assets` / `get_asset` / `asset_data`，可选实验扩展）**：`semantic_frame` 禁止内联 Base64 素材，只允许在 `world.assets` 中声明当前对人类玩家可见的轻量 `asset_ref`（必填 `asset_id`、`kind`、`mime`、`alt`）。客户端按需发送 `get_asset` 请求，服务端返回 `asset_data`（Base64 + 可选 `sha256`）或标准错误（`asset_not_found` / `asset_not_visible` / `asset_too_large`）。*注：截至 v0.4 尚未有商业 Mod 实机使用该通道，在获得真实需求验证前不继续扩展对称的 `put_asset`。*
    - **Action Settle Barrier（推荐行为）**：实时引擎 Mod 注入动作后，建议在动作未结算前抑制中间帧推送，待动画/冷却结束且连续稳定后再广播最新帧，并在 `action_ack` 中携带 `settled_frame_id` 与 `feedback`。
    - **错误恢复模式声明（`joined.capabilities.error_recovery`，可选）**：服务端可在 `joined` 握手响应中声明 `capabilities.error_recovery`（取值 `"legal_list"` / `"stop"` / `"silent"`）；`"legal_list"` 模式下，因 `illegal_action` / `invalid_params` 拒收的 `action_ack` 附带当前座位的 `available_actions`（严禁泄露其他座位动作），详见 `docs/RFC-v0.4-error-recovery.md`。
-   - **增量网格（`world.grid_diff`）**：字符/瓦片网格游戏在地图与视口不变且变化格数较小（建议 `<= 64` 或不超过总格数的 15%）时，可下发 `grid_diff` 与 `grid_diff_base_frame` 替代全量 `grid_rows`；`get_state` 支持可选 `full_grid: true` 强制拉取全量快照。
+   - **增量网格（`world.grid_diff`，可选大网格压缩扩展）**：字符/瓦片网格游戏在地图与视口不变且变化格数较小（建议 `<= 64` 或不超过总格数的 15%）时，可下发 `grid_diff` 与 `grid_diff_base_frame` 替代全量 `grid_rows`；`get_state` 支持可选 `full_grid: true` 强制拉取全量快照。*实测提示：在中小网格（如 `17×13`）上，`grid_legend` 与重复 `available_actions.desc` 等静态元数据往往主导整帧体积；优先将静态图例放在 `joined` 中一次性下发，收益通常高于单压网格。*
 
 ---
 

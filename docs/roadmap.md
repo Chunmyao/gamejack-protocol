@@ -14,6 +14,7 @@
   2. **扩展能力稀疏可选**：同主版本新增字段一律可选、旧端可静默忽略；高成本能力默认关闭、按需启用。
   3. **实战验证先于定稿**：跨多款游戏反复撞墙的共性需求才升格进规范；未验证的假设停留在 RFC 或适配器最佳实践。
   4. **实验命名隔离**：正式纳入规范前，避免占用协议信封顶层字段。
+- **v0.4 瘦身与分层复盘（2026-12-29）**：经 4 款商业游戏 Mod（Helltaker / 酒鬼女神 / 文字游戏 / 星露谷）验证后，明确将核心收敛在 7 项经实战检验的支柱（信封+严格帧号/幂等、座位硬隔离、安全默认值、动态动作表+`error_recovery`、Action Settle Barrier、`trust`/`urgency`、Step-Gated 步进）；`area_hazard` / `environment_motion` / `level_time_ms` 归位为游戏层推荐约定；`transitioning` 与 `"turned"` 仅为向后兼容保留（新实现改用 `feedback.outcome` 通用 4 态）；`world.grid_diff` 定位为可选大网格压缩扩展；`get_asset` / `put_asset` 在出现真实多模态需求前不再扩展。
 
 ---
 
@@ -40,6 +41,8 @@
 | :--- | :--- | :--- |
 | 可选协议扩展 | **`asset` 上传（双向多模态）** | 现仅支持 `get_asset` 下发。待有首个真实需求游戏时，再作为 v0.5 可选扩展引入。 |
 | 可选协议扩展 | **握手可选 `capabilities` 与二进制编码预留** | 方便客户端一次握手得知服务端启用的可选扩展；为未来 `encoding: "json" \| "msgpack"`（WebSocket Binary Frame）预留平滑升级位。 |
+| 可选协议扩展 | **静态元数据去重**（`joined.static_context` / 动作表复用） | 解决中小网格 `grid_diff` 收益被每帧重复下发的 `grid_legend` 与 `available_actions.desc` 稀释的问题（星露谷实测整帧仅省 ~6%，网格本身省 ~84%）。 |
+| 可选协议扩展 | **多 Agent 唤醒门控**（`wake_reason`） | 可选取值 `"turn" \| "mentioned" \| "interrupt" \| "passive"`，避免多人频道每次无关发言/走动都唤醒全部 LLM（参考 GABP `attention` 与多座位并发成本需求）。 |
 | 最佳实践 | **长文本 / 代码脚本提交范式** | 现有 `params` 的 `string` 类型已可表达，用于宏观动作与“AI 写高频脚本”迭代，无需新增协议类型。 |
 | 客户端增强 | **客户端分层记忆** | 零改 GJ 协议：主槽仅保留最新 1 帧快照（覆盖旧帧）+ 近期少量增量 `events` + 本地历史帧仓库（JSONL/SQLite，供 AI 按需检索复盘），解决长局与实盘追踪的上下文膨胀。 |
 | 工程收口 | **抽公共包 / 引擎复制模板**（`builtin_ai_driver` + 指挥台） | 延后至接入第 4 款游戏或完成外部盲测后再抽离，避免过早锁死未定型接口。 |
