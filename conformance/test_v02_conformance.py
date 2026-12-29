@@ -51,6 +51,12 @@ GAME_SPECIFIC_CLIENT_TOKENS = (
     "glitter",
     "entry_draft",
     "fell_into_pit",
+    "推字",
+    "删字",
+    "拉字",
+    "word_pushed",
+    "backspace_empty",
+    "pull_failed",
 )
 
 
@@ -477,6 +483,15 @@ async def test_4_reconnect_takeover() -> None:
 
 
 async def test_5_spectator_views_seed_and_replay_anti_leak() -> None:
+    # 0. Secure-by-default check: unconfigured server MUST reject omniscient spectating.
+    async with running_wumpus_server(seed=504) as (_default_srv, _default_game, default_uri):
+        async with websockets.connect(default_uri, proxy=None) as ws_unauth:
+            await ws_unauth.send(
+                json.dumps({"type": "spectate", "protocol": "0.2", "spectator_view": "omniscient"})
+            )
+            err_default = json.loads(await ws_unauth.recv())
+            assert err_default["type"] == "error" and err_default["error"] == "spectator_view_denied", err_default
+
     async with running_wumpus_server(
         seed=505,
         allowed_spectator_views={"public", "omniscient"},
@@ -664,8 +679,8 @@ def test_7_a11y_parser_and_zero_if_source_scan() -> None:
     assert parse_param_input("a,c", str_arr_spec) == (True, ["a", "c"], "")
     assert parse_param_input("z", str_arr_spec)[0] is False
 
-    # Zero game-specific identifiers in universal clients
-    for filename in ("ai_driver.py", "a11y_shell.py", "web_console.html", "mcp_bridge.py"):
+    # Zero game-specific identifiers in universal clients & HTTP gateway
+    for filename in ("ai_driver.py", "a11y_shell.py", "web_console.html", "mcp_bridge.py", "mcp_http_gateway.py"):
         text = (ROOT / filename).read_text(encoding="utf-8").lower()
         for token in GAME_SPECIFIC_CLIENT_TOKENS:
             assert token not in text, f"Client '{filename}' violated zero-if rule by referencing '{token}'!"

@@ -52,6 +52,7 @@ def _walk_keys(obj: Any) -> set[str]:
 async def running_splendor_server(
     seed: int = 777,
     max_turns: int = 200,
+    spectator_tokens: dict[str, str] | None = None,
 ) -> AsyncIterator[tuple[GameJackServer, SplendorGameAdapter, str]]:
     game = SplendorGameAdapter(num_players=2, seed=seed, max_turns=max_turns)
     server = GameJackServer(
@@ -59,6 +60,7 @@ async def running_splendor_server(
         port=0,
         game=game,
         protocol_version="0.2",
+        spectator_tokens=spectator_tokens,
     )
     await server.start()
     uri = f"ws://127.0.0.1:{server.bound_port}"
@@ -205,17 +207,20 @@ async def test_1_compound_actions_errors_and_idempotency() -> None:
 
 
 async def test_2_blind_reserve_privacy_and_replay_guard() -> None:
-    async with running_splendor_server(seed=702) as (_srv, game, uri):
+    async with running_splendor_server(
+        seed=702,
+        spectator_tokens={"pub_tok": "public", "god_tok": "omniscient"},
+    ) as (_srv, game, uri):
         async with (
             websockets.connect(uri, proxy=None) as ws_pub,
             websockets.connect(uri, proxy=None) as ws_god,
             websockets.connect(uri, proxy=None) as ws1,
             websockets.connect(uri, proxy=None) as ws2,
         ):
-            await ws_pub.send(json.dumps({"type": "spectate", "protocol": "0.2", "spectator_view": "public"}))
+            await ws_pub.send(json.dumps({"type": "spectate", "protocol": "0.2", "spectator_view": "public", "spectator_token": "pub_tok"}))
             assert json.loads(await ws_pub.recv())["spectator_view"] == "public"
 
-            await ws_god.send(json.dumps({"type": "spectate", "protocol": "0.2", "spectator_view": "omniscient"}))
+            await ws_god.send(json.dumps({"type": "spectate", "protocol": "0.2", "spectator_view": "omniscient", "spectator_token": "god_tok"}))
             assert json.loads(await ws_god.recv())["spectator_view"] == "omniscient"
 
             await ws1.send(json.dumps({"type": "join", "protocol": "0.2", "name": "P1"}))
@@ -330,7 +335,7 @@ async def test_3_two_zero_if_ai_drivers_full_match() -> None:
 
 
 def test_4_zero_if_client_source_scan() -> None:
-    for filename in ("ai_driver.py", "a11y_shell.py", "mcp_bridge.py", "web_console.html"):
+    for filename in ("ai_driver.py", "a11y_shell.py", "mcp_bridge.py", "mcp_http_gateway.py", "web_console.html"):
         text = (ROOT / filename).read_text(encoding="utf-8").lower()
         for token in SPLENDOR_CLIENT_FORBIDDEN_TOKENS:
             assert token not in text, f"Client '{filename}' referenced game-specific term '{token}'!"

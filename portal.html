@@ -1072,7 +1072,7 @@
           stopBtn.className = "btn sm danger";
           stopBtn.textContent = "停止";
           stopBtn.addEventListener("click", async () => {
-            await fetch("/api/agents/stop", {
+            await apiFetch("/api/agents/stop", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ agent_id: a.id })
@@ -1110,9 +1110,16 @@
         $("mcpPromptBox").textContent = prompts[g] || prompts.elite_poker || "";
       }
 
+      const HUB_TOKEN = document.querySelector('meta[name="gj-hub-token"]')?.content || "";
+      function apiFetch(url, opts = {}) {
+        const headers = Object.assign({}, opts.headers || {});
+        if (HUB_TOKEN) headers["X-GJ-Token"] = HUB_TOKEN;
+        return fetch(url, Object.assign({}, opts, { headers }));
+      }
+
       async function refreshStatus() {
         try {
-          const resp = await fetch("/api/status", { cache: "no-store" });
+          const resp = await apiFetch("/api/status", { cache: "no-store" });
           const data = await resp.json();
           if (!data.ok) return;
           state.status = data;
@@ -1139,7 +1146,7 @@
 
       async function loadMcpConfig() {
         try {
-          const resp = await fetch("/api/config/mcp", { cache: "no-store" });
+          const resp = await apiFetch("/api/config/mcp", { cache: "no-store" });
           const data = await resp.json();
           if (!data.ok) return;
           state.mcp = data;
@@ -1197,7 +1204,7 @@
             base_url: baseUrlInput.value.trim(),
             save_env: $("saveEnv").checked
           };
-          const resp = await fetch("/api/agents/spawn", {
+          const resp = await apiFetch("/api/agents/spawn", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(payload)
@@ -1227,7 +1234,7 @@
               openai_model: modelInput.value.trim(),
               openai_base_url: baseUrlInput.value.trim()
             };
-        const resp = await fetch("/api/env/save", {
+        const resp = await apiFetch("/api/env/save", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload)
@@ -1243,7 +1250,7 @@
 
       // Stop all agents
       $("stopAllAgentsBtn").addEventListener("click", async () => {
-        await fetch("/api/agents/stop", {
+        await apiFetch("/api/agents/stop", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ all: true })
@@ -1257,7 +1264,7 @@
         switchGameBtn.disabled = true;
         switchGameBtn.textContent = "启动中...";
         try {
-          const resp = await fetch("/api/game/start", {
+          const resp = await apiFetch("/api/game/start", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ game: gameSelect.value })
@@ -1307,7 +1314,7 @@
         shutdownDialog.returnValue = "";
         if (choice !== "confirm") return;
         try {
-          await fetch("/api/shutdown", {
+          await apiFetch("/api/shutdown", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({})

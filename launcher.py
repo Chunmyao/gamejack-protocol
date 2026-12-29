@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import argparse
 import collections
+import hmac
 import json
 import logging
 import os
+import secrets
 import signal
 import socket
 import subprocess
@@ -214,6 +216,7 @@ class GameJackHub:
         self.ep_be_port = ep_be_port
         self.ep_fe_port = ep_fe_port
         self.auto_start = auto_start
+        self.api_token: str = secrets.token_urlsafe(32)
 
         self._lock = threading.Lock()
         self._active_game: str | None = None
@@ -287,7 +290,7 @@ class GameJackHub:
             or os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1"),
         }
 
-    def save_env_config(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def save_env_config(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         updates: dict[str, str] = {}
         mapping = {
             "gemini_api_key": "GEMINI_API_KEY",
@@ -300,9 +303,20 @@ class GameJackHub:
             val = payload.get(field_name)
             if isinstance(val, str) and val.strip():
                 updates[env_key] = val.strip()
+        if "OPENAI_BASE_URL" in updates and "OPENAI_API_KEY" not in updates:
+            file_env = _load_env_file()
+            saved_base = (
+                file_env.get("OPENAI_BASE_URL")
+                or os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
+            ).strip()
+            if updates["OPENAI_BASE_URL"].rstrip("/") != saved_base.rstrip("/"):
+                return 400, {
+                    "ok": False,
+                    "error": "修改 openai_base_url 时必须同时提供 openai_api_key，禁止将已保存的密钥配给新地址。",
+                }
         if updates:
             _save_env_file(updates)
-        return {"ok": True, "env": self.get_env_summary()}
+        return 200, {"ok": True, "env": self.get_env_summary()}
 
     def get_status(self) -> dict[str, Any]:
         with self._lock:
@@ -580,12 +594,18 @@ class GameJackHub:
                     env_updates["GEMINI_API_KEY"] = api_key
                 env_updates["GEMINI_MODEL"] = effective_model
         else:
-            resolved_key = api_key or file_env.get("OPENAI_API_KEY") or os.environ.get("OPENAI_API_KEY", "").strip()
-            resolved_base = (
-                base_url
-                or file_env.get("OPENAI_BASE_URL")
+            saved_base = (
+                file_env.get("OPENAI_BASE_URL")
                 or os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
-            )
+            ).strip()
+            # Security: never send a locally stored API key to a caller-supplied custom base_url.
+            if base_url and base_url.rstrip("/") != saved_base.rstrip("/") and not api_key:
+                return 400, {
+                    "ok": False,
+                    "error": "指定自定义 base_url 时必须显式提供 api_key，禁止复用本地已保存的密钥。",
+                }
+            resolved_key = api_key or file_env.get("OPENAI_API_KEY") or os.environ.get("OPENAI_API_KEY", "").strip()
+            resolved_base = base_url or saved_base
             if not resolved_key:
                 return 400, {"ok": False, "error": "请填写 OpenAI 兼容 API Key（本地 Ollama 可随意填如 ollama）。"}
             effective_model = model or file_env.get("OPENAI_MODEL") or os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
@@ -667,14 +687,47 @@ class GameJackHub:
                 except (UnicodeDecodeError, json.JSONDecodeError):
                     return None
 
+            def _validate_host_and_origin(self) -> tuple[bool, str]:
+                allowed_hosts = {"127.0.0.1", "localhost", "::1"}
+                host_hdr = (self.headers.get("Host") or "").strip()
+                if host_hdr:
+                    parsed_host = urllib.parse.urlparse(f"http://{host_hdr}")
+                    if (parsed_host.hostname or "").lower() not in allowed_hosts:
+                        return False, "不允许的 Host 头。"
+                origin_hdr = (self.headers.get("Origin") or "").strip()
+                if origin_hdr:
+                    parsed_origin = urllib.parse.urlparse(origin_hdr)
+                    if (
+                        parsed_origin.scheme != "http"
+                        or (parsed_origin.hostname or "").lower() not in allowed_hosts
+                        or parsed_origin.port != hub.bound_port
+                    ):
+                        return False, "不允许的跨域 Origin。"
+                return True, ""
+
+            def _check_api_token(self) -> bool:
+                provided = (self.headers.get("X-GJ-Token") or "").strip()
+                return bool(provided) and hmac.compare_digest(provided, hub.api_token)
+
             def do_GET(self) -> None:  # noqa: N802
+                ok_ho, err_ho = self._validate_host_and_origin()
+                if not ok_ho:
+                    self._send_json(403, {"ok": False, "error": err_ho})
+                    return
+
                 parsed = urllib.parse.urlparse(self.path)
                 path = parsed.path
                 if path in ("/", "/index.html", "/portal.html"):
                     if not PORTAL_HTML_PATH.is_file():
                         self.send_error(404, "portal.html not found")
                         return
-                    body = PORTAL_HTML_PATH.read_bytes()
+                    html_text = PORTAL_HTML_PATH.read_text(encoding="utf-8")
+                    meta_tag = f'<meta name="gj-hub-token" content="{hub.api_token}" />'
+                    if "</head>" in html_text:
+                        html_text = html_text.replace("</head>", f"  {meta_tag}\n</head>", 1)
+                    else:
+                        html_text = meta_tag + "\n" + html_text
+                    body = html_text.encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "text/html; charset=utf-8")
                     self.send_header("Cache-Control", "no-store")
@@ -682,13 +735,31 @@ class GameJackHub:
                     self.end_headers()
                     self.wfile.write(body)
                 elif path == "/api/status":
+                    if not self._check_api_token():
+                        self._send_json(401, {"ok": False, "error": "缺少或无效的 X-GJ-Token。"})
+                        return
                     self._send_json(200, hub.get_status())
                 elif path == "/api/config/mcp":
+                    if not self._check_api_token():
+                        self._send_json(401, {"ok": False, "error": "缺少或无效的 X-GJ-Token。"})
+                        return
                     self._send_json(200, hub.get_mcp_config())
                 else:
                     self._send_json(404, {"ok": False, "error": "Not found"})
 
             def do_POST(self) -> None:  # noqa: N802
+                ok_ho, err_ho = self._validate_host_and_origin()
+                if not ok_ho:
+                    self._send_json(403, {"ok": False, "error": err_ho})
+                    return
+                if not self._check_api_token():
+                    self._send_json(401, {"ok": False, "error": "缺少或无效的 X-GJ-Token。"})
+                    return
+                ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                if ctype != "application/json":
+                    self._send_json(415, {"ok": False, "error": "Content-Type 必须为 application/json。"})
+                    return
+
                 parsed = urllib.parse.urlparse(self.path)
                 path = parsed.path
                 body = self._read_json_body()
@@ -712,7 +783,8 @@ class GameJackHub:
                     )
                     self._send_json(200, resp)
                 elif path == "/api/env/save":
-                    self._send_json(200, hub.save_env_config(body))
+                    code, resp = hub.save_env_config(body)
+                    self._send_json(code, resp)
                 elif path == "/api/shutdown":
                     self._send_json(200, {"ok": True, "msg": "正在关闭全部服务..."})
                     threading.Thread(target=hub.shutdown_async, daemon=True).start()

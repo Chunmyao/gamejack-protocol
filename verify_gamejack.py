@@ -12,6 +12,7 @@ import json
 import os
 import random
 import sys
+import urllib.error
 import urllib.request
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -33,8 +34,17 @@ ALLOWED_URGENCIES = {"interrupt", "normal", "background"}
 async def running_server(
     initial_dice: int = 5,
     game: Any | None = None,
+    allowed_spectator_views: set[str] | None = None,
+    spectator_tokens: dict[str, str] | None = None,
 ) -> AsyncIterator[tuple[GameJackServer, str]]:
-    server = GameJackServer(host="127.0.0.1", port=0, initial_dice=initial_dice, game=game)
+    server = GameJackServer(
+        host="127.0.0.1",
+        port=0,
+        initial_dice=initial_dice,
+        game=game,
+        allowed_spectator_views=allowed_spectator_views,
+        spectator_tokens=spectator_tokens,
+    )
     await server.start()
     uri = f"ws://127.0.0.1:{server.bound_port}"
     try:
@@ -375,10 +385,10 @@ async def test_5_zero_edit_2048_adapter() -> None:
 async def test_6_spectator_mode() -> None:
     """Read-only spectator mode receives live sanitized frames and cannot submit actions."""
     adapter = Game2048Adapter(goal=2048)
-    async with running_server(game=adapter) as (_server, uri):
+    async with running_server(game=adapter, allowed_spectator_views={"public", "omniscient"}) as (_server, uri):
         received: list[dict[str, Any]] = []
         async with websockets.connect(uri, proxy=None) as spec_ws:
-            await spec_ws.send(json.dumps({"type": "spectate", "name": "Watcher"}))
+            await spec_ws.send(json.dumps({"type": "spectate", "name": "Watcher", "spectator_view": "omniscient"}))
             ack = json.loads(await spec_ws.recv())
             assert ack["type"] == "spectating", f"Expected spectating, got {ack}"
             assert ack["role"] == "spectator"
@@ -435,14 +445,23 @@ async def test_6_spectator_mode() -> None:
 
     # B. Privacy guarantee: in 2-player Liar's Dice, player_1's thought MUST go to
     # spectators ONLY and MUST NEVER appear in player_2's raw JSON.
+    # Default server MUST reject unauthenticated omniscient spectator on hidden-info Liar's Dice
+    async with running_server(initial_dice=5) as (_default_srv, default_uri):
+        async with websockets.connect(default_uri, proxy=None) as unauth_ws:
+            await unauth_ws.send(json.dumps({"type": "spectate", "name": "Sneaky", "spectator_view": "omniscient"}))
+            deny = json.loads(await unauth_ws.recv())
+            assert deny["type"] == "error" and deny["error"] == "spectator_view_denied", deny
+
     secret_thought = "秘密思考：我手里全是6"
-    async with running_server(initial_dice=5) as (_server, uri):
+    async with running_server(initial_dice=5, spectator_tokens={"god_tok": "omniscient"}) as (_server, uri):
         async with (
             websockets.connect(uri, proxy=None) as spec_ws,
             websockets.connect(uri, proxy=None) as ws1,
             websockets.connect(uri, proxy=None) as ws2,
         ):
-            await spec_ws.send(json.dumps({"type": "spectate", "name": "Watcher"}))
+            await spec_ws.send(
+                json.dumps({"type": "spectate", "name": "Watcher", "spectator_view": "omniscient", "spectator_token": "god_tok"})
+            )
             spec_ack = json.loads(await spec_ws.recv())
             assert spec_ack["type"] == "spectating"
 
@@ -1096,28 +1115,67 @@ async def test_10_launcher_hub_api() -> None:
         hub.start_background()
         base = f"http://127.0.0.1:{hub.bound_port}"
 
-        def _http_get(path: str) -> tuple[int, str]:
+        def _http_get(path: str, *, headers: dict[str, str] | None = None) -> tuple[int, str]:
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            with opener.open(f"{base}{path}", timeout=5) as resp:
-                return resp.status, resp.read().decode("utf-8")
+            req = urllib.request.Request(f"{base}{path}", headers=headers or {}, method="GET")
+            try:
+                with opener.open(req, timeout=5) as resp:
+                    return resp.status, resp.read().decode("utf-8")
+            except urllib.error.HTTPError as exc:
+                return exc.code, exc.read().decode("utf-8")
 
-        def _http_post(path: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        def _http_post(
+            path: str,
+            payload: dict[str, Any],
+            *,
+            headers: dict[str, str] | None = None,
+            raw_body: bytes | None = None,
+        ) -> tuple[int, dict[str, Any]]:
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            req_headers = {"Content-Type": "application/json", "X-GJ-Token": hub.api_token}
+            if headers is not None:
+                req_headers = headers
             req = urllib.request.Request(
                 f"{base}{path}",
-                data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
+                data=raw_body if raw_body is not None else json.dumps(payload).encode("utf-8"),
+                headers=req_headers,
                 method="POST",
             )
-            with opener.open(req, timeout=5) as resp:
-                return resp.status, json.loads(resp.read().decode("utf-8"))
+            try:
+                with opener.open(req, timeout=5) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                return exc.code, json.loads(exc.read().decode("utf-8"))
 
+        auth_hdr = {"X-GJ-Token": hub.api_token}
         try:
             code, html = await asyncio.to_thread(_http_get, "/")
             assert code == 200
             assert "人类入口" in html and "Agent 入口" in html and "保留入口" in html
+            assert hub.api_token in html
 
-            code, status_raw = await asyncio.to_thread(_http_get, "/api/status")
+            # Security regressions: missing token (401), evil Origin (403), non-JSON Content-Type (415), custom base_url without key (400)
+            c_unauth, _ = await asyncio.to_thread(_http_get, "/api/status")
+            assert c_unauth == 401, f"Expected 401 without token, got {c_unauth}"
+            c_origin, _ = await asyncio.to_thread(
+                _http_get, "/api/status", headers={"X-GJ-Token": hub.api_token, "Origin": "https://evil.example"}
+            )
+            assert c_origin == 403, f"Expected 403 for cross-origin, got {c_origin}"
+            c_ctype, _ = await asyncio.to_thread(
+                _http_post,
+                "/api/agents/spawn",
+                {"mode": "mock"},
+                headers={"Content-Type": "text/plain", "X-GJ-Token": hub.api_token},
+            )
+            assert c_ctype == 415, f"Expected 415 for non-JSON Content-Type, got {c_ctype}"
+            c_exfil, exfil_resp = await asyncio.to_thread(
+                _http_post,
+                "/api/agents/spawn",
+                {"mode": "openai", "base_url": "https://evil.example/v1", "uri": gj_uri},
+            )
+            assert c_exfil == 400 and exfil_resp["ok"] is False, (c_exfil, exfil_resp)
+
+            code, status_raw = await asyncio.to_thread(_http_get, "/api/status", headers=auth_hdr)
             assert code == 200
             status = json.loads(status_raw)
             assert status["ok"] is True
@@ -1125,7 +1183,7 @@ async def test_10_launcher_hub_api() -> None:
             assert "OPENAI_API_KEY" not in status_raw
             assert "has_gemini_key" in status["env"]
 
-            code, mcp_raw = await asyncio.to_thread(_http_get, "/api/config/mcp")
+            code, mcp_raw = await asyncio.to_thread(_http_get, "/api/config/mcp", headers=auth_hdr)
             assert code == 200
             mcp_cfg = json.loads(mcp_raw)
             assert "mcp_bridge.py" in mcp_cfg["generic_json"]

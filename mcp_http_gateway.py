@@ -250,8 +250,6 @@ def _snapshot_bridge_state(bridge: GameJackMCPBridge) -> dict[str, Any]:
         "map_name": world.get("map_name"),
         "position": dict(pub["position"]) if isinstance(pub.get("position"), dict) else None,
         "facing": pub.get("facing"),
-        "facing_char": pub.get("facing_char"),
-        "pulling": pub.get("pulling"),
     }
 
 
@@ -299,7 +297,20 @@ def _extract_event_flags(body: dict[str, Any]) -> tuple[list[str], list[str]]:
         ev_list = []
     fails: list[str] = []
     notes: list[str] = []
-    fail_markers = ("accept_empty", "backspace_empty", "backspace_failed", "pull_failed", "move_blocked", "交互无反应", "挥剑删字无目标", "删字失败", "拉字失败", "移动受阻", "地图边界", "不可见阻挡")
+    fb = body.get("feedback")
+    if isinstance(fb, dict) and fb.get("ok") is False:
+        fb_msg = str(fb.get("message") or fb.get("code") or "action_failed").strip()
+        if fb_msg:
+            fails.append(fb_msg)
+    fail_markers = (
+        "action_rejected",
+        "illegal_action",
+        "invalid_params",
+        "stale_frame",
+        "not_your_turn",
+        "seat_invalid",
+        "move_blocked",
+    )
     for ev in ev_list:
         s = str(ev).strip()
         if not s:
@@ -322,7 +333,6 @@ def _build_single_outcome(
     after_world = body.get("world") if isinstance(body.get("world"), dict) else {}
     after_pos = after_self.get("position") if isinstance(after_self.get("position"), dict) else None
     after_facing = after_self.get("facing")
-    after_fc = after_self.get("facing_char")
     after_mode = after_world.get("mode")
     after_map = after_world.get("map_name")
     before_pos = before.get("position")
@@ -346,15 +356,14 @@ def _build_single_outcome(
         status = "fail"
         parts.append(fail_evs[0])
     elif action == "move":
-        pushed_or_struggled = any(("推动了文字" in n or "挣扎" in n) for n in note_evs)
         if before_pos and after_pos and before_pos != after_pos:
             parts.append(f"位移 {_fmt_pos(before_pos)}→{_fmt_pos(after_pos)}")
-        elif pushed_or_struggled:
-            parts.append(f"原地触发推字/挣扎 ({_fmt_pos(after_pos)})")
+        elif note_evs:
+            parts.append(f"原地触发事件 ({_fmt_pos(after_pos)})")
         elif before_facing and after_facing and before_facing != after_facing:
             status = "warn"
             parts.append(f"仅原地转向 {before_facing}→{after_facing}（未位移）")
-        elif before_pos and after_pos and before_pos == after_pos and before_mode == "map_explore" and after_mode == "map_explore":
+        elif before_pos and after_pos and before_pos == after_pos and before_mode == after_mode:
             status = "fail"
             parts.append(f"受阻未移动，仍停 {_fmt_pos(after_pos)}")
         else:
@@ -367,8 +376,6 @@ def _build_single_outcome(
         else:
             parts.append("已执行")
 
-    if after_fc is not None and after_mode == "map_explore":
-        parts.append(f"面前「{after_fc}」")
     if note_evs:
         parts.append(note_evs[0][:40])
 
@@ -423,8 +430,8 @@ def _build_batch_outcome(
                     has_warn = True
                     res_txt = f"转向 {cur_facing}"
                 elif prev_pos and cur_pos and cur_pos == prev_pos:
-                    if "word_pushed" in tr_evs or "struggled" in tr_evs:
-                        res_txt = "推字" if "word_pushed" in tr_evs else "挣扎"
+                    if tr_evs:
+                        res_txt = str(tr_evs[0])[:24]
                     else:
                         kind = "blocked"
                         has_fail = True
@@ -435,7 +442,7 @@ def _build_batch_outcome(
                 res_txt = "已执行"
             if idx == len(trace) - 1 and fail_evs and kind == "ok":
                 kind = "fail"
-                res_txt = "空挥/失败"
+                res_txt = "执行失败"
             if cur_pos:
                 prev_pos = cur_pos
             if cur_facing:
@@ -457,21 +464,17 @@ def _build_batch_outcome(
             })
 
     reason_zh = {
-        "blocked": "撞墙/受阻中止",
-        "accept_empty": "空挥交互中止",
-        "backspace_empty": "空挥删字中止",
-        "backspace_failed": "删字失败中止",
-        "pull_failed": "拉字失败中止",
+        "blocked": "受阻中止",
         "interrupt": "触发关键事件中止",
         "mode_changed": "模式切换中止",
         "transition": "进入演出/过渡中止",
         "action_rejected": "动作被拒中止",
         "illegal_action": "非法动作中止",
         "stale_frame": "帧过期中止",
-        "finished": "关卡结束",
+        "finished": "对局结束",
         "no_actions": "无可用动作",
     }
-    if stopped_reason in ("blocked", "accept_empty", "backspace_empty", "backspace_failed", "pull_failed", "action_rejected", "illegal_action", "stale_frame", "invalid_move"):
+    if stopped_reason in ("blocked", "action_rejected", "illegal_action", "stale_frame", "invalid_move"):
         has_fail = True
     elif stopped_reason is not None or executed < planned:
         has_warn = True
@@ -479,7 +482,6 @@ def _build_batch_outcome(
     status = "fail" if has_fail else ("warn" if has_warn else "ok")
     after_self = body.get("self") if isinstance(body.get("self"), dict) else {}
     after_pos = after_self.get("position") if isinstance(after_self.get("position"), dict) else prev_pos
-    after_fc = after_self.get("facing_char")
 
     parts = [f"完成 {executed}/{planned} 步"]
     if stopped_reason:
@@ -489,8 +491,6 @@ def _build_batch_outcome(
             parts.append(f"{_fmt_pos(before['position'])}→{_fmt_pos(after_pos)}")
         else:
             parts.append(f"仍停 {_fmt_pos(after_pos)}")
-    if after_fc is not None:
-        parts.append(f"面前「{after_fc}」")
     if fail_evs:
         parts.append(fail_evs[0])
     elif note_evs:

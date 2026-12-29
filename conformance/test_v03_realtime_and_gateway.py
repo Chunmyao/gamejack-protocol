@@ -594,30 +594,31 @@ async def test_6_outcome_string_events_and_batch_push() -> None:
     assert fails == [] and notes == [], f"Expected empty flags for placeholder, got {(fails, notes)}"
 
     fails, notes = gw._extract_event_flags(
-        {"events_safe": "[SYSTEM:BACKGROUND] 向 right 推动了文字\n[SYSTEM:BACKGROUND] 其他提示"}
+        {"events_safe": "[SYSTEM:BACKGROUND] Triggered mechanism\n[SYSTEM:BACKGROUND] Other note"}
     )
-    assert fails == [] and any("推动了文字" in n for n in notes), (fails, notes)
+    assert fails == [] and any("Triggered mechanism" in n for n in notes), (fails, notes)
 
-    before = {"frame_id": 10, "mode": "map_explore", "map_name": "m1", "position": {"x": 5, "y": 5}, "facing": "right"}
-    push_body = {
+    before = {"frame_id": 10, "mode": "explore", "map_name": "m1", "position": {"x": 5, "y": 5}, "facing": "right"}
+    inplace_body = {
         "frame_id": 11,
         "action_accepted": True,
-        "events_safe": "[SYSTEM:BACKGROUND] 向 right 推动了文字",
-        "self": {"position": {"x": 5, "y": 5}, "facing": "right", "facing_char": "門"},
-        "world": {"mode": "map_explore", "map_name": "m1"},
+        "events_safe": "[SYSTEM:BACKGROUND] Triggered mechanism",
+        "self": {"position": {"x": 5, "y": 5}, "facing": "right"},
+        "world": {"mode": "explore", "map_name": "m1"},
     }
-    out_push = gw._build_single_outcome("move", {"direction": "right"}, before, push_body, False)
-    assert out_push["status"] == "ok", f"Push in place should be ok, got {out_push}"
+    out_inplace = gw._build_single_outcome("move", {"direction": "right"}, before, inplace_body, False)
+    assert out_inplace["status"] == "ok", f"In-place event should be ok, got {out_inplace}"
 
     empty_body = {
         "frame_id": 12,
         "action_accepted": True,
-        "events_safe": "[SYSTEM:BACKGROUND] 面前 1 格为空位「＿」，交互无反应",
-        "self": {"position": {"x": 5, "y": 5}, "facing": "right", "facing_char": "＿"},
-        "world": {"mode": "map_explore", "map_name": "m1"},
+        "feedback": {"ok": False, "code": "no_target", "message": "No interactable target"},
+        "events_safe": "",
+        "self": {"position": {"x": 5, "y": 5}, "facing": "right"},
+        "world": {"mode": "explore", "map_name": "m1"},
     }
-    out_empty = gw._build_single_outcome("accept", {}, before, empty_body, False)
-    assert out_empty["status"] == "fail" and out_empty["fail_events"], f"accept_empty should be fail, got {out_empty}"
+    out_empty = gw._build_single_outcome("interact", {}, before, empty_body, False)
+    assert out_empty["status"] == "fail" and out_empty["fail_events"], f"feedback.ok=False should be fail, got {out_empty}"
 
     batch_body = {
         "frame_id": 13,
@@ -628,15 +629,15 @@ async def test_6_outcome_string_events_and_batch_push() -> None:
                 "action": "move",
                 "ok": True,
                 "frame_id": 13,
-                "events": ["word_pushed"],
+                "events": ["mechanism_triggered"],
                 "self": {"position": {"x": 5, "y": 5}, "facing": "right"},
             }
         ],
-        "self": {"position": {"x": 5, "y": 5}, "facing": "right", "facing_char": "門"},
+        "self": {"position": {"x": 5, "y": 5}, "facing": "right"},
     }
     out_batch = gw._build_batch_outcome([{"action": "move", "params": {"direction": "right"}}], before, batch_body, False)
     assert out_batch["status"] == "ok" and out_batch["steps"][0]["kind"] == "ok", out_batch
-    print("[PASS] 6. events_safe 字符串解析与单步/批量推字及空挥结果判定")
+    print("[PASS] 6. events_safe 与 v0.4 feedback 通用单步/批量结果判定")
 
 
 async def test_7_bridge_unsolicited_frame_and_batch_guards() -> None:

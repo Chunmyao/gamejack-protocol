@@ -1,6 +1,6 @@
-# 极简接入指南：把你的游戏接上 GameJack v0.2
+# 极简接入指南：把你的游戏接上 GameJack v0.4
 
-这份指南让你在 **30 分钟内**把一款回合制游戏接进 **GameJack（GJ）v0.2**，并直接白嫖：
+这份指南让你在 **30 分钟内**把一款回合制游戏接进 **GameJack（GJ）v0.4**（向后兼容 v0.2/v0.3），并直接复用：
 - 通用 AI 驱动（Ollama / OpenAI / Gemini / Mock，一行特判不写）
 - 非视觉 / 读屏参考外壳（纯键盘操作）
 - 通用网页调试台（Protocol Inspector）
@@ -26,7 +26,7 @@ from server import GameJackServer
 
 
 class GuessGame:
-    protocol_version = "0.2"
+    protocol_version = "0.4"
     max_players = 1
     rules_summary = "系统随机想了一个 1~10 的整数，你来猜大小直到猜中。"
 
@@ -64,7 +64,7 @@ class GuessGame:
         }]
         return {
             "type": "semantic_frame",
-            "protocol": "0.2",
+            "protocol": "0.4",
             "frame_id": self.frame_ids[seat_id],
             "summary_text": f"已猜 {self.steps} 次 | 状态: {self.status}",
             "self": {"id": seat_id, "private": {}, "public": {"steps": self.steps}},
@@ -102,7 +102,7 @@ class GuessGame:
 
 
 async def main():
-    srv = GameJackServer(host="127.0.0.1", port=8765, game_factory=GuessGame, protocol_version="0.2")
+    srv = GameJackServer(host="127.0.0.1", port=8765, game_factory=GuessGame, protocol_version="0.4")
     await srv.start()
     await asyncio.Future()
 
@@ -117,7 +117,7 @@ if __name__ == "__main__":
 
 ## 三、三步验收
 
-1. **跑黑盒体检仪**（验证你拿到了 GJ v0.2 合格证）：
+1. **跑黑盒体检仪**（验证你拿到了 GJ 协议合格证）：
    ```bash
    .venv/bin/python conformance/check_server.py --uri ws://127.0.0.1:8765 --players 1
    ```
@@ -144,4 +144,4 @@ if __name__ == "__main__":
 3. **回执 `action_ack` + 幂等防重**：每个 `semantic_action` 必回 `action_ack`；重复 `action_id` 只执行一次，返回原回执并附加 `"duplicate": true`；错误码严格限定为 `stale_frame`、`illegal_action`、`invalid_params`、`not_your_turn`、`seat_invalid`。
 4. **观战只读（可选）**：若开放 `spectate(spectator_view="public")`，必须保证无 `god_view`、无暗牌、无 `seed`，且拒绝一切动作消息。
 
-完整消息字段与约束请查阅 [SPEC.md](../SPEC.md) 和 [schemas/gamejack-0.2.schema.json](../schemas/gamejack-0.2.schema.json)。
+完整消息字段与约束请查阅 [SPEC.md](../SPEC.md) 和 [schemas/gamejack-0.3.schema.json](../schemas/gamejack-0.3.schema.json)。

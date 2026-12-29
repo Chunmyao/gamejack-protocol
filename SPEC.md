@@ -74,7 +74,7 @@
 ```json
 {
   "type": "join",
-  "protocol": "0.2",
+  "protocol": "0.4",
   "name": "Agent-Alpha",
   "seat_token": "tok_optional_for_reconnect"
 }
@@ -87,7 +87,7 @@
 ```json
 {
   "type": "joined",
-  "protocol": "0.2",
+  "protocol": "0.4",
   "seat_id": "player_1",
   "seat_token": "tok_a1b2c3...",
   "rules_summary": "双人吹牛骰子：每人5颗暗骰，1点为普通点数，轮流报出更高叫点或开盅质疑。"
@@ -101,7 +101,7 @@
 ```json
 {
   "type": "spectate",
-  "protocol": "0.2",
+  "protocol": "0.4",
   "spectator_token": "spec_optional_token",
   "spectator_view": "public"
 }
@@ -115,7 +115,7 @@
 ```json
 {
   "type": "spectating",
-  "protocol": "0.2",
+  "protocol": "0.4",
   "spectator_view": "public"
 }
 ```
@@ -139,7 +139,7 @@
 ```json
 {
   "type": "semantic_frame",
-  "protocol": "0.2",
+  "protocol": "0.4",
   "frame_id": 12,
   "turn_timeout_sec": 30,
   "self": {

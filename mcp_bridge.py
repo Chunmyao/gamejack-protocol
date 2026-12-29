@@ -961,18 +961,7 @@ class GameJackMCPBridge:
             step_kinds = [
                 str(ev.get("kind"))
                 for ev in step_evs
-                if isinstance(ev, dict)
-                and ev.get("kind") in (
-                    "word_pushed",
-                    "struggled",
-                    "move_blocked",
-                    "accept_empty",
-                    "backspace_empty",
-                    "backspace_failed",
-                    "pull_failed",
-                    "sentence_legal",
-                    "map_changed",
-                )
+                if isinstance(ev, dict) and isinstance(ev.get("kind"), str) and ev.get("kind").strip()
             ]
             if step_kinds:
                 step_entry["events"] = step_kinds
@@ -983,17 +972,9 @@ class GameJackMCPBridge:
                 stopped_reason = "interrupt"
                 break
             if ok:
-                fail_ev_kind = next(
-                    (
-                        str(ev.get("kind"))
-                        for ev in step_evs
-                        if isinstance(ev, dict)
-                        and ev.get("kind") in ("accept_empty", "backspace_empty", "backspace_failed", "pull_failed")
-                    ),
-                    None,
-                )
-                if fail_ev_kind is not None:
-                    stopped_reason = fail_ev_kind
+                frame_fb = (frame or {}).get("feedback")
+                if isinstance(frame_fb, dict) and frame_fb.get("ok") is False:
+                    stopped_reason = str(frame_fb.get("code") or "action_failed")
                     break
             if not ok or frame_world.get("status") == "finished":
                 if not ok:
@@ -1002,26 +983,29 @@ class GameJackMCPBridge:
                 else:
                     stopped_reason = "finished"
                 break
+            cur_mode = ((frame or {}).get("world") or {}).get("mode")
             if (
                 action_name == "move"
-                and prev_mode == "map_explore"
-                and ((frame or {}).get("world") or {}).get("mode") == "map_explore"
+                and prev_mode == cur_mode
                 and prev_pos is not None
                 and prev_facing is not None
                 and params.get("direction") == prev_facing
             ):
                 after_pub = ((frame or {}).get("self") or {}).get("public") or {}
                 after_pos = after_pub.get("position") if isinstance(after_pub, dict) else None
-                pushed_or_struggled = any(
-                    isinstance(ev, dict) and ev.get("kind") in ("word_pushed", "struggled")
+                has_blocked_ev = any(
+                    isinstance(ev, dict) and ev.get("kind") == "move_blocked"
                     for ev in step_evs
                 )
-                if after_pos == prev_pos and not pushed_or_struggled:
+                has_inplace_ev = any(
+                    isinstance(ev, dict)
+                    and isinstance(ev.get("kind"), str)
+                    and ev.get("kind").strip()
+                    and ev.get("kind") != "move_blocked"
+                    for ev in step_evs
+                )
+                if after_pos == prev_pos and not has_inplace_ev:
                     stuck_streak += 1
-                    has_blocked_ev = any(
-                        isinstance(ev, dict) and ev.get("kind") == "move_blocked"
-                        for ev in step_evs
-                    )
                     if has_blocked_ev or stuck_streak >= 2:
                         stopped_reason = "blocked"
                         break

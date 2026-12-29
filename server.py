@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hmac
 import json
 import logging
 import secrets
+import urllib.parse
 from pathlib import Path
 from typing import Any, Callable
 
@@ -62,6 +64,7 @@ class GameJackServer:
         protocol_version: str | None = None,
         allowed_spectator_views: set[str] | None = None,
         spectator_tokens: dict[str, str] | None = None,
+        error_recovery: str | None = None,
     ) -> None:
         self.host = host
         self.port = port
@@ -75,14 +78,21 @@ class GameJackServer:
             if protocol_version is not None
             else str(getattr(self.game, "protocol_version", PROTOCOL_VERSION))
         )
-        self._is_v02: bool = self.protocol_version == "0.2"
-        self.allowed_spectator_views: set[str] = (
-            set(allowed_spectator_views)
-            if allowed_spectator_views is not None
-            else {"public", "omniscient"}
+        self._is_v02: bool = not (
+            self.protocol_version.startswith("0.1") or self.protocol_version == "gamejack/0.1"
         )
         self.spectator_tokens: dict[str, str] | None = (
             dict(spectator_tokens) if spectator_tokens is not None else None
+        )
+        if allowed_spectator_views is not None:
+            self.allowed_spectator_views: set[str] = set(allowed_spectator_views)
+        elif self.spectator_tokens is not None and "omniscient" in self.spectator_tokens.values():
+            self.allowed_spectator_views = {"public", "omniscient"}
+        else:
+            # Secure by default: deny unauthenticated omniscient spectating.
+            self.allowed_spectator_views = {"public"}
+        self.error_recovery: str | None = (
+            error_recovery if error_recovery in ("legal_list", "stop", "silent") else None
         )
         self._lock = asyncio.Lock()
         self._ws_server: Server | None = None
@@ -96,8 +106,18 @@ class GameJackServer:
         self._action_acks: dict[str, dict[str, dict[str, Any]]] = {}
 
     async def _process_request(self, _connection: ServerConnection, request: Any) -> Response | None:
-        """Serve web_console.html on plain HTTP requests to the same port."""
+        """Serve web_console.html on plain HTTP requests and guard WS Origin."""
         if request.headers.get("Upgrade", "").lower() == "websocket":
+            origin = (request.headers.get("Origin") or "").strip()
+            if origin:
+                parsed = urllib.parse.urlparse(origin)
+                if parsed.scheme != "http" or (parsed.hostname or "").lower() not in ("127.0.0.1", "localhost", "::1"):
+                    return Response(
+                        403,
+                        "Forbidden",
+                        Headers([("Content-Type", "text/plain; charset=utf-8")]),
+                        b"Forbidden Origin",
+                    )
             return None
         path = request.path.split("?", 1)[0]
         if path in ("/", "/index.html"):
@@ -364,33 +384,35 @@ class GameJackServer:
 
             if join_msg.get("type") == "spectate":
                 is_spectator = True
-                if self._is_v02:
-                    view = str(join_msg.get("spectator_view") or "public").strip()
-                    if view not in self.allowed_spectator_views:
+                view = str(join_msg.get("spectator_view") or "public").strip()
+                if view not in self.allowed_spectator_views:
+                    await self._send_json(
+                        ws,
+                        {
+                            "type": "error",
+                            "error": "spectator_view_denied",
+                            "detail": f"Unsupported or unauthorized spectator_view: {view!r}",
+                        },
+                    )
+                    return
+                if self.spectator_tokens is not None:
+                    spec_tok = join_msg.get("spectator_token")
+                    granted: str | None = None
+                    if isinstance(spec_tok, str) and spec_tok:
+                        for tok_key, tok_view in self.spectator_tokens.items():
+                            if hmac.compare_digest(spec_tok, tok_key):
+                                granted = tok_view
+                                break
+                    if granted is None or (granted != view and granted != "omniscient"):
                         await self._send_json(
                             ws,
                             {
                                 "type": "error",
                                 "error": "spectator_view_denied",
-                                "detail": f"Unsupported spectator_view: {view!r}",
+                                "detail": "spectator_token is missing or does not permit requested view.",
                             },
                         )
                         return
-                    if self.spectator_tokens is not None:
-                        spec_tok = join_msg.get("spectator_token")
-                        granted = self.spectator_tokens.get(spec_tok) if isinstance(spec_tok, str) else None
-                        if granted is None or (granted != view and granted != "omniscient"):
-                            await self._send_json(
-                                ws,
-                                {
-                                    "type": "error",
-                                    "error": "spectator_view_denied",
-                                    "detail": "spectator_token is missing or does not permit requested view.",
-                                },
-                            )
-                            return
-                else:
-                    view = "omniscient"
 
                 async with self._lock:
                     self._spectators[ws] = {"view": view, "v02": self._is_v02}
@@ -405,15 +427,12 @@ class GameJackServer:
                             "type": "spectating",
                             "protocol": PROTOCOL_VERSION,
                             "role": "spectator",
+                            "spectator_view": view,
                         }
                     )
                     await self._send_json(ws, ack_spec)
                     logger.info("旁观者加入 (%s): %s (当前旁观 %d 人)", view, player_name, len(self._spectators))
-                    cached_spec = (
-                        self._last_spectator_frames.get(view)
-                        if self._is_v02
-                        else self._last_spectator_frame
-                    )
+                    cached_spec = self._last_spectator_frames.get(view)
                     if cached_spec is not None:
                         await self._send_json(ws, cached_spec)
 
@@ -463,6 +482,8 @@ class GameJackServer:
                     rules_summary = getattr(self.game, "rules_summary", None)
                     if isinstance(rules_summary, str) and rules_summary.strip():
                         joined_payload["rules_summary"] = rules_summary
+                    if self.error_recovery:
+                        joined_payload["capabilities"] = {"error_recovery": self.error_recovery}
                     await self._send_json(ws, joined_payload)
                     logger.info("玩家重连成功: %s (已接管会话)", seat_id)
                     if hasattr(self.game, "build_snapshot_frame"):
@@ -498,6 +519,8 @@ class GameJackServer:
                         rules_summary = getattr(self.game, "rules_summary", None)
                         if isinstance(rules_summary, str) and rules_summary.strip():
                             joined_payload["rules_summary"] = rules_summary
+                        if self.error_recovery:
+                            joined_payload["capabilities"] = {"error_recovery": self.error_recovery}
                     await self._send_json(ws, joined_payload)
                     logger.info("玩家加入: %s -> %s", player_name, seat_id)
 
@@ -620,6 +643,10 @@ class GameJackServer:
                                 "error": err_code or "illegal_action",
                                 "detail": detail,
                             }
+                            if self.error_recovery == "legal_list":
+                                last_f = self._last_player_frames.get(seat_id)
+                                if isinstance(last_f, dict):
+                                    ack["legal_actions"] = list(last_f.get("available_actions") or [])
                             self._cache_action_ack(seat_id, action_id, ack)
                             await self._send_json(ws, ack)
                             logger.warning(
@@ -763,7 +790,12 @@ async def _run_cli(
     bb: int = 20,
     players: int = 6,
     match_hands: int = 0,
+    spectator_token: str | None = None,
+    allow_omniscient: bool = False,
+    error_recovery: str | None = None,
 ) -> None:
+    spec_tokens = {spectator_token: "omniscient"} if spectator_token else None
+    allowed_views = {"public", "omniscient"} if (allow_omniscient or spectator_token) else {"public"}
     if game_name == "elite_poker":
         server: Any = ElitePokerGameJackServer(
             host=host,
@@ -779,19 +811,49 @@ async def _run_cli(
         )
     elif game_name == "2048":
         factory: Callable[[], Any] = lambda: Game2048Adapter(goal=goal)
-        server = GameJackServer(host=host, port=port, game_factory=factory)
+        server = GameJackServer(
+            host=host,
+            port=port,
+            game_factory=factory,
+            allowed_spectator_views=allowed_views,
+            spectator_tokens=spec_tokens,
+            error_recovery=error_recovery,
+        )
     elif game_name == "liars_dice":
         factory = lambda: LiarsDiceGame(initial_dice=initial_dice)
-        server = GameJackServer(host=host, port=port, game_factory=factory)
+        server = GameJackServer(
+            host=host,
+            port=port,
+            game_factory=factory,
+            allowed_spectator_views=allowed_views,
+            spectator_tokens=spec_tokens,
+            error_recovery=error_recovery,
+        )
     elif game_name == "wumpus":
         factory = lambda: WumpusDungeonGame(seed=seed)
-        server = GameJackServer(host=host, port=port, game_factory=factory, protocol_version="0.2")
+        server = GameJackServer(
+            host=host,
+            port=port,
+            game_factory=factory,
+            protocol_version="0.2",
+            allowed_spectator_views=allowed_views,
+            spectator_tokens=spec_tokens,
+            error_recovery=error_recovery,
+        )
     elif game_name == "splendor":
         if SplendorGameAdapter is None:
             raise RuntimeError("splendor_adapter 无法加载，请先克隆 Srivar-Burla/splendor 到 third_party/splendor。")
         num_p = min(4, max(2, players))
         factory = lambda: SplendorGameAdapter(num_players=num_p, seed=seed)
-        server = GameJackServer(host=host, port=port, game_factory=factory, protocol_version="0.2")
+        server = GameJackServer(
+            host=host,
+            port=port,
+            game_factory=factory,
+            protocol_version="0.2",
+            allowed_spectator_views=allowed_views,
+            spectator_tokens=spec_tokens,
+            error_recovery=error_recovery,
+        )
     else:
         raise ValueError(f"不支持的游戏: {game_name}")
 
@@ -805,7 +867,7 @@ async def _run_cli(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="GameJack WebSocket Server (v0.1/v0.2)")
+    parser = argparse.ArgumentParser(description="GameJack WebSocket Server (v0.1–v0.4)")
     parser.add_argument(
         "--game",
         choices=["2048", "liars_dice", "elite_poker", "wumpus", "splendor"],
@@ -817,6 +879,22 @@ def main() -> None:
     parser.add_argument("--dice", type=int, default=INITIAL_DICE, help="Initial dice for liars_dice (default: 5)")
     parser.add_argument("--goal", type=int, default=2048, help="Target tile for 2048 (default: 2048)")
     parser.add_argument("--seed", type=int, default=None, help="Optional RNG seed for wumpus dungeon")
+    parser.add_argument(
+        "--spectator-token",
+        default=None,
+        help="Enable omniscient spectator view guarded by this secret token",
+    )
+    parser.add_argument(
+        "--allow-omniscient-spectator",
+        action="store_true",
+        help="Explicitly allow unauthenticated omniscient spectator view (local debug only)",
+    )
+    parser.add_argument(
+        "--error-recovery",
+        choices=["off", "legal_list", "stop", "silent"],
+        default="off",
+        help="v0.4 error_recovery capability advertised in joined handshake",
+    )
     # Elite-Poker bridge options
     parser.add_argument("--elite-url", default="ws://127.0.0.1:3000", help="Upstream Elite-Poker WS URL")
     parser.add_argument("--lobby-name", default="GameJack Table", help="Elite-Poker lobby name to create/join")
@@ -844,6 +922,9 @@ def main() -> None:
                 bb=args.bb,
                 players=args.players,
                 match_hands=args.match_hands,
+                spectator_token=args.spectator_token,
+                allow_omniscient=args.allow_omniscient_spectator,
+                error_recovery=None if args.error_recovery == "off" else args.error_recovery,
             )
         )
     except KeyboardInterrupt:
