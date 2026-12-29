@@ -1,0 +1,7 @@
+{
+  "type": "frame",
+  "frame": 1,
+  "self": { "seat": "player_1" },
+  "world": { "status": "playing" },
+  "actions": [{ "name": "pass" }]
+}

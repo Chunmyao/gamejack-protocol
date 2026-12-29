@@ -1,0 +1,10 @@
+{
+  "type": "frame",
+  "frame": 1,
+  "self": { "seat": "player_1" },
+  "world": { "status": "playing" },
+  "events": [
+    { "trust": "player_speech", "text": "Spoofed without from!" }
+  ],
+  "actions": []
+}

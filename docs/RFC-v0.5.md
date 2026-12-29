@@ -1,213 +1,227 @@
-# RFC: GameJack (GJ) v0.5 — 频道与感知黑雾、动作风险标签、统一能力声明与按需拉取
+# RFC: GameJack (GJ) v0.5 Draft — 统一字段重构与双面分离
 
-- **Status**: Draft（2026-12-29，经 `ax-design-review` 收敛版）
-- **Target Version**: `0.5`（同主版本 `0.x` 严格向后兼容可选扩展；不破坏 `0.2` / `0.3` / `0.4` 客户端与服务端）
-- **Formal Schema**: [`../schemas/gamejack-0.5.schema.json`](../schemas/gamejack-0.5.schema.json)
-- **Supersedes (for channels & fog)**: 从 [`RFC-v0.4-input-channels.md`](RFC-v0.4-input-channels.md) 拆出已定型的频道与感知黑雾部分，避免与尚在观望区的 `event_stream` / `put_asset` / `device_output` 混杂。
-
-> **核心铁律**：协议只管跨实现必须一致的语义与隔离边界，策略与部署不进规范；简单游戏（如《2048》）零额外必填字段、零额外 Token 开销。
-
----
-
-## 1. 设计目标与 AX 收敛边界
-
-本 RFC 严格按 AX 四大支柱筛选，只纳入**同时降低幻觉/泄密风险、且可被跨游戏复用的最小协议原语**：
-
-| 纳入 v0.5 | 对应 AX 支柱 | 解决的真实痛点 |
-| :--- | :--- | :--- |
-| **频道拓扑 + 感知黑雾 + 距离二值** | Access & Isolation | 支撑多人博弈、外交密谈、TRPG 与 OKAME《暗巷出货》，防止跨频道/远距离信息泄漏 |
-| **动作风险与代价标签**（`destructive` / `ends_turn` / `visibility`） | Tools & Boundaries | 避免弱模型与人类误触发不可逆动作，让 AI、调试端、读屏端共享统一护栏 |
-| **`joined.capabilities` 统一声明** | Tools & Orchestration | 一次握手告知扩展能力与节奏类型（`pacing`），消除靠自然语言 `rules_summary` 猜接口 |
-| **大列表按需拉取**（`get_state.sections`） | Context & Token Signal | 解决背包/商店/任务/日志等非网格大表每帧全量重发造成的上下文膨胀 |
-
-### 明确不纳入 v0.5 核心
-
-- **UI 骨架提示（`grid` / `card_hand` / `dialogue`）**：属人类 UI / 读屏表现层，不进 AI 必需的 `semantic_frame`（避免浪费 Token 与混淆 UX/AX）。
-- **大小模型混合路由提示**：服务端只提供客观事实（合法动作数、`destructive`、`transitioning`），路由策略归客户端 / `gamejack-hub`。
-- **快照分叉 / 反事实回放**：属评测与回归工具层，待需要时独立扩展，不污染主信封。
-- **事件流输入 / 双向 `put_asset` / 外设输出**：继续留在 [`roadmap.md`](roadmap.md) 观望区或 Non-Goals。
+- **Status**: Draft（`v1` 分支字段定稿草案）
+- **Target Version**: `0.5`（面向 `v1.0` 的破坏性命名重构；不影响 `main` 分支上的 `v0.4`）
+- **JSON Schema**: [`../schemas/gamejack-0.5.schema.json`](../schemas/gamejack-0.5.schema.json)
+- **Static Fixtures**: [`../conformance/fixtures_v05/`](../conformance/fixtures_v05/)（校验入口：`python conformance/test_schema_v05.py`）
+- **规范性用语**：**MUST**、**MUST NOT**、**SHOULD**、**SHOULD NOT**、**MAY** 按 RFC 2119 解释。
 
 ---
 
-## 2. 统一能力声明：`joined.capabilities`（可选）
+## 1. 重构动机与命名规则
 
-服务端可在握手响应 `joined` 中一次性声明真实启用的能力与隔离级别。**原则：只声明运行时真实生效的字段，严禁与实际行为矛盾。**
+本草案将 v0.4 演进过程中积累的同义词、双别名和前缀冗余一次收敛，目标是一套可直接冻结到 `v1.0` 的极简契约：
+
+1. **一词一意**：座位统一 `seat`，凭证统一 `token`，帧号统一 `frame`。
+2. **去冗余前缀**：`semantic_frame` → `frame`，`semantic_action` → `act`，`available_actions` → `actions`。
+3. **构词对称**：`join`/`joined`、`act`/`ack`；旁观并入 `join` + `role: "spectator"`。
+4. **统一错误结构**：所有错误（含连接级 `error` 与动作级 `ack`）统一使用 `code` + `message`。
+5. **单位与布尔统一**：时间统一 `_ms`，布尔统一去 `is_`（`realtime`、`step_gated`、`stale`）。
+6. **高频缺省沉默**：默认可省略 `v`（推帧）、`role`、`private`、`public`、`events`、`urgency`、`trust`、`params`、`destructive`。
+7. **消除双别名**：`object` 参数仅保留 `fields`（移除 `properties`）；移除旧 `transitioning` 与 `"turned"`。
+
+### v0.4 → v0.5 字段对照表
+
+| 类别 | v0.4 | v0.5 | 说明 |
+| :--- | :--- | :--- | :--- |
+| 版本键 | `protocol` | `v` | 1-Token 短词；`frame` 中可省略 |
+| 握手旁观 | `spectate` / `spectating` | `join` / `joined` + `role: "spectator"` | 移除平行握手消息 |
+| 凭证 | `seat_token` / `spectator_token` | `token` | 全协议统一 |
+| 座位 | `seat_id` / `self.id` / `active_seat` | `seat` | 全协议统一 |
+| 规则 | `rules_summary` | `rules` | 仅在 `joined` 中下发一次 |
+| 推帧消息 | `semantic_frame` | `frame` | 极简帧仅 5 个必填字段 |
+| 帧号 | `frame_id` / `settled_frame_id` / `grid_diff_base_frame` | `frame` / `settled_frame` / `base_frame` | 统一后缀 |
+| 超时 | `turn_timeout_sec` | `turn_timeout_ms` | 时间单位统一毫秒 |
+| 摘要 | `summary_text` | `summary` | 去除冗余后缀 |
+| 动作表 | `available_actions[].action` | `actions[].name` | 避免外内层重复 `action` |
+| 动作消息 | `semantic_action` + `action_id` | `act` + `id` | 短词对齐 |
+| 回执消息 | `action_ack` + `action_id` | `ack` + `id` | 短词对齐 |
+| 错误字段 | `error` + `detail` | `code` + `message` | 不再与 `type: "error"` 撞车 |
+| 拉帧消息 | `get_state` | `sync` | 同步语义更清晰 |
+| 布尔与枚举 | `is_realtime` / `triggered_cutscene` / `turned` | `realtime` / `transitioning` / `applied` | 移除 `is_` 与特化枚举 |
+| Object 参数 | `fields` / `properties` | `fields` | 仅保留单一规范键 |
+
+---
+
+## 2. WebSocket 控制面
+
+WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再向控制面塞入资源拉取或复杂查表消息。
+
+### 2.1 核心消息（5 组）
+
+#### `join` / `joined`
+
+```json
+{ "type": "join", "v": "0.5", "name": "Agent-Alpha" }
+```
+
+旁观请求通过 `role` 与 `view` 表达（未授权 `omniscient` 时服务端 **MUST** 拒绝或降级为 `"public"`）：
+
+```json
+{ "type": "join", "v": "0.5", "role": "spectator", "view": "public" }
+```
 
 ```json
 {
   "type": "joined",
-  "protocol": "0.5",
-  "seat_id": "player_1",
-  "seat_token": "tok_a1b2c3",
+  "v": "0.5",
+  "seat": "player_1",
+  "token": "tok_a1b2c3",
+  "role": "player",
+  "rules": "Guess an integer from 1 to 10.",
   "capabilities": {
     "error_recovery": "legal_list",
-    "pacing": "step_gated",
-    "isolation": "full",
-    "voice_channels": true,
-    "grid_diff": true,
-    "section_fetch": true,
-    "assets": false,
-    "encoding": ["json"]
+    "grid_diff": false,
+    "reset": false,
+    "http_data": false
   }
 }
 ```
 
-字段语义：
+#### `frame`
 
-- `error_recovery`：沿用 [`RFC-v0.4-error-recovery.md`](RFC-v0.4-error-recovery.md) 已定稿取值 `"legal_list" | "stop" | "silent"`。
-- `pacing`：`"turn_based" | "step_gated" | "realtime_async"`，用于让客户端与 `check_server.py` 自动选择超时与等待策略。
-- `isolation`：`"full" | "semantic_only" | "none"`。若启用画面截图等非字段过滤通道，至多声明 `"semantic_only"`。
-- `voice_channels` / `grid_diff` / `section_fetch` / `assets`：布尔值，标识对应可选扩展是否启用。
-- `encoding`：字符串数组，预留 `"json" | "msgpack"`；v0.5 仅要求 `"json"`，不引入二进制实现义务。
-
-> **兼容性**：MCP 桥接层必须完整透传 `joined.capabilities`，不得只透传子集。旧客户端忽略该字段即可正常运行。
-
----
-
-## 3. 动作风险与代价标签（`available_actions[]` 可选字段）
-
-在保持 `action` / `label` / `desc` / `params` 不变的前提下，为单个动作增加紧凑、机读的可选标签：
+极简合法帧仅需 5 个字段：
 
 ```json
 {
-  "action": "delete_save",
-  "label": "删除存档",
-  "desc": "永久移除当前槽位存档",
-  "destructive": true,
-  "ends_turn": false,
-  "visibility": "private",
-  "params": {}
+  "type": "frame",
+  "frame": 1,
+  "self": { "seat": "player_1" },
+  "world": { "status": "playing" },
+  "actions": [{ "name": "pass" }]
 }
 ```
 
-- `destructive`（`boolean`，默认 `false`）：是否为不可逆或高风险破坏性操作（如删档、弃牌出局、不可撤回提交）。服务端应默认屏蔽或要求显式开启；客户端（AI 护栏 / 读屏端 / 调试台）可据此触发二次确认或警告，**无需把警告重复写进自由文本 `desc`**。
-- `ends_turn`（`boolean`）：执行后是否立即交出当前行动权。
-- `visibility`（`"private" | "public" | "channel"`）：动作及其附带文本的可见范围；为 `"channel"` 时，以当前帧 `voice.heard_by` 为准。
-
----
-
-## 4. 通讯频道拓扑、感知黑雾与距离二值
-
-### 4.1 频道定义（`joined.channels`，可选）
-
-握手时一次性下发静态拓扑，避免每帧重复消耗 Token：
+完整帧示例（含可选字段与扩展）：
 
 ```json
-"channels": [
-  {
-    "id": "alive",
-    "members": "alive_players",
-    "can_speak": true,
-    "heard_by": ["alive", "dead", "spectator"],
-    "spatial": { "radius_m": 15 }
+{
+  "type": "frame",
+  "frame": 12,
+  "turn_timeout_ms": 30000,
+  "self": {
+    "seat": "player_1",
+    "private": { "hand": [0, 2, 5] },
+    "public": { "card_count": 3 }
   },
-  {
-    "id": "dead",
-    "members": "dead_players",
-    "can_speak": true,
-    "heard_by": ["dead"],
-    "hears": ["alive", "dead"]
+  "world": {
+    "status": "playing",
+    "turn": 4,
+    "active_seat": "player_1",
+    "realtime": true,
+    "step_gated": true,
+    "step_duration_ms": 250,
+    "game_time_ms": 1500
   },
-  {
-    "id": "lobby",
-    "members": "all",
-    "active_when": "phase == lobby",
-    "heard_by": ["lobby"]
-  }
-]
-```
-
-- `heard_by`：我在此频道发言时谁能听见（防泄密核心）。
-- `hears`：我能听见哪些频道。与 `heard_by` 不对称时显式表达单向渗透（如死亡组听活人、活人听不到死亡组）。
-- `active_when`：可选生效阶段说明。
-- `spatial.radius_m`：可选距离半径。**v0.5 首版只做二值判定（听见 / 听不见）**，不做清晰度档位与方向角。
-
-### 4.2 每帧当前视角（`semantic_frame.voice`，可选）
-
-服务端算好当前座位自己的听觉视角，AI 无需接触世界坐标：
-
-```json
-"voice": {
-  "channel": "alive",
-  "can_hear": ["p2", "p3"],
-  "heard_by": ["p2", "p3"]
+  "events": [
+    { "text": "Player 2 drew a card." },
+    { "urgency": "interrupt", "trust": "player_speech", "from": "player_2", "text": "Watch out!" }
+  ],
+  "actions": [
+    {
+      "name": "play_cards",
+      "label": "Play cards",
+      "desc": "Pick 1 to 2 card indices.",
+      "params": {
+        "indices": { "type": "int[]", "min_items": 1, "max_items": 2, "item_min": 0, "item_max": 2 }
+      }
+    }
+  ]
 }
 ```
 
-### 4.3 感知黑雾与事件隔离
+- `frame` **MUST NOT** 在任意嵌套层级包含 `seed` 或 `thought`，也 **MUST NOT** 包含顶层 `rules`。
+- `events[].trust` 为 `"player_speech"` 时 **MUST** 包含 `from`。
 
-- **默认不暴露存在**：可听但不可见区域内的沉默玩家**不得**出现在 `can_hear` 名单或任何计数/状态字段中。沉默 = 不存在于帧中。
-- **出声才产生事件**，且**必须保留 `trust` 隔离边界**，防止对手/NPC 语音冒充系统事实（提示词注入）：
-
-```json
-{
-  "urgency": "normal",
-  "trust": "player_speech",
-  "from": "p7",
-  "channel": "alive",
-  "zone": "audible_only",
-  "text": "在的"
-}
-```
-
-- 若游戏不暴露说话者身份，可将 `from` 设为空字符串 `""` 或使用 `speaker: null`（优先保留 `from` 以兼容 v0.4 `player_speech` 校验规则，或用 `speaker` 显式表达可空身份）。
-- `zone`：`"visible" | "audible_only"`。听不清的内容**禁止**以完整文本进帧。
-- 进出可听范围（仅针对已暴露存在/可见或已允许感知的对象）可推送 `entered_earshot` / `left_earshot` 系统事件（`trust: "system"`），减少客户端逐帧对比名单的开销。
-
----
-
-## 5. 大列表摘要与按需拉取（`get_state.sections`）
-
-延续 v0.4 `get_state.full_grid` 的思路，为非网格大对象（背包、商店库存、箱子、任务日志、NPC 关系表等）提供标准按需拉取通道：
-
-- 主帧 `world` 可只放轻量摘要或索引（可选 `section_index`）：
+#### `act`
 
 ```json
-"section_index": {
-  "shop_stock": { "count": 42, "loaded": false },
-  "chest_items": { "count": 18, "loaded": false }
-}
+{ "type": "act", "token": "tok_a1b2c3", "id": "act_001", "frame": 12, "action": "pass" }
 ```
 
-- 客户端需要查看明细时，发送 `get_state` 并携带 `sections` 数组：
+- `act` **MUST NOT** 包含未知字段（`additionalProperties: false`）。
+
+#### `ack`
+
+成功回执：
 
 ```json
 {
-  "type": "get_state",
-  "seat_token": "tok_a1b2c3",
-  "sections": ["shop_stock"]
+  "type": "ack",
+  "id": "act_001",
+  "ok": true,
+  "settled_frame": 13,
+  "feedback": { "outcome": "applied", "reason": "passed", "summary": "Turn passed." }
 }
 ```
 
-- 服务端回推包含所请求明细的最新 `semantic_frame`（未请求的未加载大表保持省略），不破坏现有 `get_state` 无参拉取全量行为。
+失败回执（`ok: false` 时 **MUST** 包含 `code`；`error_recovery="legal_list"` 时可附本座位 `actions`）：
+
+```json
+{
+  "type": "ack",
+  "id": "act_002",
+  "ok": false,
+  "code": "stale_frame",
+  "message": "Expected frame 13, got 12"
+}
+```
+
+- 局内 `code` 严格限定为 5 个：`stale_frame`、`illegal_action`、`invalid_params`、`not_your_turn`、`seat_invalid`。
+- 服务端 **SHOULD** 先发送 `ack`，再广播对应的新 `frame`。
+
+#### `error`（连接 / 握手级错误）
+
+```json
+{ "type": "error", "code": "version_mismatch", "message": "Server supports 0.5, got 99.0" }
+```
+
+### 2.2 可选扩展消息（2 条，MAY）
+
+- **`sync`**：按需拉取最新帧（支持可选 `full_grid: true` 强制返回全量网格）。
+  ```json
+  { "type": "sync", "token": "tok_a1b2c3", "full_grid": true }
+  ```
+- **`reset`**：请求开新局 / 读档（多局评测与回归使用；正式对局默认关闭并拒绝）。
+  ```json
+  { "type": "reset", "token": "tok_a1b2c3", "seed": 42 }
+  ```
+
+### 2.3 缺省值表
+
+| 字段 | 省略时默认 |
+| :--- | :--- |
+| `join.role` / `joined.role` | `"player"` |
+| `join.view` | `"public"` |
+| `frame.v` | 沿用 `joined.v` |
+| `self.private` / `self.public` | `{}` |
+| `events` | `[]` |
+| `events[].urgency` | `"normal"` |
+| `events[].trust` | `"system"` |
+| `actions[].destructive` | `false` |
+| `actions[].params` / `act.params` | `{}` |
 
 ---
 
-## 6. 一致性测试草案（`conformance/`）
+## 3. 同端口 HTTP 数据面（可选，MAY）
 
-后续 `check_server.py` 应根据 `joined.capabilities` 自动触发对应检查（不依赖手动传参）：
+需要冷数据查询、多模态素材或赛后回放的游戏 **MAY** 在同一回环端口提供标准 HTTP `GET` 接口，避免扩大 WebSocket 控制面：
 
-1. **频道隔离**：声明 `voice_channels: true` 时，`dead` 频道发言绝不得出现在 `alive` 座位帧的 `events` 或任何字段中；单向渗透方向与 `hears` / `heard_by` 一致。
-2. **感知黑雾**：可听圈内的沉默玩家不得出现在任何帧字段中；出声后才出现 `player_speech` 事件，`zone` 值为 `"visible"` 或 `"audible_only"`。
-3. **信任标签**：所有由玩家/对手发言生成的语音事件均带 `trust: "player_speech"`，不得伪造 `trust: "system"`。
-4. **破坏性护栏**：若存在 `destructive: true` 的动作，校验其字段为布尔值且未破坏 `available_actions` 原有结构。
-5. **按需拉取**：声明 `section_fetch: true` 时，携带 `sections: [...]` 的 `get_state` 返回合法 `semantic_frame` 且仅按请求展开对应明细。
-6. **向后兼容**：不声明任何 v0.5 扩展字段的 v0.2–v0.4 服务端，继续 100% 通过既有测试套。
+- `GET /assets/<id>`：返回当前帧中已声明且对该座位可见的二进制素材（如 `image/png`、`audio/wav`）。`frame` 内仅放轻量相对路径与 `alt` 文本，**MUST NOT** 内联 Base64。
+- `GET /query/<topic>`：按需拉取静态/冷门大对象（如科技树、背包详情、历史日志）。
+- `GET /replay`：仅在 `world.status == "finished"` 且显式启用时返回赛后全知回放 JSON。
 
----
+### 强制安全不变量（MUST）
 
-## 7. AX 盲测量化验收基线
-
-在将本 RFC 由 Draft 升格为 Final 前，至少在 **1 个原生多人社交场景**（最小参考卡带或 OKAME《暗巷出货》）及 **1 个现有商业游戏 Mod**（如 `stardew-gj-mod`）上用盲测 Agent 实跑对比三项基线指标：
-
-- **首次合法命中率**（First-try legal hit rate）
-- **无效重试 / 空转步数**（Wasted retry / idle steps）
-- **单步平均 Token**（Average tokens per step，重点评估 `sections` 按需拉取与静态 `channels` 移入握手期的节省比例）
+1. **回环监听**：默认仅绑定 `127.0.0.1` / `::1`。
+2. **仅认 `Bearer` 请求头**：鉴权复用 WS 签发的 `token`，通过 `Authorization: Bearer <token>` 传递；服务端 **MUST** 拒绝 URL 查询参数中的 `token`。
+3. **默认无 CORS + `Host` 校验**：默认不返回 `Access-Control-Allow-Origin`；校验 `Host` 仅限回环主机名（防 DNS Rebinding）。
+4. **复用座位可见性白名单**：HTTP 与 WS 共享同一套可见性判定，只放行当前座位可见的 `<id>`；越权返回 `403 Forbidden`，超出字节上限返回 `413 Payload Too Large`。资源 ID 应使用不可预测短随机串，服务端严禁将 URL 路径直接拼接到本地文件系统。
 
 ---
 
-## 8. 待讨论 / 未决项
+## 4. Non-Goals
 
-- `player_speech` 在匿名出声时：`from` 用 `""` 还是扩展为可空 + `speaker: null`（需兼顾既有 v0.4 Schema `required: ["from"]` 校验）。
-- 频道内 `spatial` 二值判定是否需要预留 `zone_id`（房间/楼层隔离）作为 `radius_m` 的平级离散选项。
-- `section_index` 中各段 `loaded` 与 `version` / `updated_frame` 标记是否值得纳入，以帮助客户端做本地缓存复用。
+- 特定游戏品类字段（危险区域、动画进度、场景滚动等）继续留在开放 `world` 与 [`docs/adapter-best-practices.md`](adapter-best-practices.md)，不进入正式 Schema。
+- 不在控制面引入 `register/unregister` 增量动作增删；`frame.actions` 保持每帧整表自洽。
+- 不将 JSON-RPC 2.0 设为线缆层。

@@ -1,27 +1,31 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://gamejack-protocol.example/schemas/gamejack-0.5.schema.json",
-  "title": "GameJack (GJ) v0.5 Protocol Messages & Replay",
-  "description": "Draft JSON Schema for GameJack v0.5 (strictly backward-compatible superset of v0.2, v0.3, and v0.4). Adds optional unified joined.capabilities, channel topology & perceptual fog (joined.channels, semantic_frame.voice, event.channel/zone/speaker), action risk/cost tags (destructive, ends_turn, visibility), and on-demand section fetching (get_state.sections, world.section_index).",
+  "title": "GameJack (GJ) v0.5 Draft Protocol Messages & Replay",
+  "description": "Draft JSON Schema for GameJack v0.5 (breaking naming refactor toward v1.0). Applies uniform short 1-token keys, single code+message errors, sparse defaults, role-based join, and WS control-plane + same-port HTTP data-plane separation.",
   "oneOf": [
     { "$ref": "#/$defs/join" },
     { "$ref": "#/$defs/joined" },
-    { "$ref": "#/$defs/spectate" },
-    { "$ref": "#/$defs/spectating" },
+    { "$ref": "#/$defs/frame" },
+    { "$ref": "#/$defs/act" },
+    { "$ref": "#/$defs/ack" },
     { "$ref": "#/$defs/error" },
-    { "$ref": "#/$defs/get_state" },
-    { "$ref": "#/$defs/get_asset" },
-    { "$ref": "#/$defs/asset_data" },
-    { "$ref": "#/$defs/semantic_frame" },
-    { "$ref": "#/$defs/semantic_action" },
-    { "$ref": "#/$defs/action_ack" },
+    { "$ref": "#/$defs/sync" },
+    { "$ref": "#/$defs/reset" },
     { "$ref": "#/$defs/replay" }
   ],
   "$defs": {
     "version": {
       "type": "string",
-      "pattern": "^[0-9]+\\.[0-9]+$",
-      "description": "Major.minor protocol version string (e.g. '0.2', '0.3', '0.4', or '0.5')."
+      "pattern": "^[0-9]+\\.[0-9]+$"
+    },
+    "role": {
+      "type": "string",
+      "enum": ["player", "spectator"]
+    },
+    "spectator_view": {
+      "type": "string",
+      "enum": ["public", "omniscient"]
     },
     "urgency": {
       "type": "string",
@@ -30,10 +34,6 @@
     "trust": {
       "type": "string",
       "enum": ["system", "player_speech"]
-    },
-    "spectator_view": {
-      "type": "string",
-      "enum": ["public", "omniscient"]
     },
     "error_code": {
       "type": "string",
@@ -47,103 +47,30 @@
     },
     "feedback_outcome": {
       "type": "string",
-      "enum": ["applied", "turned", "blocked", "no_effect", "triggered_cutscene"]
+      "enum": ["applied", "blocked", "no_effect", "transitioning"]
     },
     "error_recovery_mode": {
       "type": "string",
       "enum": ["legal_list", "stop", "silent"]
     },
-    "pacing_mode": {
-      "type": "string",
-      "enum": ["turn_based", "step_gated", "realtime_async"]
-    },
-    "isolation_level": {
-      "type": "string",
-      "enum": ["full", "semantic_only", "none"]
-    },
-    "encoding_format": {
-      "type": "string",
-      "enum": ["json", "msgpack"]
-    },
-    "action_visibility": {
-      "type": "string",
-      "enum": ["private", "public", "channel"]
-    },
-    "voice_zone": {
-      "type": "string",
-      "enum": ["visible", "audible_only"]
-    },
     "capabilities": {
       "type": "object",
-      "description": "Optional v0.5 unified capability declaration returned at handshake in joined. Must reflect actual runtime behavior.",
+      "additionalProperties": false,
       "properties": {
         "error_recovery": { "$ref": "#/$defs/error_recovery_mode" },
-        "pacing": { "$ref": "#/$defs/pacing_mode" },
-        "isolation": { "$ref": "#/$defs/isolation_level" },
-        "voice_channels": { "type": "boolean" },
         "grid_diff": { "type": "boolean" },
-        "section_fetch": { "type": "boolean" },
-        "assets": { "type": "boolean" },
-        "encoding": {
-          "type": "array",
-          "items": { "$ref": "#/$defs/encoding_format" },
-          "minItems": 1,
-          "uniqueItems": true
-        }
+        "reset": { "type": "boolean" },
+        "http_data": { "type": "boolean" }
       }
     },
-    "channel_def": {
+    "grid_diff_cell": {
       "type": "object",
-      "description": "Optional v0.5 static communication channel definition sent in joined.channels.",
-      "required": ["id", "heard_by"],
+      "additionalProperties": false,
+      "required": ["x", "y", "c"],
       "properties": {
-        "id": { "type": "string", "minLength": 1 },
-        "members": { "type": "string", "minLength": 1 },
-        "can_speak": { "type": "boolean" },
-        "heard_by": {
-          "type": "array",
-          "items": { "type": "string", "minLength": 1 },
-          "uniqueItems": true
-        },
-        "hears": {
-          "type": "array",
-          "items": { "type": "string", "minLength": 1 },
-          "uniqueItems": true
-        },
-        "active_when": { "type": "string", "minLength": 1 },
-        "spatial": {
-          "type": "object",
-          "properties": {
-            "radius_m": { "type": "number", "minimum": 0 }
-          }
-        }
-      }
-    },
-    "voice_state": {
-      "type": "object",
-      "description": "Optional v0.5 server-computed auditory view for the current seat.",
-      "required": ["channel", "can_hear", "heard_by"],
-      "properties": {
-        "channel": { "type": "string", "minLength": 1 },
-        "can_hear": {
-          "type": "array",
-          "items": { "type": "string", "minLength": 1 },
-          "uniqueItems": true
-        },
-        "heard_by": {
-          "type": "array",
-          "items": { "type": "string", "minLength": 1 },
-          "uniqueItems": true
-        }
-      }
-    },
-    "section_summary": {
-      "type": "object",
-      "description": "Optional v0.5 index entry for a lazily fetched large state section.",
-      "required": ["loaded"],
-      "properties": {
-        "count": { "type": "integer", "minimum": 0 },
-        "loaded": { "type": "boolean" }
+        "x": { "type": "integer" },
+        "y": { "type": "integer" },
+        "c": { "type": "string" }
       }
     },
     "action_feedback": {
@@ -155,194 +82,40 @@
         "summary": { "type": "string" }
       }
     },
-    "asset_ref": {
-      "type": "object",
-      "required": ["asset_id", "kind", "mime", "alt"],
-      "properties": {
-        "asset_id": { "type": "string", "minLength": 1 },
-        "kind": { "type": "string", "enum": ["image", "audio", "svg"] },
-        "mime": { "type": "string", "minLength": 1 },
-        "alt": { "type": "string" },
-        "bounds": {
-          "type": "object",
-          "properties": {
-            "x": { "type": "number" },
-            "y": { "type": "number" },
-            "w": { "type": "number", "minimum": 0 },
-            "h": { "type": "number", "minimum": 0 }
-          }
-        },
-        "cacheable": { "type": "boolean" }
-      }
-    },
-    "grid_diff_cell": {
-      "type": "object",
-      "required": ["x", "y", "c"],
-      "properties": {
-        "x": { "type": "integer" },
-        "y": { "type": "integer" },
-        "c": { "type": "string" }
-      }
-    },
-    "hazard_state": {
-      "type": "string",
-      "enum": ["telegraph", "active", "retracting"]
-    },
-    "hazard_span": {
-      "type": "string",
-      "enum": ["full_row", "full_column", "area", "point"]
-    },
-    "anim_metadata": {
-      "type": "object",
-      "description": "Optional animation-to-semantics parity metadata for dynamic entities.",
-      "properties": {
-        "anim_phase": { "type": "string", "minLength": 1 },
-        "anim_progress": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
-      }
-    },
-    "area_hazard": {
-      "type": "object",
-      "description": "Recommended structure for area/line hazards with tri-state countdowns.",
-      "properties": {
-        "span": { "$ref": "#/$defs/hazard_span" },
-        "affected_row": { "type": "integer" },
-        "affected_column": { "type": "integer" },
-        "state": { "$ref": "#/$defs/hazard_state" },
-        "ms_until_active": { "type": "number", "minimum": 0 },
-        "anim_phase": { "type": "string", "minLength": 1 },
-        "anim_progress": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
-      }
-    },
     "join": {
       "type": "object",
       "additionalProperties": false,
       "required": ["type"],
       "properties": {
         "type": { "const": "join" },
-        "protocol": { "$ref": "#/$defs/version" },
+        "v": { "$ref": "#/$defs/version" },
         "name": { "type": "string", "minLength": 1, "maxLength": 64 },
-        "seat_token": {
-          "type": "string",
-          "minLength": 1,
-          "description": "Optional bearer token for reconnecting to an existing seat."
-        }
+        "token": { "type": "string", "minLength": 1 },
+        "role": { "$ref": "#/$defs/role", "default": "player" },
+        "view": { "$ref": "#/$defs/spectator_view", "default": "public" }
       }
     },
     "joined": {
       "type": "object",
-      "required": ["type", "protocol", "seat_id", "seat_token"],
+      "required": ["type", "v", "seat", "token"],
       "properties": {
         "type": { "const": "joined" },
-        "protocol": { "$ref": "#/$defs/version" },
-        "seat_id": { "type": "string", "minLength": 1 },
-        "seat_token": { "type": "string", "minLength": 1 },
-        "rules_summary": {
-          "type": "string",
-          "description": "Optional one-time concise game rules sent at handshake/reconnect."
-        },
-        "capabilities": { "$ref": "#/$defs/capabilities" },
-        "channels": {
-          "type": "array",
-          "items": { "$ref": "#/$defs/channel_def" },
-          "description": "Optional v0.5 static communication channel definitions sent once at handshake."
-        }
-      }
-    },
-    "spectate": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["type"],
-      "properties": {
-        "type": { "const": "spectate" },
-        "protocol": { "$ref": "#/$defs/version" },
-        "name": { "type": "string", "maxLength": 64 },
-        "spectator_token": { "type": "string", "minLength": 1 },
-        "spectator_view": { "$ref": "#/$defs/spectator_view" }
-      }
-    },
-    "spectating": {
-      "type": "object",
-      "required": ["type", "protocol", "spectator_view"],
-      "properties": {
-        "type": { "const": "spectating" },
-        "protocol": { "$ref": "#/$defs/version" },
-        "spectator_view": { "$ref": "#/$defs/spectator_view" }
-      }
-    },
-    "get_state": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["type", "seat_token"],
-      "description": "Optional v0.3+ client-to-server pull request for the latest semantic_frame.",
-      "properties": {
-        "type": { "const": "get_state" },
-        "seat_token": { "type": "string", "minLength": 1 },
-        "full_grid": {
-          "type": "boolean",
-          "description": "Optional v0.4 flag forcing a full world.grid_rows snapshot instead of world.grid_diff."
-        },
-        "sections": {
-          "type": "array",
-          "items": { "type": "string", "minLength": 1 },
-          "uniqueItems": true,
-          "description": "Optional v0.5 list of large state section names to expand in the returned semantic_frame."
-        }
-      }
-    },
-    "get_asset": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["type", "seat_token", "asset_id"],
-      "description": "Optional v0.4 client-to-server request to fetch a currently visible multimodal asset referenced by asset_ref.",
-      "properties": {
-        "type": { "const": "get_asset" },
-        "seat_token": { "type": "string", "minLength": 1 },
-        "asset_id": { "type": "string", "minLength": 1 },
-        "max_bytes": { "type": "integer", "minimum": 1 }
-      }
-    },
-    "asset_data": {
-      "type": "object",
-      "required": ["type", "asset_id", "mime", "encoding", "data"],
-      "description": "Optional v0.4 server response to get_asset.",
-      "properties": {
-        "type": { "const": "asset_data" },
-        "asset_id": { "type": "string", "minLength": 1 },
-        "mime": { "type": "string", "minLength": 1 },
-        "encoding": { "const": "base64" },
-        "data": { "type": "string" },
-        "sha256": { "type": "string", "minLength": 1 }
-      }
-    },
-    "error": {
-      "type": "object",
-      "required": ["type", "error"],
-      "properties": {
-        "type": { "const": "error" },
-        "error": { "type": "string", "minLength": 1 },
-        "detail": { "type": "string" }
+        "v": { "$ref": "#/$defs/version" },
+        "seat": { "type": "string", "minLength": 1 },
+        "token": { "type": "string", "minLength": 1 },
+        "role": { "$ref": "#/$defs/role", "default": "player" },
+        "view": { "$ref": "#/$defs/spectator_view" },
+        "rules": { "type": "string" },
+        "capabilities": { "$ref": "#/$defs/capabilities" }
       }
     },
     "event": {
       "type": "object",
-      "required": ["urgency", "trust", "text"],
+      "required": ["text"],
       "properties": {
-        "urgency": { "$ref": "#/$defs/urgency" },
-        "trust": { "$ref": "#/$defs/trust" },
-        "from": { "type": "string" },
-        "speaker": {
-          "type": ["string", "null"],
-          "description": "Optional v0.5 speaker ID for voice/channel events; null when identity is hidden by perceptual fog."
-        },
-        "channel": {
-          "type": "string",
-          "minLength": 1,
-          "description": "Optional v0.5 channel ID over which the event was delivered."
-        },
-        "zone": {
-          "$ref": "#/$defs/voice_zone",
-          "description": "Optional v0.5 perceptual zone distinguishing visible speakers from audible-only entities."
-        },
+        "urgency": { "$ref": "#/$defs/urgency", "default": "normal" },
+        "trust": { "$ref": "#/$defs/trust", "default": "system" },
+        "from": { "type": "string", "minLength": 1 },
         "text": { "type": "string" },
         "data": { "type": "object" }
       },
@@ -380,15 +153,12 @@
         { "$ref": "#/$defs/primitive_param_spec" },
         {
           "type": "object",
-          "required": ["type"],
+          "additionalProperties": false,
+          "required": ["type", "fields"],
           "properties": {
             "type": { "const": "object" },
             "optional": { "type": "boolean" },
             "fields": {
-              "type": "object",
-              "additionalProperties": { "$ref": "#/$defs/primitive_param_spec" }
-            },
-            "properties": {
               "type": "object",
               "additionalProperties": { "$ref": "#/$defs/primitive_param_spec" }
             }
@@ -398,56 +168,37 @@
     },
     "action_spec": {
       "type": "object",
-      "required": ["action", "params"],
+      "required": ["name"],
       "properties": {
-        "action": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
         "label": { "type": "string" },
         "desc": { "type": "string" },
-        "destructive": {
-          "type": "boolean",
-          "description": "Optional v0.5 flag marking irreversible or high-risk destructive actions."
-        },
-        "ends_turn": {
-          "type": "boolean",
-          "description": "Optional v0.5 flag indicating whether submitting this action immediately yields the turn."
-        },
-        "visibility": {
-          "$ref": "#/$defs/action_visibility",
-          "description": "Optional v0.5 visibility scope for the action and any accompanying speech."
-        },
+        "destructive": { "type": "boolean", "default": false },
         "params": {
           "type": "object",
+          "default": {},
           "additionalProperties": { "$ref": "#/$defs/param_spec" }
         }
       }
     },
-    "semantic_frame": {
+    "frame": {
       "type": "object",
-      "required": [
-        "type",
-        "protocol",
-        "frame_id",
-        "self",
-        "world",
-        "events",
-        "available_actions"
-      ],
+      "required": ["type", "frame", "self", "world", "actions"],
       "properties": {
-        "type": { "const": "semantic_frame" },
-        "protocol": { "$ref": "#/$defs/version" },
-        "frame_id": { "type": "integer", "minimum": 0 },
-        "turn_timeout_sec": { "type": "number", "exclusiveMinimum": 0 },
-        "summary_text": { "type": "string" },
-        "spectator": { "type": "boolean" },
-        "spectator_view": { "$ref": "#/$defs/spectator_view" },
-        "voice": { "$ref": "#/$defs/voice_state" },
+        "type": { "const": "frame" },
+        "v": { "$ref": "#/$defs/version" },
+        "frame": { "type": "integer", "minimum": 0 },
+        "turn_timeout_ms": { "type": "integer", "minimum": 1 },
+        "summary": { "type": "string" },
+        "role": { "$ref": "#/$defs/role" },
+        "view": { "$ref": "#/$defs/spectator_view" },
         "self": {
           "type": "object",
-          "required": ["id", "private", "public"],
+          "required": ["seat"],
           "properties": {
-            "id": { "type": "string" },
-            "private": { "type": "object" },
-            "public": { "type": "object" }
+            "seat": { "type": "string", "minLength": 1 },
+            "private": { "type": "object", "default": {} },
+            "public": { "type": "object", "default": {} }
           }
         },
         "world": {
@@ -455,29 +206,16 @@
           "required": ["status"],
           "properties": {
             "status": { "type": "string" },
-            "mode": { "type": "string" },
-            "is_realtime": { "type": "boolean" },
+            "realtime": { "type": "boolean" },
             "step_gated": { "type": "boolean" },
             "step_duration_ms": { "type": "integer", "minimum": 1 },
-            "frame_time_ms": { "type": "integer", "minimum": 0 },
             "game_time_ms": { "type": "integer", "minimum": 0 },
-            "level_time_ms": { "type": "integer", "minimum": 0 },
             "stale": { "type": "boolean" },
             "transition_reason": { "type": "string", "minLength": 1 },
-            "environment_motion": { "type": "object" },
-            "assets": {
-              "type": "array",
-              "items": { "$ref": "#/$defs/asset_ref" }
-            },
-            "grid_diff_base_frame": { "type": "integer", "minimum": 0 },
+            "base_frame": { "type": "integer", "minimum": 0 },
             "grid_diff": {
               "type": "array",
               "items": { "$ref": "#/$defs/grid_diff_cell" }
-            },
-            "section_index": {
-              "type": "object",
-              "additionalProperties": { "$ref": "#/$defs/section_summary" },
-              "description": "Optional v0.5 summary index for large state sections fetchable via get_state.sections."
             },
             "seed": false
           },
@@ -488,30 +226,18 @@
                 "required": ["step_gated"]
               },
               "then": {
-                "required": ["is_realtime", "step_duration_ms"],
-                "properties": {
-                  "is_realtime": { "const": true }
-                }
-              }
-            },
-            {
-              "if": {
-                "properties": { "mode": { "const": "transition" } },
-                "required": ["mode"]
-              },
-              "then": {
-                "properties": {
-                  "stale": { "const": true }
-                }
+                "required": ["realtime", "step_duration_ms"],
+                "properties": { "realtime": { "const": true } }
               }
             }
           ]
         },
         "events": {
           "type": "array",
+          "default": [],
           "items": { "$ref": "#/$defs/event" }
         },
-        "available_actions": {
+        "actions": {
           "type": "array",
           "items": { "$ref": "#/$defs/action_spec" }
         }
@@ -519,72 +245,82 @@
       "not": {
         "anyOf": [
           { "required": ["seed"] },
-          { "required": ["thought"] }
+          { "required": ["thought"] },
+          { "required": ["rules"] }
         ]
       }
     },
-    "semantic_action": {
+    "act": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "type",
-        "seat_token",
-        "action_id",
-        "frame_id",
-        "action",
-        "params"
-      ],
+      "required": ["type", "token", "id", "frame", "action"],
       "properties": {
-        "type": { "const": "semantic_action" },
-        "seat_token": { "type": "string", "minLength": 1 },
-        "action_id": { "type": "string", "minLength": 1 },
-        "frame_id": { "type": "integer", "minimum": 0 },
+        "type": { "const": "act" },
+        "token": { "type": "string", "minLength": 1 },
+        "id": { "type": "string", "minLength": 1 },
+        "frame": { "type": "integer", "minimum": 0 },
         "action": { "type": "string", "minLength": 1 },
-        "params": { "type": "object" }
+        "params": { "type": "object", "default": {} }
       }
     },
-    "action_ack": {
+    "ack": {
       "type": "object",
-      "required": ["type", "action_id", "ok"],
+      "required": ["type", "id", "ok"],
       "properties": {
-        "type": { "const": "action_ack" },
-        "action_id": { "type": ["string", "null"] },
+        "type": { "const": "ack" },
+        "id": { "type": ["string", "null"] },
         "ok": { "type": "boolean" },
-        "error": { "$ref": "#/$defs/error_code" },
-        "detail": { "type": "string" },
+        "code": { "$ref": "#/$defs/error_code" },
+        "message": { "type": "string" },
         "duplicate": { "type": "boolean" },
-        "transitioning": {
-          "type": "boolean",
-          "description": "Optional v0.3+ hint that the action was accepted and the game is playing a cutscene or UI fadeout; clients should wait for the next frame rather than retrying."
-        },
-        "settled_frame_id": {
-          "type": "integer",
-          "minimum": 0,
-          "description": "Optional v0.4 frame_id corresponding to the settled result of this action."
-        },
-        "feedback": {
-          "$ref": "#/$defs/action_feedback",
-          "description": "Optional v0.4 machine-readable action outcome feedback."
-        },
-        "available_actions": {
+        "settled_frame": { "type": "integer", "minimum": 0 },
+        "feedback": { "$ref": "#/$defs/action_feedback" },
+        "actions": {
           "type": "array",
-          "items": { "$ref": "#/$defs/action_spec" },
-          "description": "Optional legal actions returned on error when joined.capabilities.error_recovery is 'legal_list'."
+          "items": { "$ref": "#/$defs/action_spec" }
         }
       },
       "allOf": [
         {
           "if": { "properties": { "ok": { "const": false } }, "required": ["ok"] },
-          "then": { "required": ["error"] }
+          "then": { "required": ["code"] }
         }
       ]
     },
+    "error": {
+      "type": "object",
+      "required": ["type", "code"],
+      "properties": {
+        "type": { "const": "error" },
+        "code": { "type": "string", "minLength": 1 },
+        "message": { "type": "string" }
+      }
+    },
+    "sync": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "token"],
+      "properties": {
+        "type": { "const": "sync" },
+        "token": { "type": "string", "minLength": 1 },
+        "full_grid": { "type": "boolean" }
+      }
+    },
+    "reset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "token"],
+      "properties": {
+        "type": { "const": "reset" },
+        "token": { "type": "string", "minLength": 1 },
+        "seed": { "type": ["integer", "string"] }
+      }
+    },
     "replay": {
       "type": "object",
-      "description": "Post-game omniscient replay file. Forbidden from being exported or read during an active match.",
-      "required": ["protocol", "seed", "history"],
+      "required": ["v", "seed", "history"],
       "properties": {
-        "protocol": { "$ref": "#/$defs/version" },
+        "v": { "$ref": "#/$defs/version" },
         "game": { "type": "string" },
         "seed": { "type": ["integer", "string"] },
         "outcome": { "type": ["string", "null"] },
@@ -592,8 +328,6 @@
         "steps": { "type": "integer", "minimum": 0 },
         "turns": { "type": "integer", "minimum": 0 },
         "scores": { "type": "array" },
-        "map": { "type": "object" },
-        "final_god_view": { "type": "object" },
         "history": {
           "type": "array",
           "items": { "type": "object" }

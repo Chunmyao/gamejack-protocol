@@ -1,0 +1,8 @@
+{
+  "type": "act",
+  "token": "tok_a1b2c3",
+  "id": "act_001",
+  "frame": 1,
+  "action": "pass",
+  "extra": true
+}

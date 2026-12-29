@@ -1,0 +1,7 @@
+{
+  "type": "join",
+  "v": "0.5",
+  "role": "spectator",
+  "view": "public",
+  "name": "Observer"
+}

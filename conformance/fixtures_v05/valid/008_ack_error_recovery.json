@@ -1,0 +1,15 @@
+{
+  "type": "ack",
+  "id": "act_002",
+  "ok": false,
+  "code": "illegal_action",
+  "message": "Action 'fly' is not available.",
+  "actions": [
+    {
+      "name": "guess",
+      "params": {
+        "n": { "type": "int", "min": 1, "max": 10 }
+      }
+    }
+  ]
+}

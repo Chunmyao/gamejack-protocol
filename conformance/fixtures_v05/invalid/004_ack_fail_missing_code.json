@@ -1,0 +1,6 @@
+{
+  "type": "ack",
+  "id": "act_001",
+  "ok": false,
+  "message": "Missing error code."
+}

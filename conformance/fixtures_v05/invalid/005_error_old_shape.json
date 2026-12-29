@@ -1,0 +1,5 @@
+{
+  "type": "error",
+  "error": "version_mismatch",
+  "detail": "Old v0.4 error shape should be rejected."
+}
