@@ -2,6 +2,14 @@
 
 本文档记录 **GameJack (`gamejack-protocol`)** 协议规范与参考实现的重要变更。
 
+## 2026-12-29 — GameJack v0.4 正式版（结算回执、增量网格与实机防剧透沉淀）
+
+### Added & Changed
+- **SPEC.md / schemas/gamejack-0.4.schema.json**：v0.4 升为正式规范（v0.2 / v0.3 严格向后兼容超集）：结算帧与机读反馈（`settled_frame_id` + 结构化 `feedback`）、`get_asset` 标准错误、受控多模态、结算屏障与增量网格（`grid_diff`）、UI 锁定按钮（`enabled` / `lock_reason` / `destructive`）与稀疏可选字段规范。
+- **mcp_bridge.py**：透传 v0.4 回执字段（`settled_frame_id` / `feedback` / `transitioning`）；帧推进后自动清除陈旧 `transitioning` 并更新为 `settled`。
+- **实机验证**：《酒鬼女神的酒诡》UE5 适配器全链路实测（菜单/探索/决斗/酒诡卡选目标/取消），洗牌后暗杯、事件日志与旁观隔离均经严格隔离验证。
+- **README.md**：同步更新至 v0.4。
+
 ## 2026-12-27 — GameJack v0.3 正式版封板（严格隔离、异步过渡与跨引擎实战沉淀）
 
 ### Added & Changed
