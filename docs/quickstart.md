@@ -119,23 +119,23 @@ if __name__ == "__main__":
 
 1. **跑黑盒体检仪**（验证你拿到了 GJ 协议合格证）：
    ```bash
-   .venv/bin/python conformance/check_server.py --uri ws://127.0.0.1:8765 --players 1
+   python conformance/check_server.py --uri ws://127.0.0.1:8765 --players 1
    ```
 2. **零改动接入通用 AI**：
    ```bash
-   .venv/bin/python ai_driver.py --mock --uri ws://127.0.0.1:8765
+   python ai_driver.py --mock --uri ws://127.0.0.1:8765
    # 或接本地 Ollama：
-   .venv/bin/python ai_driver.py --provider ollama --model qwen2.5:3b --uri ws://127.0.0.1:8765
+   python ai_driver.py --provider ollama --model qwen2.5:3b --uri ws://127.0.0.1:8765
    ```
 3. **零改动接入盲人外壳 / 网页调试台**：
    ```bash
-   .venv/bin/python a11y_shell.py --uri ws://127.0.0.1:8765
+   python a11y_shell.py --uri ws://127.0.0.1:8765
    ```
    浏览器打开 `http://127.0.0.1:8765/` 即可看到自动渲染的表单和事件流。
 
 ---
 
-## 四、用其他语言（Go / Rust / Node.js / Unity）接入的 4 条最小清单
+## 四、用其他语言（Go / Rust / Node.js / Unity）接入的 5 条最小清单
 
 只要你的 WebSocket 服务端满足这 4 件事，就能直接通过 `conformance/check_server.py`：
 
@@ -143,5 +143,6 @@ if __name__ == "__main__":
 2. **主动推送 `semantic_frame`**：严格隔离 `self.private`，不含 `seed` / `thought`；非回合座位 `available_actions` 恒为 `[]`。
 3. **回执 `action_ack` + 幂等防重**：每个 `semantic_action` 必回 `action_ack`；重复 `action_id` 只执行一次，返回原回执并附加 `"duplicate": true`；错误码严格限定为 `stale_frame`、`illegal_action`、`invalid_params`、`not_your_turn`、`seat_invalid`。
 4. **观战只读（可选）**：若开放 `spectate(spectator_view="public")`，必须保证无 `god_view`、无暗牌、无 `seed`，且拒绝一切动作消息。
+5. **安全默认值（Check 9）**：全知观战与暗牌落盘默认关闭（需显式开启并鉴权）；本地服务端默认仅监听回环地址；本地 WebSocket 校验 `Origin`（跨站握手拒绝，引擎不暴露升级头时用 `--skip-origin-check`）；在线座位防无凭证顶号（`seat_occupied` / `room_full`）。
 
-完整消息字段与约束请查阅 [SPEC.md](../SPEC.md) 和 [schemas/gamejack-0.3.schema.json](../schemas/gamejack-0.3.schema.json)。
+完整消息字段与约束请查阅 [SPEC.md](../SPEC.md) 和 [schemas/gamejack-0.4.schema.json](../schemas/gamejack-0.4.schema.json)。
