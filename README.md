@@ -5,7 +5,7 @@
 
 > **当前版本概览（v0.4，向后兼容 v0.2 / v0.3）**
 > - **协议规范与 Schema**：[SPEC.md](SPEC.md) + [schemas/gamejack-0.4.schema.json](schemas/gamejack-0.4.schema.json)（保留 [v0.3](schemas/gamejack-0.3.schema.json) / [v0.2](schemas/gamejack-0.2.schema.json) 兼容 Schema）
-> - **v0.4 核心特性**：结算回执（`settled_frame_id` + `feedback`）、错误恢复能力声明（`capabilities.error_recovery`）、增量网格（`grid_diff` / `get_state.full_grid`）与受控多模态引用（`get_asset` / `asset_data`）
+> - **v0.4 核心特性**：结算回执（`settled_frame_id` + `feedback`）、错误恢复能力声明（`capabilities.error_recovery`）与可选增量网格（`grid_diff` / `get_state.full_grid`）
 > - **SDK 与 CLI**：可安装 `gamejack` Python 包（[pyproject.toml](pyproject.toml)），提供 `GameAdapter` 基类与统一命令 `gj check | play | mcp | serve`
 > - **参考游戏与验证套**：`wumpus`（5×5 盲玩地牢）、`splendor`（桥接开源 [`Srivar-Burla/splendor`](https://github.com/Srivar-Burla/splendor)）及 `conformance/` 静态 Schema 与动态黑盒测试；另保留 v0.1 演示（《吹牛骰子》、《2048》、《Elite-Poker》）
 
@@ -34,7 +34,7 @@
   4. 紧急度分级（`interrupt` / `normal` / `background`）
 - **幂等回执与 5 个错误码**：重复 `action_id` 仅执行一次并返回原回执 + `"duplicate": true`；局内错误码限定为 `stale_frame`、`illegal_action`、`invalid_params`、`not_your_turn`、`seat_invalid`（握手错误另走 `error`）。
 - **重连、观战与安全默认值**：`seat_token` 禁入日志与 URL 查询参数；重连断开旧连接并推送同 `frame_id` 快照；默认仅监听回环地址，全知观战与明文持久化私密状态默认关闭。
-- **可选扩展**：实时步进门控、`get_state`（含 `full_grid`）、结算屏障与错误恢复、`grid_diff`、受控多模态 `get_asset` / `asset_data`。
+- **可选扩展**：实时步进门控、`get_state`（含 `full_grid`）、结算屏障与错误恢复、增量网格 `grid_diff`。
 - **游戏层推荐模式**：UI 锁定按钮、动画阶段、区域危险物倒计时与静态元数据去重等工程经验不进核心信封，统一收录于 [docs/adapter-best-practices.md](docs/adapter-best-practices.md)。
 - **Non-Goals**：TLS/WSS 部署、观战延迟、令牌轮换、心跳背压、断线历史补发、反作弊/提示词注入根治、账号大厅与多语言 SDK。
 

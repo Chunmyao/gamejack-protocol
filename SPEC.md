@@ -48,13 +48,12 @@
 | `action_ack` | 服务端 → 客户端 | 返回动作受理结果或最小错误码（可选附结算帧与反馈） |
 | `error` | 服务端 → 客户端 | 连接或握手级错误（与局内 `action_ack` 错误码区分） |
 
-### 2.2 可选扩展消息（3 条）
+### 2.2 可选扩展消息（2 条）
 
 | 消息 | 方向 | 用途 |
 | :--- | :--- | :--- |
 | `spectate` / `spectating` | 旁观者 ↔ 服务端 | 只读观战握手与视角分级（`public` / `omniscient`） |
 | `get_state` | 客户端 → 服务端 | 按需拉取最新帧（支持可选 `full_grid: true`） |
-| `get_asset` / `asset_data` | 客户端 ↔ 服务端 | 按需拉取帧内声明的可见多模态素材 |
 
 > **关于 `thought`**：核心协议不定义顶层 `thought` 字段。`semantic_frame` **MUST NOT** 包含顶层 `thought`。若游戏自身存在公开推理或读心术规则，相关字段 **SHOULD** 置于游戏层 `params`，并在 `desc` 中注明可见范围。
 
@@ -318,32 +317,7 @@
 - 在地图、视口与尺寸不变且变化格数较小（建议 `<= 64` 且 `<= 15%`）时，服务端 **MAY** 下发 `world.grid_diff`（元素为 `{ "x": int, "y": int, "c": string }`）与 `world.grid_diff_base_frame` 替代全量 `grid_rows`。
 - 支持此扩展的服务端 **SHOULD** 支持 `get_state` 携带 `full_grid: true` 强制返回全量快照。
 
-### 6.4 受控多模态附件（实验）
-
-- `semantic_frame` **MUST NOT** 内联 Base64 素材，仅可在 `world.assets` 声明当前可见的轻量 `asset_ref`（必填 `asset_id`、`kind`、`mime`、`alt`）。
-- 客户端 **MAY** 发送 `get_asset` 按需拉取，服务端返回 `asset_data`（Base64 + 可选 `sha256`）或错误（`asset_not_found` / `asset_not_visible` / `asset_too_large`）。
-
-```json
-{
-  "type": "get_asset",
-  "seat_token": "tok_a1b2c3...",
-  "asset_id": "map_crop_01",
-  "max_bytes": 65536
-}
-```
-
-```json
-{
-  "type": "asset_data",
-  "asset_id": "map_crop_01",
-  "mime": "image/png",
-  "encoding": "base64",
-  "data": "iVBORw0KGgo=",
-  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-}
-```
-
-> **游戏层推荐命名（不进核心信封）**：动画阶段（`anim_phase` / `anim_progress`）、区域危险物三态倒计时（`area_hazard`）、场景滚动（`world.environment_motion`）、关卡相对时钟（`world.level_time_ms`）与静态元数据去重经验，统一记录在 [docs/adapter-best-practices.md](docs/adapter-best-practices.md)。
+> **游戏层推荐命名与未落地提案（不进正式 v0.4 Schema）**：动画阶段（`anim_phase` / `anim_progress`）、区域危险物三态倒计时（`area_hazard`）、场景滚动（`world.environment_motion`）、关卡相对时钟（`world.level_time_ms`）与静态元数据去重经验统一记录在 [docs/adapter-best-practices.md](docs/adapter-best-practices.md)；尚未在参考实现落地的提案（如受控多模态附件 `get_asset` / `asset_data`）留在 [docs/roadmap.md](docs/roadmap.md) 与 RFC 中评估。
 
 ---
 
