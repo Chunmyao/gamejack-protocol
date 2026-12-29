@@ -1,0 +1,7 @@
+{
+  "type": "join",
+  "v": "1.0",
+  "role": "spectator",
+  "view": "seat",
+  "seat": "player_1"
+}

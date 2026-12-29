@@ -25,7 +25,7 @@
     },
     "spectator_view": {
       "type": "string",
-      "enum": ["public", "omniscient"]
+      "enum": ["public", "seat", "omniscient"]
     },
     "urgency": {
       "type": "string",
@@ -85,15 +85,25 @@
     "join": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type"],
+      "required": ["type", "v"],
       "properties": {
         "type": { "const": "join" },
         "v": { "$ref": "#/$defs/version" },
         "name": { "type": "string", "minLength": 1, "maxLength": 64 },
         "token": { "type": "string", "minLength": 1 },
         "role": { "$ref": "#/$defs/role", "default": "player" },
-        "view": { "$ref": "#/$defs/spectator_view", "default": "public" }
-      }
+        "view": { "$ref": "#/$defs/spectator_view", "default": "public" },
+        "seat": { "type": "string", "minLength": 1 }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "view": { "const": "seat" } },
+            "required": ["view"]
+          },
+          "then": { "required": ["seat", "token"] }
+        }
+      ]
     },
     "joined": {
       "type": "object",
@@ -101,6 +111,7 @@
       "properties": {
         "type": { "const": "joined" },
         "v": { "$ref": "#/$defs/version" },
+        "game": { "type": "string", "minLength": 1 },
         "seat": { "type": "string", "minLength": 1 },
         "token": { "type": "string", "minLength": 1 },
         "role": { "$ref": "#/$defs/role", "default": "player" },
@@ -194,18 +205,20 @@
     },
     "frame": {
       "type": "object",
-      "required": ["type", "seq", "self", "world", "actions"],
+      "required": ["type", "seq", "status", "world", "actions"],
       "properties": {
         "type": { "const": "frame" },
         "v": { "$ref": "#/$defs/version" },
         "seq": { "type": "integer", "minimum": 0 },
+        "status": { "type": "string", "minLength": 1 },
         "turn_timeout_ms": { "type": "integer", "minimum": 1 },
-        "summary": { "type": "string" },
+        "stale": { "type": "boolean" },
+        "transition_reason": { "type": "string", "minLength": 1 },
         "role": { "$ref": "#/$defs/role" },
         "view": { "$ref": "#/$defs/spectator_view" },
         "self": {
           "type": "object",
-          "required": ["seat"],
+          "default": {},
           "properties": {
             "seat": { "type": "string", "minLength": 1 },
             "private": { "type": "object", "default": {} },
@@ -214,15 +227,11 @@
         },
         "world": {
           "type": "object",
-          "required": ["status"],
           "properties": {
-            "status": { "type": "string" },
             "realtime": { "type": "boolean" },
             "step_gated": { "type": "boolean" },
             "step_duration_ms": { "type": "integer", "minimum": 1 },
             "game_time_ms": { "type": "integer", "minimum": 0 },
-            "stale": { "type": "boolean" },
-            "transition_reason": { "type": "string", "minLength": 1 },
             "base_seq": { "type": "integer", "minimum": 0 },
             "grid_diff": {
               "type": "array",

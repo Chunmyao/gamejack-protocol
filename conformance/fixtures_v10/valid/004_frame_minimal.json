@@ -1,7 +1,7 @@
 {
   "type": "frame",
   "seq": 1,
-  "self": { "seat": "player_1" },
-  "world": { "status": "playing" },
+  "status": "playing",
+  "world": { "steps": 0 },
   "actions": [{ "name": "pass" }]
 }

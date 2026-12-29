@@ -29,10 +29,11 @@
 | 凭证 | `seat_token` / `spectator_token` | `token` | 全协议统一 |
 | 信封座位 | `seat_id` / `self.id` | `seat` | 信封统一（`world` 内回合归属由游戏层自定） |
 | 规则 | `rules_summary` | `rules` | 仅在 `joined` 中下发一次 |
-| 推帧消息 | `semantic_frame` | `frame` | 极简帧仅 5 个必填字段 |
+| 推帧消息 | `semantic_frame` | `frame` | 极简帧 5 骨架：`type`/`seq`/`status`/`world`/`actions`（`self` 可省） |
+| 对局阶段 | `world.status` | `frame.status` | 移出 `world` 顶层归信封，避免与游戏业务字段撞名 |
 | 帧序号 | `frame_id` / `settled_frame_id` / `grid_diff_base_frame` | `seq` / `settled_seq` / `base_seq` | 行业通用，避免与 `type:"frame"` 自指 |
 | 超时 | `turn_timeout_sec` | `turn_timeout_ms` | 时间单位统一毫秒 |
-| 摘要 | `summary_text` | `summary` | 去除冗余后缀 |
+| 摘要 | `summary_text` | （移除，放游戏层） | 保持信封极简 |
 | 动作表 | `available_actions[].action` | `actions[].name` | 避免外内层重复 `action` |
 | 动作消息 | `semantic_action` + `action_id` + `action` | `action` + `id` + `name` | 调用侧 `name` 与 `actions[].name` 完全同名 |
 | 回执消息 | `action_ack` + `action_id` | `ack` + `id` | 短词对齐 |
@@ -55,24 +56,27 @@ WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再�
 { "type": "join", "v": "1.0", "name": "Agent-Alpha" }
 ```
 
-旁观（`role: "spectator"`）与全知视角（`view: "omniscient"`）均为**严格可选（MAY）**：
+旁观（`role: "spectator"`）与视角（`view: "public" | "seat" | "omniscient"`）均为**严格可选（MAY）**：
 - 不开放观战的服务端收到 `role: "spectator"` 时，**MUST** 返回 `error`（`code: "spectator_disabled"`）。
-- 全知视角默认关闭；未开启或未授权时，**MUST** 返回 `error`（`code: "spectator_view_denied"`）或安全降级为 `"public"` 并在 `joined.view` 中如实声明。
+- 跟看指定座位（`view: "seat"`）时，客户端 **MUST** 提供目标 `seat` 与有效 `token`（该座位的令牌或管理员观战令牌），服务端只读镜像推帧且**不得踢掉原在线玩家**。
+- 全知视角（`view: "omniscient"`）默认关闭；未开启或未授权时，**MUST** 返回 `error`（`code: "spectator_view_denied"`）或安全降级为 `"public"` 并在 `joined.view` 中如实声明。
 
 ```json
-{ "type": "join", "v": "1.0", "role": "spectator", "view": "public" }
+{ "type": "join", "v": "1.0", "role": "spectator" }
+{ "type": "join", "v": "1.0", "role": "spectator", "view": "seat", "seat": "player_1", "token": "tok_p1" }
 ```
 
 ```json
 { "type": "joined", "v": "1.0", "role": "spectator", "view": "public" }
 ```
 
-玩家入座响应（`role` 为 `"player"` 或省略时 **MUST** 包含 `seat` 与 `token`）：
+玩家入座响应（`role` 为 `"player"` 或省略时 **MUST** 包含 `seat` 与 `token`；可选附 `game` 标识当前游戏）：
 
 ```json
 {
   "type": "joined",
   "v": "1.0",
+  "game": "guess-number",
   "seat": "player_1",
   "token": "tok_a1b2c3",
   "role": "player",
@@ -88,14 +92,14 @@ WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再�
 
 #### `frame`
 
-极简合法帧仅需 5 个字段：
+极简合法帧仅需 5 个骨架字段（`self` 可省略，座位沿用 `joined.seat`；`status` 置于顶层，`world` 保持纯游戏层空间）：
 
 ```json
 {
   "type": "frame",
   "seq": 1,
-  "self": { "seat": "player_1" },
-  "world": { "status": "playing" },
+  "status": "playing",
+  "world": { "steps": 0 },
   "actions": [{ "name": "pass" }]
 }
 ```
@@ -106,14 +110,13 @@ WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再�
 {
   "type": "frame",
   "seq": 12,
+  "status": "playing",
   "turn_timeout_ms": 30000,
   "self": {
-    "seat": "player_1",
     "private": { "hand": [0, 2, 5] },
     "public": { "card_count": 3 }
   },
   "world": {
-    "status": "playing",
     "turn": 4,
     "active_seat": "player_1",
     "realtime": true,
@@ -211,7 +214,7 @@ WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再�
 | `join.role` / `joined.role` | `"player"` |
 | `join.view` | `"public"` |
 | `frame.v` | 沿用 `joined.v` |
-| `self.private` / `self.public` | `{}` |
+| `frame.self` / `self.private` / `self.public` | `{}`（`self.seat` 沿用 `joined.seat`） |
 | `events` | `[]` |
 | `events[].urgency` | `"normal"` |
 | `events[].trust` | `"system"` |

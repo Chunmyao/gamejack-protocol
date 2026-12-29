@@ -1,6 +1,7 @@
 {
   "type": "joined",
   "v": "1.0",
+  "game": "guess-number",
   "seat": "player_1",
   "token": "tok_a1b2c3",
   "role": "player",

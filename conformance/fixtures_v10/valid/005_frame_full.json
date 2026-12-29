@@ -2,15 +2,13 @@
   "type": "frame",
   "v": "1.0",
   "seq": 12,
+  "status": "playing",
   "turn_timeout_ms": 30000,
-  "summary": "Your turn.",
   "self": {
-    "seat": "player_1",
     "private": { "hand": [0, 2, 5] },
     "public": { "card_count": 3 }
   },
   "world": {
-    "status": "playing",
     "turn": 4,
     "active_seat": "player_1",
     "realtime": true,

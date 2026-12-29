@@ -1,8 +1,8 @@
 {
   "type": "frame",
   "seq": 1,
+  "status": "playing",
   "thought": "hidden reasoning",
-  "self": { "seat": "player_1" },
-  "world": { "status": "playing" },
+  "world": {},
   "actions": []
 }

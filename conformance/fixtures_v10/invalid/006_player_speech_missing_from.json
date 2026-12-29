@@ -1,8 +1,8 @@
 {
   "type": "frame",
   "seq": 1,
-  "self": { "seat": "player_1" },
-  "world": { "status": "playing" },
+  "status": "playing",
+  "world": {},
   "events": [
     { "trust": "player_speech", "text": "Spoofed without from!" }
   ],
