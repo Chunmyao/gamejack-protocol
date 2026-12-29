@@ -176,8 +176,8 @@ def project_frame(
 
     if seat_id is not None:
         seat = full_state["seats"][seat_id]
-        frame["seat_id"] = seat_id
         frame["self"] = {
+            "id": seat_id,
             "public": deepcopy(seat.get("public", {})),
             "private": deepcopy(seat.get("private", {})),
         }
@@ -188,7 +188,7 @@ def project_frame(
         )
     elif is_omniscient:
         # 仅在显式授权全知观战时才暴露全部座位私有状态；严禁混入玩家帧。
-        frame["self"] = {"public": {}, "private": {}}
+        frame["self"] = {"id": "spectator", "public": {}, "private": {}}
         frame["world"]["players"] = {
             sid: {
                 "public": deepcopy(s.get("public", {})),
@@ -199,7 +199,7 @@ def project_frame(
         frame["available_actions"] = []
     else:
         # 默认 public 观战：清空所有座位私有暗牌，只读无动作。
-        frame["self"] = {"public": {}, "private": {}}
+        frame["self"] = {"id": "spectator", "public": {}, "private": {}}
         frame["available_actions"] = []
 
     return frame

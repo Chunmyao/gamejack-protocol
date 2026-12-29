@@ -1,11 +1,11 @@
-# 极简接入指南：把你的游戏接上 GameJack v0.4
+# 快速接入指南：将游戏接入 GameJack v0.4
 
-这份指南让你在 **10 分钟内**把一款回合制游戏接进 **GameJack（GJ）v0.4**（向后兼容 v0.2/v0.3），并直接复用：
-- 通用 AI 驱动（`gj play`：Ollama / OpenAI / Gemini / Mock，一行特判不写）
+本文档说明如何将一款回合制游戏接入 **GameJack（GJ）v0.4**（向后兼容 v0.2 / v0.3），并复用仓库内置的工具链：
+- 通用 AI 驱动（`gj play`：Ollama / OpenAI / Gemini / Mock，无需针对具体游戏编写特判）
 - MCP 桥接入口（`gj mcp`）
 - 非视觉 / 读屏参考外壳（纯键盘操作）
 - 通用网页调试台（Protocol Inspector）
-- 黑盒体检仪（`gj check`）
+- 动态黑盒验收工具（`gj check`）
 
 ---
 
@@ -21,14 +21,14 @@ pip install -e .
 
 ## 二、先记一个核心心法：两层字段模型
 
-- **协议层（信封）—— GJ 固定规矩**：`protocol`、`seat_token`、`action_id`、`frame_id`、`self.private`、`self.public`、`world`、`events`、`available_actions`、`action_ack`（5 个错误码）。
+- **协议层（信封）—— GJ 固定字段**：`protocol`、`seat_token`、`action_id`、`frame_id`、`self.id`、`self.private`、`self.public`、`world`、`events`、`available_actions`、`action_ack`（5 个错误码）。
 - **游戏层（信纸）—— 100% 你说了算**：`params` 里的参数名、`self.private` / `self.public` / `world` 里的具体字段。
 
 使用 `GameAdapter` 基类时，`frame_id`、重连快照、参数 Schema 严格校验和 5 个错误码**全部自动托管**，你只需要写纯游戏逻辑。
 
 ---
 
-## 三、极简 Python 示例：猜数字游戏（约 30 行）
+## 三、Python 示例：猜数字游戏（约 35 行）
 
 新建 `my_guess_game.py`：
 
@@ -78,15 +78,28 @@ if __name__ == "__main__":
 
 > **注意**：`self._seed` 和 `self._target` 只保存在服务端内部，**绝不放进 `get_state` 的返回值**；只有对局结束后才允许导出回放。
 
+### `GameAdapter` API 速查
+
+| 类别 | 方法 / 属性 | 说明 |
+| :--- | :--- | :--- |
+| 必填 hook | `get_state(seat_id)` | 返回 `(self_private, self_public, world)` 三元组（均为 `dict`），只包含 `seat_id` 可见的数据 |
+| 必填 hook | `get_actions(seat_id)` | 返回 `available_actions` 列表（仅在该座位可行动时被调用） |
+| 必填 hook | `on_action(seat_id, action, params)` | 执行已校验的动作；可返回 `str`、`list[event]`、`dict[seat_id, list[event]]` 或 `None` |
+| 可选 hook | `on_start()` | 房间坐满时调用一次，默认将 `self.active_seat` 设为 `"player_1"`；返回值同 `on_action` |
+| 可选 hook | `get_public_world()` | 为 `spectator_view="public"` 提供公开桌面状态；未覆写时默认回退到首位座位的 `world` |
+| 状态辅助 | `self.status` | 对局状态，常见取值 `"waiting" \| "playing" \| "finished"` |
+| 状态辅助 | `self.active_seat` | 多人回合制中在此切换行动座位（例如设为 `"player_2"`）；`None` 表示同时可行动 |
+| 状态辅助 | `self.finish(winner=...)` | 将 `self.status` 置为 `"finished"` 并清空 `self.active_seat` |
+
 ---
 
 ## 四、三步验收（统一 `gj` CLI）
 
-1. **跑黑盒体检仪**（验证你拿到了 GJ 协议合格证）：
+1. **运行黑盒验收**（验证服务端满足 GJ 协议约束）：
    ```bash
    gj check --uri ws://127.0.0.1:8765 --players 1
    ```
-2. **零改动接入通用 AI**：
+2. **接入通用 AI 驱动**（使用 `openai` / `gemini` 前需先设置 `OPENAI_API_KEY` / `GEMINI_API_KEY` 环境变量）：
    ```bash
    gj play --mock --uri ws://127.0.0.1:8765
    # 或接本地 Ollama：
@@ -108,7 +121,7 @@ if __name__ == "__main__":
 2. **主动推送 `semantic_frame`**：严格隔离 `self.private`，不含 `seed` / `thought`；非回合座位 `available_actions` 恒为 `[]`。
 3. **回执 `action_ack` + 幂等防重**：每个 `semantic_action` 必回 `action_ack`（先发 `action_ack`，再推对应 `semantic_frame`）；重复 `action_id` 只执行一次，返回原回执并附加 `"duplicate": true`；错误码严格限定为 `stale_frame`、`illegal_action`、`invalid_params`、`not_your_turn`、`seat_invalid`。
 4. **观战只读（可选）**：若开放 `spectate(spectator_view="public")`，必须保证无 `god_view`、无暗牌、无 `seed`，且拒绝一切动作消息。
-5. **安全默认值（Check 9）**：全知观战与暗牌落盘默认关闭（需显式开启并鉴权）；本地服务端默认仅监听回环地址；本地 WebSocket 校验 `Origin`（跨站握手拒绝，引擎不暴露升级头时用 `--skip-origin-check`）；在线座位防无凭证顶号（`seat_occupied` / `room_full`）。
+5. **安全默认值（`gj check` 第 9 项）**：`gj check` 的第 9 项用于校验安全默认值——全知观战与明文持久化私密状态默认关闭（需显式开启并鉴权）；本地服务端默认仅监听回环地址；本地 WebSocket 校验 `Origin` 并拒绝跨站握手（若嵌入的游戏引擎不暴露 HTTP Upgrade `Origin` 头，运行验收时可加 `--skip-origin-check`）；在线座位拒绝未鉴权占座请求（推荐返回 `seat_taken`，兼容 `seat_occupied` / `room_full`）。
 
 ### 推荐防泄密写法：单点投影 `project_frame`
 

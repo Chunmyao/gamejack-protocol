@@ -287,6 +287,8 @@ class GameJackServer:
         """Bridge a v0.1 game object into v0.2 (ok, error, detail, frames) semantics."""
         if seat_id not in getattr(self.game, "players", {}):
             return False, "seat_invalid", f"Unknown seat: {seat_id}", {}
+        if not isinstance(frame_id, int) or isinstance(frame_id, bool):
+            return False, "invalid_params", "Field 'frame_id' must be an integer.", {}
         ok, frames = self.game.apply_action(
             seat_id=seat_id,
             frame_id=frame_id,

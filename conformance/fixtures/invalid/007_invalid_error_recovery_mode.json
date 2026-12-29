@@ -1,0 +1,9 @@
+{
+  "type": "joined",
+  "protocol": "0.4",
+  "seat_id": "player_1",
+  "seat_token": "tok_a1b2c3d4",
+  "capabilities": {
+    "error_recovery": "auto_retry"
+  }
+}

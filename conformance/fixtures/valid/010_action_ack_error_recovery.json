@@ -1,0 +1,17 @@
+{
+  "type": "action_ack",
+  "action_id": "act_err_rec_001",
+  "ok": false,
+  "error": "illegal_action",
+  "detail": "Action 'fly' is not available.",
+  "available_actions": [
+    {
+      "action": "guess",
+      "label": "Guess",
+      "desc": "Submit an integer from 1 to 10.",
+      "params": {
+        "number": { "type": "int", "min": 1, "max": 10 }
+      }
+    }
+  ]
+}

@@ -3,50 +3,56 @@
 > [!IMPORTANT]
 > **命名与免责声明**：本项目（开源仓库 `gamejack-protocol`）为**非视觉、语义原生游戏外设协议**，与德国 Engelmann Software 旗下的 GameJack 光驱/镜像软件**无任何关联**。
 
-> **当前仓库状态**：  
-> - **协议规范**：[SPEC.md](SPEC.md)（**v0.4 正式版**，v0.2 / v0.3 的严格向后兼容超集）+ 正式 JSON Schema [schemas/gamejack-0.4.schema.json](schemas/gamejack-0.4.schema.json)（[v0.3 Schema](schemas/gamejack-0.3.schema.json) / [v0.2 Schema](schemas/gamejack-0.2.schema.json) 保持兼容）
-> - **v0.4 新增**：结算回执 `settled_frame_id` + 结构化 `feedback`（outcome/reason/summary）、`get_asset` 标准错误、受控多模态与增量网格（`grid_diff`）、UI 锁定按钮与稀疏可选字段规范；MCP 桥透传全部回执字段，陈旧 `transitioning` 在帧推进后自动清除  
-> - **原生 v0.2 参考实现与压测游戏**：`wumpus`（5×5 无坐标盲玩地牢）与 `splendor`（零改动桥接开源 MIT `Srivar-Burla/splendor` 复合动作《璀璨宝石》），含 `conformance/` 一致性测试套与纯静态回放器 [docs/replay.html](docs/replay.html)  
-> - **向后兼容 v0.1 演示**：《吹牛骰子》、《2048》（`term2048`）、《Elite-Poker》（Node + React GUI）及 [verify_gamejack.py](verify_gamejack.py)（11/11 回归通过）
+> **当前版本概览（v0.4，向后兼容 v0.2 / v0.3）**
+> - **协议规范与 Schema**：[SPEC.md](SPEC.md) + [schemas/gamejack-0.4.schema.json](schemas/gamejack-0.4.schema.json)（保留 [v0.3](schemas/gamejack-0.3.schema.json) / [v0.2](schemas/gamejack-0.2.schema.json) 兼容 Schema）
+> - **v0.4 核心特性**：结算回执（`settled_frame_id` + `feedback`）、错误恢复能力声明（`capabilities.error_recovery`）、增量网格（`grid_diff` / `get_state.full_grid`）与受控多模态引用（`get_asset` / `asset_data`）
+> - **SDK 与 CLI**：可安装 `gamejack` Python 包（[pyproject.toml](pyproject.toml)），提供 `GameAdapter` 基类与统一命令 `gj check | play | mcp | serve`
+> - **参考游戏与验证套**：`wumpus`（5×5 盲玩地牢）、`splendor`（桥接开源 [`Srivar-Burla/splendor`](https://github.com/Srivar-Burla/splendor)）及 `conformance/` 静态 Schema 与动态黑盒测试；另保留 v0.1 演示（《吹牛骰子》、《2048》、《Elite-Poker》）
 
-**GameJack（GJ）** 是一个面向回合制游戏与动态交互环境的**非视觉、语义原生（Semantic-Native）通用外设协议**，以及基于 Python 的轻量开源参考实现。  
-**核心铁律**：**协议只管跨实现必须一致的语义，策略与部署不进规范。**
-
----
-
-## 1. 核心定位与“三端合一”
-
-- **技术红线**：只认“逻辑层直出”，不做截屏 OCR、音频识别或模拟键鼠；GJ 不提供权威服务器与联机同步逻辑；带内核反作弊的商业网游明确划出射程。
-- **“三端合一”指的是底层语义数据线合一，而不是屏幕画面合一**：
-  - **AI Agent**（[ai_driver.py](ai_driver.py)）：纯 WebSocket 主动推帧，内置动态 `anyOf` JSON Schema 强约束输出、精简示例 Prompt（剥离 UI 词典省 Token）、本地预校验与耗时/Token 统计。
-  - **人类玩家**：通用调试端 Protocol Inspector（[web_console.html](web_console.html)，支持可选 `labels` 中文显示与通用 2D `god_view` 网格）或各游戏正式前端（如 `Elite-Poker` React 牌桌）。
-  - **非视觉 / 读屏参考外壳**（[a11y_shell.py](a11y_shell.py)）：纯键盘 + `urgency` 语音打断分级，验证无像素画面下的完整可玩性。
-- **独立性**：原生 WebSocket 主动推帧始终是本体；[mcp_bridge.py](mcp_bridge.py) 只是独立生态兼容转接器（已支持 v0.4 `settled_frame_id` / `feedback` / `transitioning` 回执透传，以及 v0.2 `action_id`、`action_ack`、`rules_summary` 与 `uri` 临时覆盖）。
+**GameJack（GJ）** 是一个面向回合制游戏与步进交互环境的**非视觉、语义原生（Semantic-Native）通用外设协议**，以及基于 Python 的轻量开源参考实现。协议只约定跨实现必须一致的语义，部署策略与游戏表现层留在规范之外。
 
 ---
 
-## 2. 协议核心一览（v0.2 核心 + v0.3 / v0.4 扩展）（详见 [SPEC.md](SPEC.md)）
+## 1. 定位与三端合一
 
-- **两层字段模型**：协议层（信封）固定跨实现一致的语义字段；游戏层（信纸：`params`、`private`/`public`/`world`、`events[].data`）100% 由具体游戏规则决定。`thought` 与 `cue` 已移出核心协议。
-- **四条核心约束**：① 座位视图硬隔离（含 `public` 观战禁泄暗牌） ② 动态合法动作表与类型上限（基础类型 + 一维数组 + 一层扁平对象） ③ 语义来源标记（`system` vs `player_speech` + `from`） ④ 紧急度分级（`interrupt` / `normal` / `background`）。
-- **幂等回执与 5 个错误码**：`action_id` 重复提交仅执行一次并返回原回执 + `"duplicate": true`；错误码严格限定为 `stale_frame`、`illegal_action`、`invalid_params`、`not_your_turn`、`seat_invalid`（握手失败另走 `error`）。
-- **重连、观战、`seed` 与回放边界**：`seat_token` 禁入日志与 URL 查询参数，重连顶号踢旧连接并推最新快照；`spectator_view` 支持 `"public"` / `"omniscient"`；`seed` 与全视角回放严禁在局中露出。
-- **v0.3 / v0.4 扩展**：实时步进与 `get_state` 主动拉帧、异步过渡 `transitioning`、严格隔离（玩家/public 帧禁 `omniscient_*` / `debug_*` / `_internal_*` / `god_view` / 引擎类名）、结算回执 `settled_frame_id` + `feedback`、增量网格与受控多模态。
-- **Non-Goals**：TLS/WSS 部署参数、观战延迟时长、令牌轮换、心跳背压、断线历史事件补发、反作弊/提示词注入根治、账号大厅/数据库/商业经济、多语言 SDK 摊大饼。
+- **逻辑层直出**：状态与合法动作直接来自游戏逻辑层，不使用截屏 OCR、音频识别或模拟键鼠。本协议不承担权威服务器同步，也不覆盖带内核反作弊的商业网游。
+- **三端共享语义数据线**（非共享屏幕画面）：
+  - **AI Agent**（[ai_driver.py](ai_driver.py) / `gj play`）：消费 WebSocket 推送的 `semantic_frame`，基于动态 JSON Schema 约束输出并做本地预校验。
+  - **人类玩家**：通用调试台 [web_console.html](web_console.html)（支持可选 `labels` 显示，以及仅限全知观战模式的 2D `god_view` 网格）或各游戏正式前端。
+  - **非视觉 / 读屏参考外壳**（[a11y_shell.py](a11y_shell.py)）：纯键盘交互 + `urgency` 语音打断分级。
+- **协议独立性**：原生 WebSocket 主动推帧为协议本体；[mcp_bridge.py](mcp_bridge.py)（`gj mcp`）是独立的生态兼容转接器。
 
 ---
 
-## 3. 异构压测与实测基准（Benchmark）
+## 2. 协议要点（详见 [SPEC.md](SPEC.md)）
 
-| 游戏 | 接入方式 | 压测维度 | 实测结果 |
+- **两层字段模型**：协议层（信封）固定跨实现一致的语义字段；游戏层（信纸：`params`、`self.private`、`self.public`、`world`、`events[].data`）完全由具体游戏规则定义。
+- **四条核心约束**：
+  1. 座位视图硬隔离（含 `public` 观战禁止泄露暗牌与内部字段）
+  2. 动态合法动作表与参数类型封顶（基础类型、一维数组、一层扁平对象）
+  3. 语义来源标记（`system` 与带 `from` 的 `player_speech`）
+  4. 紧急度分级（`interrupt` / `normal` / `background`）
+- **幂等回执与 5 个错误码**：重复 `action_id` 仅执行一次并返回原回执 + `"duplicate": true`；局内错误码限定为 `stale_frame`、`illegal_action`、`invalid_params`、`not_your_turn`、`seat_invalid`（握手错误另走 `error`）。
+- **重连、观战与安全默认值**：`seat_token` 禁入日志与 URL 查询参数；重连断开旧连接并推送同 `frame_id` 快照；默认仅监听回环地址，全知观战与明文持久化私密状态默认关闭。
+- **可选扩展**：实时步进门控、`get_state`（含 `full_grid`）、结算屏障与错误恢复、`grid_diff`、受控多模态 `get_asset` / `asset_data`。
+- **游戏层推荐模式**：UI 锁定按钮、动画阶段、区域危险物倒计时与静态元数据去重等工程经验不进核心信封，统一收录于 [docs/adapter-best-practices.md](docs/adapter-best-practices.md)。
+- **Non-Goals**：TLS/WSS 部署、观战延迟、令牌轮换、心跳背压、断线历史补发、反作弊/提示词注入根治、账号大厅与多语言 SDK。
+
+---
+
+## 3. 参考接入实测记录
+
+以下为各参考游戏在单次本地/在线验证中的实测记录（非跨模型横向基准）：
+
+| 游戏 | 接入方式 | 验证维度 | 实测记录 |
 | :--- | :--- | :--- | :--- |
-| 《吹牛骰子》 | 自研轻量引擎 | 多人暗牌隔离 + 发言边界 | 11/11 回归通过（`verify_gamejack.py`） |
-| 《2048》 | 开源 `term2048` 适配 | 单人终端极薄适配 | 零改动 AI 完整完赛 |
-| 《Elite-Poker》 | 开源 Node+React 桥接 | 跨语言正式 GUI 零改动 | 暗牌无干扰 + 双端完赛通过 |
-| **5×5 盲玩地牢** | 原生 v0.2（[game_wumpus.py](game_wumpus.py)） | 无坐标空间拓扑 + 感官线索 | **Codex (GPT) 14 步零报错偷金逃生**；**本地 `Qwen2.5-3B` 6/6 首试合法命中、平均 936 ms/步、仅 12 output tokens/步**（总 Token `in=6069 / out=72`） |
-| **《璀璨宝石》** | 开源 MIT [`Srivar-Burla/splendor`](https://github.com/Srivar-Burla/splendor) 零改动桥接 | 高密度牌面 + 复合 `string[]` + 多人暗留隔离 | 4/4 一致性压测通过，双端零特判 AI 完整跑完 |
+| 《吹牛骰子》 | 自研轻量引擎（v0.1 兼容） | 多人暗牌隔离 + 发言边界 | `verify_gamejack.py` 12/12 通过（无 `Elite-Poker` 时 10 passed, 2 skipped） |
+| 《2048》 | 开源 `term2048` 适配（v0.1 兼容） | 单人终端极薄适配 | 通用 AI 驱动可完整完赛 |
+| 《Elite-Poker》 | 开源 Node+React 桥接（v0.1 兼容） | 跨语言正式 GUI | 暗牌无干扰 + 双端完赛 |
+| **5×5 盲玩地牢** | 原生 `game_wumpus.py` | 无坐标空间拓扑 + 感官线索 | Codex (GPT) 14 步零报错逃生；本地 `Qwen2.5-3B` 6/6 首试合法命中（均 936 ms/步、12 output tokens/步，总 `in=6069 / out=72`） |
+| **《璀璨宝石》** | 开源 MIT [`Srivar-Burla/splendor`](https://github.com/Srivar-Burla/splendor) 桥接 | 高密度牌面 + `string[]` + 暗留隔离 | 4/4 一致性测试通过，双端无特判 AI 完整跑完 |
 
-> **验收红线**：[ai_driver.py](ai_driver.py)、[a11y_shell.py](a11y_shell.py)、[mcp_bridge.py](mcp_bridge.py)、[web_console.html](web_console.html) 均通过自动化源码扫描，**零特定游戏 `if` 分支与专用词汇**。
+> **通用性检查**：[ai_driver.py](ai_driver.py)、[a11y_shell.py](a11y_shell.py)、[mcp_bridge.py](mcp_bridge.py)、[web_console.html](web_console.html) 均通过自动化源码扫描，不含特定游戏分支或专用词汇。
 
 ---
 
@@ -56,78 +62,101 @@
 | :--- | :--- |
 | [SPEC.md](SPEC.md) | **GameJack v0.4** 正式协议规范（向后兼容 v0.2 / v0.3） |
 | [CHANGELOG.md](CHANGELOG.md) | 协议规范与参考实现变更日志 |
-| [schemas/gamejack-0.4.schema.json](schemas/gamejack-0.4.schema.json) | **正式 v0.4 JSON Schema**（Draft 2020-12，覆盖结算回执、增量网格、受控多模态与防泄密约束） |
-| [schemas/gamejack-0.3.schema.json](schemas/gamejack-0.3.schema.json) | v0.3 历史兼容 JSON Schema（实时步进、异步过渡回执与 `get_state`） |
-| [schemas/gamejack-0.2.schema.json](schemas/gamejack-0.2.schema.json) | v0.2 历史兼容 JSON Schema |
-| [docs/replay.html](docs/replay.html) | 纯静态 JSON 回放器（零依赖，可直接托管到 GitHub Pages） |
-| [docs/quickstart.md](docs/quickstart.md) | 极简接入指南（约 50 行 Python 例子 + 多语言最小清单） |
-| [docs/adapter-best-practices.md](docs/adapter-best-practices.md) | 引擎适配器实战避坑手册（Unity/UE5 坐标、步进模式、文件 IPC 侧信道隔离、UI 控件零遗漏与差分事件） |
-| [docs/roadmap.md](docs/roadmap.md) | 演进路线图（P0/P1 优先级、RFC 观望区与 Non-Goals 边界） |
-| [mcp_http_gateway.py](mcp_http_gateway.py) | 鉴权 Streamable HTTP MCP 网关（供云端 Agent 远程接入，支持 chunked 与断线接管） |
-| [conformance/check_server.py](conformance/check_server.py) | **独立黑盒体检仪**（仅依赖 `websockets`，跨语言验证任意 GJ v0.2 / v0.3 / v0.4 服务端，内置前缀防泄密扫描与 `--check-v03`） |
-| [conformance/test_v02_conformance.py](conformance/test_v02_conformance.py) | v0.2 通用一致性与 5×5 盲玩地牢测试套（9/9） |
-| [conformance/test_v03_realtime_and_gateway.py](conformance/test_v03_realtime_and_gateway.py) | 实时步进、HTTP MCP 网关与 v0.4 回执自动化测试套（9/9） |
-| [conformance/test_splendor_v02.py](conformance/test_splendor_v02.py) | 开源《璀璨宝石》复合动作与暗牌预留压测（4/4） |
-| [server.py](server.py) | 统一 WebSocket + HTTP 服务端（支持 v0.2 与 v0.1） |
-| [game_wumpus.py](game_wumpus.py) | 5×5 无坐标盲玩地牢《猎杀乌姆帕斯》（原生 v0.2） |
-| [splendor_adapter.py](splendor_adapter.py) | 开源 `Srivar-Burla/splendor` 零改动 v0.2 适配器 |
-| [ai_driver.py](ai_driver.py) | 通用 AI 驱动（Ollama / OpenAI / Gemini / Mock + 动态 JSON Schema 约束输出） |
-| [a11y_shell.py](a11y_shell.py) | 通用非视觉 / 读屏语音参考外壳 |
-| [mcp_bridge.py](mcp_bridge.py) | 独立 `GJ-to-MCP` stdio 兼容转接器（支持至 v0.4 回执透传） |
-| [web_console.html](web_console.html) | 通用调试控制台（Protocol Inspector、上帝视角网格、中文 `labels` 支持） |
+| [pyproject.toml](pyproject.toml) | `gamejack` Python 包元数据、可选 `dev` 依赖（含 `jsonschema>=4.0`）与 `gj` CLI 入口 |
+| [gamejack/](gamejack/) | `GameAdapter` 基类、`create_server` / `serve` 与统一 CLI（`gj check \| mcp \| play \| serve`） |
+| [schemas/gamejack-0.4.schema.json](schemas/gamejack-0.4.schema.json) | 正式 v0.4 JSON Schema（Draft 2020-12） |
+| [schemas/gamejack-0.3.schema.json](schemas/gamejack-0.3.schema.json) / [0.2](schemas/gamejack-0.2.schema.json) | 历史兼容 JSON Schema |
+| [docs/quickstart.md](docs/quickstart.md) | 接入指南（约 35 行 Python 示例、`GameAdapter` API 速查与多语言最小清单） |
+| [docs/adapter-best-practices.md](docs/adapter-best-practices.md) | 适配器工程实践（坐标、步进模式、IPC 隔离、UI 锁定按钮、`project_frame` 与实机验证经验） |
+| [docs/RFC-v0.4-error-recovery.md](docs/RFC-v0.4-error-recovery.md) | v0.4 `capabilities.error_recovery` 错误恢复机制说明 |
+| [docs/roadmap.md](docs/roadmap.md) | 演进路线图与 Non-Goals |
+| [docs/replay.html](docs/replay.html) | 纯静态 JSON 回放器（零依赖） |
+| [conformance/check_server.py](conformance/check_server.py) | 动态黑盒验收工具（`gj check`，支持 `--check-v03` 与 `--skip-origin-check`） |
+| [conformance/test_schema_fixtures.py](conformance/test_schema_fixtures.py) | 静态 JSON Schema 正/反样本校验（`conformance/fixtures/`） |
+| [conformance/test_game_adapter.py](conformance/test_game_adapter.py) | `GameAdapter` SDK 与 `gj` CLI 自动化测试 |
+| [conformance/test_v02_conformance.py](conformance/test_v02_conformance.py) | v0.2 通用一致性与 5×5 地牢测试套（9/9） |
+| [conformance/test_v03_realtime_and_gateway.py](conformance/test_v03_realtime_and_gateway.py) | 实时步进、HTTP MCP 网关与 v0.4 回执测试套（10/10） |
+| [conformance/test_splendor_v02.py](conformance/test_splendor_v02.py) | 开源《璀璨宝石》复合动作与暗留隔离测试套（4/4） |
+| [server.py](server.py) | 统一 WebSocket + HTTP 服务端（支持 v0.1–v0.4） |
+| [mcp_http_gateway.py](mcp_http_gateway.py) | 鉴权 Streamable HTTP MCP 网关 |
+| [game_wumpus.py](game_wumpus.py) | 5×5 无坐标盲玩地牢《猎杀乌姆帕斯》 |
+| [splendor_adapter.py](splendor_adapter.py) | 开源 `Srivar-Burla/splendor` 适配器 |
+| [ai_driver.py](ai_driver.py) | 通用 AI 驱动（Ollama / OpenAI / Gemini / Mock） |
+| [a11y_shell.py](a11y_shell.py) | 通用非视觉 / 读屏参考外壳 |
+| [mcp_bridge.py](mcp_bridge.py) | 独立 `GJ-to-MCP` stdio 兼容转接器 |
+| [web_console.html](web_console.html) | 通用调试控制台（Protocol Inspector、上帝视角网格、`labels` 显示） |
 | [game_core.py](game_core.py) / [game_2048_adapter.py](game_2048_adapter.py) / [elite_poker_bridge.py](elite_poker_bridge.py) | v0.1 演示游戏与开源桥接（保持向后兼容） |
-| [verify_gamejack.py](verify_gamejack.py) | v0.1 回归质检脚本（11/11） |
+| [verify_gamejack.py](verify_gamejack.py) | v0.1 回归质检脚本（12/12；无 `Elite-Poker` 时 10 passed, 2 skipped） |
 | [LICENSE](LICENSE) | MIT 开源协议 |
 
 ---
 
 ## 5. 快速上手
 
-### 5.1 安装依赖与克隆开源压测游戏（可选）
-```bash
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+### 5.1 安装（推荐可编辑模式 + `dev` 依赖）
 
-# 如需运行《璀璨宝石》压测适配器（MIT 开源，不随主库提交）：
-git clone https://github.com/Srivar-Burla/splendor.git third_party/splendor
+**Windows PowerShell：**
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -e ".[dev]"
 ```
 
-### 5.2 跑通全部一致性、黑盒体检与回归测试
+**macOS / Linux：**
 ```bash
-.venv/bin/python conformance/test_v02_conformance.py          # 9/9 v0.2 一致性 + 5×5 地牢
-.venv/bin/python conformance/test_v03_realtime_and_gateway.py  # 9/9 实时步进 + HTTP 网关 + v0.4 回执
-.venv/bin/python conformance/test_splendor_v02.py              # 4/4 《璀璨宝石》复合动作压测
-.venv/bin/python verify_gamejack.py                            # 11/11 v0.1 回归质检
-
-# 黑盒体检仪（任意语言服务端跑起来后，一条命令自证合规；实时/步进服务端可加 --check-v03）：
-.venv/bin/python conformance/check_server.py --uri ws://127.0.0.1:8766 --players 1
-.venv/bin/python conformance/check_server.py --uri ws://127.0.0.1:8766 --players 2
-.venv/bin/python conformance/check_server.py --uri ws://127.0.0.1:8765 --players 1 --check-v03
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
 ```
-想给自己的游戏接入 GJ？请直接看 [docs/quickstart.md](docs/quickstart.md)。
 
-### 5.3 启动 v0.2 游戏与观战
+> 如需运行《璀璨宝石》压测适配器（MIT 开源，不随主库提交）：
+> ```bash
+> git clone https://github.com/Srivar-Burla/splendor.git third_party/splendor
+> ```
+
+### 5.2 运行测试与黑盒验收
+
+激活虚拟环境后执行：
+
 ```bash
-# 5×5 盲玩地牢（单人，无坐标感官探索）
-.venv/bin/python server.py --game wumpus --port 8766 --seed 104
+python conformance/test_schema_fixtures.py            # 静态 Schema 样本校验
+python conformance/test_game_adapter.py               # GameAdapter SDK 验收
+python conformance/test_v02_conformance.py            # 9/9 v0.2 一致性 + 5×5 地牢
+python conformance/test_v03_realtime_and_gateway.py   # 10/10 实时步进 + HTTP 网关 + v0.4 回执
+python conformance/test_splendor_v02.py               # 4/4 《璀璨宝石》（需克隆 third_party/splendor）
+python verify_gamejack.py                             # 12/12 v0.1 回归（无 Elite-Poker 时 10 passed, 2 skipped）
 
-# 或开源《璀璨宝石》（双人，复合 string[] 动作 + 暗留隔离）
-.venv/bin/python server.py --game splendor --port 8766 --players 2 --seed 703
+# 动态黑盒验收（任意语言服务端启动后可执行；实时/步进服务端可加 --check-v03）：
+gj check --uri ws://127.0.0.1:8766 --players 1
+gj check --uri ws://127.0.0.1:8766 --players 2
+gj check --uri ws://127.0.0.1:8765 --players 1 --check-v03
 ```
-- 浏览器打开 `http://127.0.0.1:8766/?mode=spectate`（上帝视角）或 `http://127.0.0.1:8766/?mode=spectate&spectator_view=public`（公开盲看视角）。
-- 连接 AI：
+
+如需为自己的游戏编写适配器，请参考 [docs/quickstart.md](docs/quickstart.md)。
+
+### 5.3 启动参考游戏与连接客户端
+
+```bash
+# 5×5 盲玩地牢（单人）
+python server.py --game wumpus --port 8766 --seed 104
+
+# 或开源《璀璨宝石》（双人）
+python server.py --game splendor --port 8766 --players 2 --seed 703
+```
+
+- 浏览器调试与观战：`http://127.0.0.1:8766/?mode=spectate`（上帝视角）或 `http://127.0.0.1:8766/?mode=spectate&spectator_view=public`（公开视角）。
+- 连接 AI（`openai` / `gemini` 需提前设置 `OPENAI_API_KEY` / `GEMINI_API_KEY`）：
   ```bash
-  # 本地 Ollama
-  .venv/bin/python ai_driver.py --provider ollama --model qwen2.5:3b --uri ws://127.0.0.1:8766
-
-  # 或 OpenAI / Gemini / 离线 Mock
-  .venv/bin/python ai_driver.py --provider openai --uri ws://127.0.0.1:8766 --name "GPT"
-  .venv/bin/python ai_driver.py --provider gemini --uri ws://127.0.0.1:8766 --name "Gemini"
-  .venv/bin/python ai_driver.py --mock --uri ws://127.0.0.1:8766 --delay 1.0
+  gj play --mock --uri ws://127.0.0.1:8766 --delay 1.0
+  gj play --provider ollama --model qwen2.5:3b --uri ws://127.0.0.1:8766
+  gj play --provider openai --uri ws://127.0.0.1:8766 --name "GPT"
+  gj play --provider gemini --uri ws://127.0.0.1:8766 --name "Gemini"
   ```
-- 静态回放器：直接用浏览器打开 [docs/replay.html](docs/replay.html)（或开启 GitHub Pages 指向 `/docs`）。
+- MCP 客户端入口：`gj mcp --uri ws://127.0.0.1:8766`
+- 静态回放器：用浏览器直接打开 [docs/replay.html](docs/replay.html)。
 
 ---
 
-## 6. 务实成功标准
+## 6. 验收目标
 
-一个陌生外部开发者在无作者协助下，仅凭 [SPEC.md](SPEC.md)、JSON Schema 与参考代码，能在数小时内给自己的游戏接上 GJ 并通过 `conformance/` 一致性测试；阶段里程碑为收获第一个外部适配器、Issue 或 PR。
+外部开发者在仅凭 [SPEC.md](SPEC.md)、JSON Schema、[docs/quickstart.md](docs/quickstart.md) 与参考实现的情况下，能够独立完成游戏接入并通过 `gj check` 与静态 Schema 校验。

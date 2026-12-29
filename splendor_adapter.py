@@ -512,7 +512,9 @@ class SplendorGameAdapter:
             return False, "not_your_turn", "Current turn does not belong to this seat.", {}
 
         expected_fid = self.frame_ids.get(seat_id, 0)
-        if not isinstance(frame_id, int) or isinstance(frame_id, bool) or frame_id != expected_fid:
+        if not isinstance(frame_id, int) or isinstance(frame_id, bool):
+            return False, "invalid_params", "Field 'frame_id' must be an integer.", {}
+        if frame_id != expected_fid:
             return False, "stale_frame", f"Expected frame_id {expected_fid}, got {frame_id}", {}
 
         legal_map = {a["action"]: a for a in self._build_available_actions(seat_id)}

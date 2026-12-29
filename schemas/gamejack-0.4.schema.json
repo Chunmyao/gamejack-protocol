@@ -35,6 +35,10 @@
       "type": "string",
       "enum": ["public", "omniscient"]
     },
+    "error_recovery_mode": {
+      "type": "string",
+      "enum": ["legal_list", "stop", "silent"]
+    },
     "error_code": {
       "type": "string",
       "enum": [
@@ -142,6 +146,12 @@
         "rules_summary": {
           "type": "string",
           "description": "Optional one-time concise game rules sent at handshake/reconnect."
+        },
+        "capabilities": {
+          "type": "object",
+          "properties": {
+            "error_recovery": { "$ref": "#/$defs/error_recovery_mode" }
+          }
         }
       }
     },
@@ -425,6 +435,11 @@
         "feedback": {
           "$ref": "#/$defs/action_feedback",
           "description": "Optional v0.4 machine-readable action outcome feedback."
+        },
+        "available_actions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/action_spec" },
+          "description": "Optional v0.4 error_recovery='legal_list' payload returning the seat's current legal actions on illegal_action / invalid_params."
         }
       },
       "allOf": [
