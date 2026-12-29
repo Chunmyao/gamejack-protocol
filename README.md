@@ -62,6 +62,7 @@
 | [docs/replay.html](docs/replay.html) | 纯静态 JSON 回放器（零依赖，可直接托管到 GitHub Pages） |
 | [docs/quickstart.md](docs/quickstart.md) | 极简接入指南（约 50 行 Python 例子 + 多语言最小清单） |
 | [docs/adapter-best-practices.md](docs/adapter-best-practices.md) | 引擎适配器实战避坑手册（Unity/UE5 坐标、步进模式、文件 IPC 侧信道隔离、UI 控件零遗漏与差分事件） |
+| [docs/roadmap.md](docs/roadmap.md) | 演进路线图（P0/P1 优先级、RFC 观望区与 Non-Goals 边界） |
 | [mcp_http_gateway.py](mcp_http_gateway.py) | 鉴权 Streamable HTTP MCP 网关（供云端 Agent 远程接入，支持 chunked 与断线接管） |
 | [conformance/check_server.py](conformance/check_server.py) | **独立黑盒体检仪**（仅依赖 `websockets`，跨语言验证任意 GJ v0.2 / v0.3 / v0.4 服务端，内置前缀防泄密扫描与 `--check-v03`） |
 | [conformance/test_v02_conformance.py](conformance/test_v02_conformance.py) | v0.2 通用一致性与 5×5 盲玩地牢测试套（9/9） |
