@@ -69,6 +69,22 @@ AI 提交非法动作（不在 `available_actions` 内、参数类型错误）�
 
 ---
 
-## 4. 待确认
+## 4. 实测结论（2026-12-29，pukey-goddess-gj-mod `f4dc655`）
 
-- `legal_list` 模式下，`stale_frame` 失败回执是否也顺带附最新帧的 `available_actions`（以及最新 `frame_id`），进一步省去一次 `get_state` 往返。
+先在项目落地试跑、再用实测反哺协议，结论如下：
+
+- **拒单回执闭环已验证**：真实引擎下故意提交不存在的动作与越界参数，
+  `illegal_action` / `invalid_params` 回执均附带当前座位
+  `available_actions`，`action_accepted=false`，离线测试 10/10。
+- **MCP 桥必须透传 `capabilities`**：初版桥只透传 `rules_summary`，
+  走 MCP 接入的 AI 读不到握手声明，声明打折。已补：桥缓存
+  `joined.capabilities` 并在 `gamejack_join` 返回体透出（与
+  `rules_summary` 同写法）。凡握手声明类字段，桥接层一律透传，
+  不得只透传子集。
+- **`stale_frame` 待确认项定案（分层）**：MCP 桥自动用当前最新
+  `frame_id` 填包，天然不触发 `stale_frame`（实测带过期 frame_id
+  提交未被拒、动作直接生效），MCP 路径无需处理。`stale_frame`
+  只存在于直连 WebSocket 的客户端（如 `builtin_ai_driver.py`、
+  自研 Bot）：`legal_list` 模式下其失败回执**可选**附最新帧
+  `available_actions` 与最新 `frame_id`，省一次 `get_state` 往返；
+  不附也不算违规。

@@ -246,6 +246,7 @@ class GameJackMCPBridge:
         self._last_seen_frame_id: int = -1
         self._is_v02: bool = False
         self._rules_summary: str | None = None
+        self._capabilities: dict[str, Any] | None = None
         self._frame_cond = asyncio.Condition()
         self._call_lock = asyncio.Lock()
         self._last_error: str | None = None
@@ -629,6 +630,7 @@ class GameJackMCPBridge:
         self._seat_id = ack["seat_id"]
         self._is_v02 = str(ack.get("protocol", "")).startswith("0.")
         self._rules_summary = ack.get("rules_summary") if isinstance(ack.get("rules_summary"), str) else self._rules_summary
+        self._capabilities = ack.get("capabilities") if isinstance(ack.get("capabilities"), dict) else self._capabilities
         self._last_error = None
         self._closed = False
         self._frame_seq = 0
@@ -669,6 +671,7 @@ class GameJackMCPBridge:
         self._last_seen_frame_id = -1
         self._is_v02 = False
         self._rules_summary = None
+        self._capabilities = None
 
         ack, ws, err, err_code = await self._connect_and_join(target_uri, name, resume_token=resume_token)
         if ws is None and resume_token:
@@ -684,6 +687,7 @@ class GameJackMCPBridge:
         self._seat_id = ack["seat_id"]
         self._is_v02 = str(ack.get("protocol", "")).startswith("0.")
         self._rules_summary = ack.get("rules_summary") if isinstance(ack.get("rules_summary"), str) else None
+        self._capabilities = ack.get("capabilities") if isinstance(ack.get("capabilities"), dict) else None
         self._closed = False
         self._recv_task = asyncio.create_task(self._recv_loop(ws))
 
@@ -700,6 +704,8 @@ class GameJackMCPBridge:
         }
         if self._rules_summary:
             extra["rules_summary"] = self._rules_summary
+        if self._capabilities:
+            extra["capabilities"] = self._capabilities
         if not self._is_actionable(frame):
             frame, timed_out = await self._wait_until_actionable(timeout=60.0)
             if timed_out:
