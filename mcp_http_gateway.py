@@ -298,10 +298,20 @@ def _extract_event_flags(body: dict[str, Any]) -> tuple[list[str], list[str]]:
     fails: list[str] = []
     notes: list[str] = []
     fb = body.get("feedback")
-    if isinstance(fb, dict) and fb.get("ok") is False:
-        fb_msg = str(fb.get("message") or fb.get("code") or "action_failed").strip()
-        if fb_msg:
-            fails.append(fb_msg)
+    if not isinstance(fb, dict):
+        la = body.get("last_action")
+        if isinstance(la, dict) and isinstance(la.get("feedback"), dict):
+            fb = la["feedback"]
+    if isinstance(fb, dict):
+        outcome = str(fb.get("outcome") or "").strip().lower()
+        if outcome in ("blocked", "no_effect"):
+            fb_msg = str(fb.get("summary") or fb.get("reason") or outcome).strip()
+            if fb_msg:
+                fails.append(fb_msg)
+        elif fb.get("ok") is False:
+            fb_msg = str(fb.get("summary") or fb.get("message") or fb.get("reason") or fb.get("code") or "action_failed").strip()
+            if fb_msg:
+                fails.append(fb_msg)
     fail_markers = (
         "action_rejected",
         "illegal_action",

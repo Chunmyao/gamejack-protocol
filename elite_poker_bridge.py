@@ -21,9 +21,11 @@ Strict guarantees (all 4 GameJack v0.1 redlines + one-way glass):
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import logging
 import secrets
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -416,8 +418,9 @@ def build_spectator_frame(
     last_action: dict[str, Any],
     observed_action: dict[str, Any] | None = None,
     ep_to_seat: dict[str, str] | None = None,
+    spectator_view: str = "public",
 ) -> dict[str, Any]:
-    """Build a read-only spectator frame with God View (all hole cards) + observed thought."""
+    """Build a read-only spectator frame (public by default; omniscient only when authorized)."""
     players = [p for p in (state.get("players") or []) if isinstance(p, dict)]
     dealer_ep_id = str(state.get("dealerIndex")) if state.get("dealerIndex") else None
     dealer_player = _find_player(state, dealer_ep_id)
@@ -501,17 +504,18 @@ def build_spectator_frame(
         "last_action": last_action,
         "events": events,
         "available_actions": [],
-        "active_available_actions": active_available_actions,
-        "god_view": {
+    }
+    if spectator_view == "omniscient":
+        spec_frame["active_available_actions"] = active_available_actions
+        spec_frame["god_view"] = {
             "game": "elite_poker",
             "pot": pot,
             "round": round_key,
             "community_cards": community_cards,
             "players": god_players,
-        },
-    }
-    if observed_action is not None:
-        spec_frame["observed_action"] = observed_action
+        }
+        if observed_action is not None:
+            spec_frame["observed_action"] = observed_action
     return spec_frame
 
 
@@ -551,6 +555,8 @@ class ElitePokerGameJackServer:
         big_blind: int = 20,
         max_players: int = 6,
         match_hands: int = 0,
+        allow_omniscient: bool = False,
+        spectator_tokens: dict[str, str] | None = None,
     ) -> None:
         self.host = host
         self.port = port
@@ -562,14 +568,17 @@ class ElitePokerGameJackServer:
         self.big_blind = max(self.small_blind, int(big_blind))
         self.max_players = max(2, min(10, int(max_players)))
         self.match_hands = max(0, int(match_hands))
+        self.allow_omniscient = bool(allow_omniscient)
+        self.spectator_tokens: dict[str, str] = dict(spectator_tokens) if spectator_tokens else {}
 
         self._lock = asyncio.Lock()
         self._ws_server: Server | None = None
         self._seats: dict[str, _SeatSession] = {}
         self._token_to_seat: dict[str, str] = {}
         self._ep_to_seat: dict[str, str] = {}
-        self._spectators: set[ServerConnection] = set()
+        self._spectators: dict[ServerConnection, str] = {}
         self._last_spectator_frame: dict[str, Any] | None = None
+        self._last_spectator_frames: dict[str, dict[str, Any]] = {}
         self._spectator_frame_id: int = 0
 
         # Shared upstream lobby/match tracking
@@ -599,6 +608,16 @@ class ElitePokerGameJackServer:
 
     async def _process_request(self, _connection: ServerConnection, request: Any) -> Response | None:
         if request.headers.get("Upgrade", "").lower() == "websocket":
+            origin = (request.headers.get("Origin") or "").strip()
+            if origin:
+                parsed = urllib.parse.urlparse(origin)
+                if parsed.scheme != "http" or (parsed.hostname or "").lower() not in ("127.0.0.1", "localhost", "::1"):
+                    return Response(
+                        403,
+                        "Forbidden",
+                        Headers([("Content-Type", "text/plain; charset=utf-8")]),
+                        b"Forbidden Origin",
+                    )
             return None
         path = request.path.split("?", 1)[0]
         if path in ("/", "/index.html") and WEB_CONSOLE_PATH.is_file():
@@ -953,7 +972,22 @@ class ElitePokerGameJackServer:
 
         if force or shared_events or observed_action is not None or send_tasks:
             self._spectator_frame_id += 1
-            spec_frame = build_spectator_frame(
+            pub_frame = build_spectator_frame(
+                state,
+                frame_id=self._spectator_frame_id,
+                status=self._status,
+                winner=self._winner,
+                hand_num=self._hand_num,
+                big_blind=self.big_blind,
+                min_raise=self._min_raise,
+                active_available_actions=active_actions_for_spec,
+                events=list(shared_events or []),
+                last_action={"ok": True, "msg": last_action_msg},
+                observed_action=None,
+                ep_to_seat=self._ep_to_seat,
+                spectator_view="public",
+            )
+            omni_frame = build_spectator_frame(
                 state,
                 frame_id=self._spectator_frame_id,
                 status=self._status,
@@ -966,10 +1000,12 @@ class ElitePokerGameJackServer:
                 last_action={"ok": True, "msg": last_action_msg},
                 observed_action=observed_action,
                 ep_to_seat=self._ep_to_seat,
+                spectator_view="omniscient",
             )
-            self._last_spectator_frame = spec_frame
-            for spec_ws in list(self._spectators):
-                send_tasks.append(self._send_json(spec_ws, spec_frame))
+            self._last_spectator_frame = pub_frame
+            self._last_spectator_frames = {"public": pub_frame, "omniscient": omni_frame}
+            for spec_ws, spec_view in list(self._spectators.items()):
+                send_tasks.append(self._send_json(spec_ws, omni_frame if spec_view == "omniscient" else pub_frame))
 
         if send_tasks:
             await asyncio.gather(*send_tasks)
@@ -1214,23 +1250,52 @@ class ElitePokerGameJackServer:
 
             if join_msg.get("type") == "spectate":
                 is_spectator = True
+                req_view = str(join_msg.get("spectator_view") or "public").strip().lower()
+                if req_view not in ("public", "omniscient"):
+                    await self._send_json(
+                        ws, {"type": "error", "error": "invalid_view", "msg": f"不支持的观战视角: {req_view}"}
+                    )
+                    return
+                granted_view = "public"
+                if req_view == "omniscient":
+                    req_tok = str(join_msg.get("spectator_token") or "").strip()
+                    tok_ok = False
+                    if req_tok and self.spectator_tokens:
+                        for tok, role in self.spectator_tokens.items():
+                            if hmac.compare_digest(req_tok, tok) and role == "omniscient":
+                                tok_ok = True
+                                break
+                    if tok_ok or self.allow_omniscient:
+                        granted_view = "omniscient"
+                    else:
+                        await self._send_json(
+                            ws,
+                            {
+                                "type": "error",
+                                "error": "forbidden_view",
+                                "msg": "全知观战默认关闭，需提供有效 spectator_token 或显式开启 --allow-omniscient-spectator。",
+                            },
+                        )
+                        return
                 async with self._lock:
-                    self._spectators.add(ws)
+                    self._spectators[ws] = granted_view
                     await self._send_json(
                         ws,
                         {
                             "type": "spectating",
                             "protocol": PROTOCOL_VERSION,
                             "role": "spectator",
+                            "spectator_view": granted_view,
                         },
                     )
-                    logger.info("旁观者加入: %s (当前旁观 %d 人)", player_name, len(self._spectators))
-                    if self._last_spectator_frame is not None:
-                        await self._send_json(ws, self._last_spectator_frame)
+                    logger.info("旁观者加入 (%s): %s (当前旁观 %d 人)", granted_view, player_name, len(self._spectators))
+                    cached_frame = self._last_spectator_frames.get(granted_view)
+                    if cached_frame is not None:
+                        await self._send_json(ws, cached_frame)
 
                 async for _raw in ws:
                     await self._send_json(
-                        ws, {"type": "error", "msg": "旁观模式仅支持只读观看，不能提交动作。"}
+                        ws, {"type": "error", "error": "read_only", "msg": "旁观模式仅支持只读观看，不能提交动作。"}
                     )
                 return
 
@@ -1330,7 +1395,7 @@ class ElitePokerGameJackServer:
         finally:
             if is_spectator:
                 async with self._lock:
-                    self._spectators.discard(ws)
+                    self._spectators.pop(ws, None)
             elif seat is not None:
                 await self._close_upstream(seat)
                 async with self._lock:
@@ -1482,7 +1547,22 @@ class ElitePokerGameJackServer:
                     }
                 )
                 self._spectator_frame_id += 1
-                spec_frame = build_spectator_frame(
+                pub_frame = build_spectator_frame(
+                    state,
+                    frame_id=self._spectator_frame_id,
+                    status="finished",
+                    winner=winner,
+                    hand_num=self._hand_num,
+                    big_blind=self.big_blind,
+                    min_raise=self._min_raise,
+                    active_available_actions=[],
+                    events=spec_events,
+                    last_action={"ok": True, "msg": resign_sys_text},
+                    observed_action=None,
+                    ep_to_seat=self._ep_to_seat,
+                    spectator_view="public",
+                )
+                omni_frame = build_spectator_frame(
                     state,
                     frame_id=self._spectator_frame_id,
                     status="finished",
@@ -1495,10 +1575,12 @@ class ElitePokerGameJackServer:
                     last_action={"ok": True, "msg": resign_sys_text},
                     observed_action=observed,
                     ep_to_seat=self._ep_to_seat,
+                    spectator_view="omniscient",
                 )
-                self._last_spectator_frame = spec_frame
-                for sw in list(self._spectators):
-                    send_tasks.append(self._send_json(sw, spec_frame))
+                self._last_spectator_frame = pub_frame
+                self._last_spectator_frames = {"public": pub_frame, "omniscient": omni_frame}
+                for sw, sv in list(self._spectators.items()):
+                    send_tasks.append(self._send_json(sw, omni_frame if sv == "omniscient" else pub_frame))
                 ep_ws_resign = seat.ep_ws
             else:
                 ep_ws_resign = None
@@ -1555,7 +1637,22 @@ class ElitePokerGameJackServer:
 
                 # Emit thought immediately to spectators ONLY while forwarding action upstream
                 self._spectator_frame_id += 1
-                spec_frame = build_spectator_frame(
+                pub_frame = build_spectator_frame(
+                    state,
+                    frame_id=self._spectator_frame_id,
+                    status=self._status,
+                    winner=self._winner,
+                    hand_num=self._hand_num,
+                    big_blind=self.big_blind,
+                    min_raise=self._min_raise,
+                    active_available_actions=legal,
+                    events=[],
+                    last_action={"ok": True, "msg": f"{seat.seat_id} 执行 {action}"},
+                    observed_action=None,
+                    ep_to_seat=self._ep_to_seat,
+                    spectator_view="public",
+                )
+                omni_frame = build_spectator_frame(
                     state,
                     frame_id=self._spectator_frame_id,
                     status=self._status,
@@ -1568,9 +1665,11 @@ class ElitePokerGameJackServer:
                     last_action={"ok": True, "msg": f"{seat.seat_id} 执行 {action}"},
                     observed_action=observed,
                     ep_to_seat=self._ep_to_seat,
+                    spectator_view="omniscient",
                 )
-                self._last_spectator_frame = spec_frame
-                spec_tasks = [self._send_json(sw, spec_frame) for sw in list(self._spectators)]
+                self._last_spectator_frame = pub_frame
+                self._last_spectator_frames = {"public": pub_frame, "omniscient": omni_frame}
+                spec_tasks = [self._send_json(sw, omni_frame if sv == "omniscient" else pub_frame) for sw, sv in list(self._spectators.items())]
 
         if action == "resign":
             if ep_ws_resign is not None:
