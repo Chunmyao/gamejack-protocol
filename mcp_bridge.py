@@ -506,16 +506,28 @@ class GameJackMCPBridge:
 
         last_action = frame.get("last_action")
         if last_action is None and self._is_v02 and self._last_ack is not None:
+            cur_fid = frame.get("frame_id")
+            settled_fid = self._last_ack.get("settled_frame_id")
+            transition_settled = (
+                self._last_ack.get("transitioning") is True
+                and isinstance(cur_fid, int)
+                and isinstance(settled_fid, int)
+                and cur_fid > settled_fid
+            )
             last_action = {"ok": bool(self._last_ack.get("ok"))}
             if self._last_ack.get("error"):
                 last_action["error"] = self._last_ack["error"]
             if self._last_ack.get("detail"):
                 last_action["detail"] = self._last_ack["detail"]
-            if "settled_frame_id" in self._last_ack and self._last_ack["settled_frame_id"] is not None:
-                last_action["settled_frame_id"] = self._last_ack["settled_frame_id"]
+            if settled_fid is not None:
+                last_action["settled_frame_id"] = settled_fid
             if isinstance(self._last_ack.get("feedback"), dict):
-                last_action["feedback"] = self._last_ack["feedback"]
-            if self._last_ack.get("transitioning") is True:
+                fb = dict(self._last_ack["feedback"])
+                if transition_settled and fb.get("reason") == "transitioning":
+                    fb["reason"] = "settled"
+                    fb["summary"] = f"界面过渡已完成（frame {settled_fid} → {cur_fid}）"
+                last_action["feedback"] = fb
+            if self._last_ack.get("transitioning") is True and not transition_settled:
                 last_action["transitioning"] = True
 
         payload = {
