@@ -1,6 +1,6 @@
 # RFC: GameJack (GJ) v0.4 扩展 — 错误恢复模式声明（error_recovery）
 
-- **Status**: Draft（2026-12-29 LIU 提出，待评审）
+- **Status**: Final（2026-12-29 定稿，已在 `pukey-goddess-gj-mod` 与参考服务端 `server.py --error-recovery` 落地）
 - **Target Version**: `0.4`（同主版本向后兼容可选扩展，不升级协议号）
 - **Motivated By**: 与 Game2AgentProtocol (GAP) 对比；非法动作处理方式之争
 

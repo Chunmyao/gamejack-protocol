@@ -646,7 +646,7 @@ class GameJackServer:
                             if self.error_recovery == "legal_list":
                                 last_f = self._last_player_frames.get(seat_id)
                                 if isinstance(last_f, dict):
-                                    ack["legal_actions"] = list(last_f.get("available_actions") or [])
+                                    ack["available_actions"] = list(last_f.get("available_actions") or [])
                             self._cache_action_ack(seat_id, action_id, ack)
                             await self._send_json(ws, ack)
                             logger.warning(

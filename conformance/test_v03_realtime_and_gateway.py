@@ -12,11 +12,14 @@ import json
 import secrets
 import sys
 import threading
+import urllib.parse
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator
 
 import websockets
+from websockets.datastructures import Headers
+from websockets.http11 import Response
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -142,6 +145,15 @@ class MockRealtimeV03Server:
             frame["spectator_view"] = "public"
         return frame
 
+    async def process_request(self, _connection: Any, request: Any) -> Response | None:
+        if request.headers.get("Upgrade", "").lower() == "websocket":
+            origin = (request.headers.get("Origin") or "").strip()
+            if origin:
+                parsed = urllib.parse.urlparse(origin)
+                if parsed.scheme != "http" or (parsed.hostname or "").lower() not in ("127.0.0.1", "localhost", "::1"):
+                    return Response(403, "Forbidden", Headers([("Content-Type", "text/plain")]), b"Forbidden Origin")
+        return None
+
     async def handle(self, ws: Any) -> None:
         is_spectator = False
         try:
@@ -153,12 +165,12 @@ class MockRealtimeV03Server:
         mtype = first.get("type")
         proto = str(first.get("protocol") or "0.2")
         if not proto.startswith("0."):
-            await ws.send(json.dumps({"type": "error", "error": "unsupported_protocol", "detail": proto}))
+            await ws.send(json.dumps({"type": "error", "error": "version_mismatch", "detail": proto}))
             return
 
         if mtype == "spectate":
             is_spectator = True
-            view = first.get("spectator_view") or "public"
+            view = "public"
             await ws.send(json.dumps({"type": "spectating", "protocol": "0.2", "spectator_view": view}))
             await ws.send(json.dumps(self._build_frame(spectator=True)))
         elif mtype == "join":
@@ -173,13 +185,11 @@ class MockRealtimeV03Server:
                         pass
             else:
                 old = self.seat_ws
+                if old is not None and old is not ws and getattr(old, "close_code", None) is None:
+                    await ws.send(json.dumps({"type": "error", "error": "seat_occupied"}))
+                    return
                 self.seat_token = f"tok_{secrets.token_hex(8)}"
                 self.seat_ws = ws
-                if old is not None and old is not ws:
-                    try:
-                        await old.close(code=4002, reason="reclaimed")
-                    except Exception:
-                        pass
             await ws.send(
                 json.dumps(
                     {
@@ -265,12 +275,15 @@ class MockRealtimeV03Server:
                 await ws.send(json.dumps(self._build_frame(spectator=False)))
         except websockets.ConnectionClosed:
             pass
+        finally:
+            if self.seat_ws is ws:
+                self.seat_ws = None
 
 
 @asynccontextmanager
 async def _run_mock_ws() -> AsyncIterator[tuple[str, MockRealtimeV03Server]]:
     srv = MockRealtimeV03Server()
-    server = await websockets.serve(srv.handle, "127.0.0.1", 0)
+    server = await websockets.serve(srv.handle, "127.0.0.1", 0, process_request=srv.process_request)
     port = server.sockets[0].getsockname()[1]
     try:
         yield f"ws://127.0.0.1:{port}", srv

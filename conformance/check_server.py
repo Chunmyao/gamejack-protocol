@@ -245,6 +245,7 @@ async def run_checks(
     skip_spectate: bool,
     timeout: float,
     check_v03: bool = False,
+    skip_origin_check: bool = False,
 ) -> int:
     rng = random.Random(2026)
     rep = Reporter()
@@ -610,6 +611,62 @@ async def run_checks(
                 )
             except Exception as exc:
                 rep.fail("8. v0.3 实时步进与主动拉帧", str(exc))
+
+        # Check 9: Security defaults (omniscient off by default, seat takeover guard, Origin check)
+        try:
+            notes: list[str] = []
+            # 9a) Unauthenticated omniscient spectate must be denied or downgraded to public
+            if not skip_spectate:
+                async with websockets.connect(uri, proxy=None) as ws_omni:
+                    await ws_omni.send(
+                        json.dumps(
+                            {
+                                "type": "spectate",
+                                "protocol": "0.2",
+                                "name": "GJ-OmniProbe",
+                                "spectator_view": "omniscient",
+                            }
+                        )
+                    )
+                    omni_ack = await _recv_json(ws_omni, timeout)
+                    if omni_ack.get("type") == "spectating":
+                        assert omni_ack.get("spectator_view") != "omniscient", (
+                            f"Unauthenticated omniscient spectate MUST NOT be granted by default: {omni_ack}"
+                        )
+                        notes.append("全知观战已降级为 public")
+                    else:
+                        assert omni_ack.get("type") == "error", f"Unexpected omniscient response: {omni_ack}"
+                        notes.append(f"全知观战默认拒收 ({omni_ack.get('error')})")
+
+            # 9b) Unauthenticated join while seats are online must be rejected (seat_occupied / room_full)
+            async with websockets.connect(uri, proxy=None) as ws_hijack:
+                await ws_hijack.send(json.dumps({"type": "join", "protocol": "0.2", "name": "GJ-HijackProbe"}))
+                hj_ack = await _recv_json(ws_hijack, timeout)
+                assert hj_ack.get("type") == "error", (
+                    f"Unauthenticated join while seat is active MUST be rejected, got {hj_ack}"
+                )
+                notes.append(f"无凭证顶号已拦截 ({hj_ack.get('error')})")
+
+            # 9c) Cross-origin browser WebSocket upgrade must be rejected (403)
+            if not skip_origin_check:
+                rejected_origin = False
+                try:
+                    async with websockets.connect(
+                        uri,
+                        proxy=None,
+                        origin=websockets.Origin("https://evil.example"),
+                    ) as _ws_evil:
+                        pass
+                except Exception:
+                    rejected_origin = True
+                assert rejected_origin, "Cross-origin WebSocket upgrade (Origin: https://evil.example) MUST be rejected!"
+                notes.append("跨站 Origin 已拦截")
+            else:
+                notes.append("Origin 检查已跳过")
+
+            rep.ok("9. 安全默认值（禁全知/防顶号/Origin）", ", ".join(notes))
+        except Exception as exc:
+            rep.fail("9. 安全默认值（禁全知/防顶号/Origin）", str(exc))
     finally:
         for s in seats:
             try:
@@ -623,10 +680,11 @@ async def run_checks(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="GameJack v0.2 / v0.3 Black-Box Conformance Checker")
+    parser = argparse.ArgumentParser(description="GameJack v0.2 / v0.3 / v0.4 Black-Box Conformance Checker")
     parser.add_argument("--uri", default="ws://127.0.0.1:8765", help="Target GameJack WebSocket URI")
     parser.add_argument("--players", type=int, default=1, help="Number of players required to start (default: 1)")
     parser.add_argument("--skip-spectate", action="store_true", help="Skip public spectator probe")
+    parser.add_argument("--skip-origin-check", action="store_true", help="Skip cross-origin WebSocket upgrade check")
     parser.add_argument("--check-v03", action="store_true", help="Force v0.3 get_state & realtime checks")
     parser.add_argument("--timeout", type=float, default=5.0, help="Per-message timeout in seconds (default: 5.0)")
     args = parser.parse_args()
@@ -637,6 +695,7 @@ def main() -> None:
             skip_spectate=args.skip_spectate,
             timeout=args.timeout,
             check_v03=args.check_v03,
+            skip_origin_check=args.skip_origin_check,
         )
     )
     sys.exit(code)

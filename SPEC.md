@@ -292,25 +292,27 @@
    - **过渡期保护、`stale` 与 `wait` 通用语义**：短暂不可操作状态（实时切关 `mode: "transition"` 或回合制/演出型游戏的等待动画期）应标明 `world.stale: true` 与 `world.transition_reason`（必要时暴露显式 `wait` 动作替代客户端盲等）；步进模式下在过渡间隙严禁暗中结算非预期伤害，且恢复可操作的首帧应立即复冻；若某瞬间处于极短致命判定窗口（如 20ms 触发器），应在冻结前短暂放行结算完毕再推帧。
    - **区域危险物与三态倒计时**：范围型危险物（行/列/光束/区域）不得仅上报单点锚坐标，必须显式声明覆盖范围（如 `span: "full_row" | "full_column"`、`affected_row` / `affected_column`）及三态生命周期 `state: "telegraph" | "active" | "retracting"`；`telegraph` 阶段应附带 `ms_until_active`，`retracting`（已爆发消散）不得误标为 `telegraph`。
    - **叠层实体与按需拉帧**：当多个实体同格重叠时，除主网格字符外应使用独立叠层数组或 `overlapped_by` 字段保持信息完整；服务端可支持可选的 `{"type": "get_state", "seat_token": "..."}` 消息按需返回最新帧。
-7. **受控多模态、结算屏障与增量网格扩展（v0.4，完全向后兼容 v0.2 / v0.3）**
+7. **受控多模态、结算屏障、错误恢复与增量网格扩展（v0.4，完全向后兼容 v0.2 / v0.3）**
    - **受控多模态附件（`world.assets` / `get_asset` / `asset_data`）**：`semantic_frame` 禁止内联 Base64 素材，只允许在 `world.assets` 中声明当前对人类玩家可见的轻量 `asset_ref`（必填 `asset_id`、`kind`、`mime`、`alt`）。客户端按需发送 `get_asset` 请求，服务端返回 `asset_data`（Base64 + 可选 `sha256`）或标准错误（`asset_not_found` / `asset_not_visible` / `asset_too_large`）。
    - **Action Settle Barrier（推荐行为）**：实时引擎 Mod 注入动作后，建议在动作未结算前抑制中间帧推送，待动画/冷却结束且连续稳定后再广播最新帧，并在 `action_ack` 中携带 `settled_frame_id` 与 `feedback`。
+   - **错误恢复模式声明（`joined.capabilities.error_recovery`，可选）**：服务端可在 `joined` 握手响应中声明 `capabilities.error_recovery`（取值 `"legal_list"` / `"stop"` / `"silent"`）；`"legal_list"` 模式下，因 `illegal_action` / `invalid_params` 拒收的 `action_ack` 附带当前座位的 `available_actions`（严禁泄露其他座位动作），详见 `docs/RFC-v0.4-error-recovery.md`。
    - **增量网格（`world.grid_diff`）**：字符/瓦片网格游戏在地图与视口不变且变化格数较小（建议 `<= 64` 或不超过总格数的 15%）时，可下发 `grid_diff` 与 `grid_diff_base_frame` 替代全量 `grid_rows`；`get_state` 支持可选 `full_grid: true` 强制拉取全量快照。
 
 ---
 
 ## 6. 凭证、观战分级、`seed` 与回放防泄密
 
-- **`seat_token` 定义**：
+- **`seat_token` 定义与防顶号**：
   - 为 **bearer 凭证**，**仅限绑定该单一座位**，**可由服务端随时失效**。
   - **严禁写入日志或出现在 URL 查询参数中**，必须通过握手消息体（`join`）或请求头传递。
-  - 断线重连时凭原 `seat_token` 接管会话并立即获推最新全量快照，旧连接强制断开。
-- **安全部署建议（非协议语义条款）**：
-  - 公网或生产部署应通过 TLS（WSS）传输 `seat_token` 与对局消息。
-  - 本机回环地址（`localhost` / `127.0.0.1`）开发与测试可豁免明文 `ws://`。
-- **观战视角分级（可选）**：
+  - 断线重连时凭原 `seat_token` 接管会话并立即获推最新全量快照，旧连接强制断开；**当座位连接在线时，不带有效 `seat_token` 的 `join` 必须拒绝（返回 `seat_occupied` 或 `room_full`）**。
+- **本地监听、Origin 校验与帧号强校验（安全默认值）**：
+  - 本地游戏适配器与控制台默认**仅监听本机回环地址**（`127.0.0.1` / `::1`），不得默认对局域网开放（公网或生产部署应通过 TLS/WSS 传输）。
+  - 本地 WebSocket 服务端应校验握手 `Origin` 头：无 `Origin` 的非浏览器客户端放行；携带非本机 `Origin` 的浏览器跨站连接必须拒绝（`403 Forbidden`）。
+  - `semantic_action` 中的 `frame_id` **必填且须与当前最新帧严格匹配**：缺失或非整数返回 `invalid_params`，过期或超前返回 `stale_frame`。
+- **观战视角分级（全知默认关闭）**：
   - 旁观者使用独立的只读凭证（`spectator_token`），永不获得非空 `available_actions`。
-  - 通过 `spectator_view` 区分 `"public"`（仅公开桌面）与 `"omniscient"`（上帝全视角）。*注：观战延迟策略不进协议规范。*
+  - 通过 `spectator_view` 区分 `"public"`（仅公开桌面）与 `"omniscient"`（上帝全视角）。**`omniscient` 视图与暗牌落盘必须默认关闭**，仅允许在显式开启并通过 `spectator_token` 鉴权后授予；未授权的 `omniscient` 请求必须返回 `spectator_view_denied` 或降级为 `"public"`。*注：观战延迟策略不进协议规范。*
 - **`seed` 可见范围**：
   - 用于确定性复现的随机种子 `seed` **严禁出现在对局进行中的任何 `semantic_frame` 里**，仅允许在**赛后随完整回放文件一并公开**。
 - **回放文件（Replay）防泄密**：
