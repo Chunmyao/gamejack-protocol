@@ -150,10 +150,10 @@
     },
     "event": {
       "type": "object",
-      "required": ["urgency", "trust", "text"],
+      "required": ["text"],
       "properties": {
-        "urgency": { "$ref": "#/$defs/urgency" },
-        "trust": { "$ref": "#/$defs/trust" },
+        "urgency": { "$ref": "#/$defs/urgency", "default": "normal" },
+        "trust": { "$ref": "#/$defs/trust", "default": "system" },
         "from": { "type": "string" },
         "text": { "type": "string" },
         "data": { "type": "object" }
@@ -210,13 +210,14 @@
     },
     "action_spec": {
       "type": "object",
-      "required": ["action", "params"],
+      "required": ["action"],
       "properties": {
         "action": { "type": "string", "minLength": 1 },
         "label": { "type": "string" },
         "desc": { "type": "string" },
         "params": {
           "type": "object",
+          "default": {},
           "additionalProperties": { "$ref": "#/$defs/param_spec" }
         }
       }
@@ -242,10 +243,10 @@
         "spectator_view": { "$ref": "#/$defs/spectator_view" },
         "self": {
           "type": "object",
-          "required": ["id", "private", "public"],
+          "required": ["id", "public"],
           "properties": {
             "id": { "type": "string" },
-            "private": { "type": "object" },
+            "private": { "type": "object", "default": {} },
             "public": { "type": "object" }
           }
         },
@@ -319,8 +320,7 @@
         "seat_token",
         "action_id",
         "frame_id",
-        "action",
-        "params"
+        "action"
       ],
       "properties": {
         "type": { "const": "semantic_action" },
@@ -328,7 +328,7 @@
         "action_id": { "type": "string", "minLength": 1 },
         "frame_id": { "type": "integer", "minimum": 0 },
         "action": { "type": "string", "minLength": 1 },
-        "params": { "type": "object" }
+        "params": { "type": "object", "default": {} }
       }
     },
     "action_ack": {

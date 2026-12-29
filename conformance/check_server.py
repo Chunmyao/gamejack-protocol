@@ -164,16 +164,20 @@ def _validate_frame_structure(frame: dict[str, Any], label: str) -> None:
         f"{label}: frame_id must be integer"
     )
     assert isinstance(frame["self"], dict), f"{label}: self must be object"
-    for sk in ("id", "private", "public"):
+    for sk in ("id", "public"):
         assert sk in frame["self"], f"{label}: self missing '{sk}'"
+    if "private" in frame["self"]:
+        assert isinstance(frame["self"]["private"], dict), f"{label}: self.private must be object"
     assert isinstance(frame["world"], dict) and "status" in frame["world"], (
         f"{label}: world must be object containing 'status'"
     )
     assert isinstance(frame["events"], list), f"{label}: events must be array"
     for ev in frame["events"]:
-        assert ev.get("urgency") in ALLOWED_URGENCIES, f"{label}: illegal urgency {ev.get('urgency')!r}"
-        assert ev.get("trust") in ALLOWED_TRUST, f"{label}: illegal trust {ev.get('trust')!r}"
-        if ev.get("trust") == "player_speech":
+        urgency = ev.get("urgency", "normal")
+        trust = ev.get("trust", "system")
+        assert urgency in ALLOWED_URGENCIES, f"{label}: illegal urgency {urgency!r}"
+        assert trust in ALLOWED_TRUST, f"{label}: illegal trust {trust!r}"
+        if trust == "player_speech":
             assert ev.get("from"), f"{label}: player_speech event missing 'from'"
     assert isinstance(frame["available_actions"], list), f"{label}: available_actions must be array"
 
