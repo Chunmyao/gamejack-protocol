@@ -199,10 +199,11 @@
 }
 ```
 
-- **必填与可选信封字段**：`type`、`protocol`、`frame_id`、`self`（含 `id`、`public`；`private` 可省略，缺省为 `{}`）、`world`（至少含 `status`）、`events`、`available_actions` 为必填；`turn_timeout_sec`、`summary_text`、`spectator`、`spectator_view` 为可选。`world.status` 常见取值为 `"waiting" | "playing" | "finished"`。
+- **必填与可选信封字段**：`type`、`frame_id`、`self`（至少含 `id`）、`world`（至少含 `status`）、`available_actions` 为必填；`protocol`、`events`、`turn_timeout_sec`、`summary_text`、`spectator`、`spectator_view` 为可选。`world.status` 常见取值为 `"waiting" | "playing" | "finished"`。
 - **向后兼容缺省值**：
-  - `self.private` 省略时视为 `{}`（单人或全公开游戏可省略）。
-  - `events[].urgency` 省略时视为 `"normal"`；`events[].trust` 省略时视为 `"system"`。
+  - `protocol` 省略时沿用握手（`joined`）阶段已协商的版本。
+  - `self.private` / `self.public` 省略时视为 `{}`（单人或全公开游戏可省略）。
+  - `events` 省略时视为 `[]`；`events[].urgency` 省略时视为 `"normal"`；`events[].trust` 省略时视为 `"system"`。
   - `available_actions[].params` 省略时视为 `{}`（无参动作可省略）。
 - `semantic_frame` **MUST NOT** 在任意嵌套层级包含 `seed` 或 `thought` 键，也 **MUST NOT** 包含顶层 `rules_summary`。
 - 当 `events[].trust` 为 `"player_speech"` 时，**MUST** 包含 `from`。

@@ -226,11 +226,9 @@
       "type": "object",
       "required": [
         "type",
-        "protocol",
         "frame_id",
         "self",
         "world",
-        "events",
         "available_actions"
       ],
       "properties": {
@@ -243,11 +241,11 @@
         "spectator_view": { "$ref": "#/$defs/spectator_view" },
         "self": {
           "type": "object",
-          "required": ["id", "public"],
+          "required": ["id"],
           "properties": {
             "id": { "type": "string" },
             "private": { "type": "object", "default": {} },
-            "public": { "type": "object" }
+            "public": { "type": "object", "default": {} }
           }
         },
         "world": {
@@ -298,6 +296,7 @@
         },
         "events": {
           "type": "array",
+          "default": [],
           "items": { "$ref": "#/$defs/event" }
         },
         "available_actions": {

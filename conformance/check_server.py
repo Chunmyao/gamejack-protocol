@@ -155,24 +155,27 @@ def _validate_v03_optional_fields(frame: dict[str, Any], label: str) -> None:
 
 
 def _validate_frame_structure(frame: dict[str, Any], label: str) -> None:
-    required = ("type", "protocol", "frame_id", "self", "world", "events", "available_actions")
+    required = ("type", "frame_id", "self", "world", "available_actions")
     for key in required:
         assert key in frame, f"{label}: missing required field '{key}'"
     assert frame["type"] == "semantic_frame", f"{label}: unexpected type {frame['type']!r}"
-    assert _is_v0_version(frame["protocol"]), f"{label}: expected protocol '0.x', got {frame['protocol']!r}"
+    if "protocol" in frame:
+        assert _is_v0_version(frame["protocol"]), f"{label}: expected protocol '0.x', got {frame['protocol']!r}"
     assert isinstance(frame["frame_id"], int) and not isinstance(frame["frame_id"], bool), (
         f"{label}: frame_id must be integer"
     )
     assert isinstance(frame["self"], dict), f"{label}: self must be object"
-    for sk in ("id", "public"):
-        assert sk in frame["self"], f"{label}: self missing '{sk}'"
+    assert "id" in frame["self"], f"{label}: self missing 'id'"
     if "private" in frame["self"]:
         assert isinstance(frame["self"]["private"], dict), f"{label}: self.private must be object"
+    if "public" in frame["self"]:
+        assert isinstance(frame["self"]["public"], dict), f"{label}: self.public must be object"
     assert isinstance(frame["world"], dict) and "status" in frame["world"], (
         f"{label}: world must be object containing 'status'"
     )
-    assert isinstance(frame["events"], list), f"{label}: events must be array"
-    for ev in frame["events"]:
+    events = frame.get("events", [])
+    assert isinstance(events, list), f"{label}: events must be array"
+    for ev in events:
         urgency = ev.get("urgency", "normal")
         trust = ev.get("trust", "system")
         assert urgency in ALLOWED_URGENCIES, f"{label}: illegal urgency {urgency!r}"
