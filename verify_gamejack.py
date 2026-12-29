@@ -1310,6 +1310,11 @@ async def test_11_protocol_freshness_events_and_leave() -> None:
 
     # B. Open-table Elite-Poker opponent disconnect transitions playing -> waiting
     #    and immediately wakes MCP bridge (no 60s hang!).
+    ep_js = Path(__file__).parent / "third_party" / "Elite-Poker" / "backend" / "server.js"
+    if not ep_js.is_file():
+        print("SKIP [11-B] Elite-Poker backend missing (third_party not cloned)")
+        print("PASS [11/11-A] 协议增强测试 (turn_phase + 防旧帧 + MCP 增量事件不丢账)")
+        return
     async with running_elite_poker_env(node_port=3200, match_hands=0) as (_gj, uri):
         proc = await asyncio.create_subprocess_exec(
             sys.executable,
@@ -1399,11 +1404,21 @@ async def run_all() -> None:
     await test_5_zero_edit_2048_adapter()
     await test_6_spectator_mode()
     await test_7_mcp_bridge_e2e()
-    await test_8_elite_poker_isolation_and_security()
-    await test_9_elite_poker_zero_edit_ai_e2e()
+    ep_js = Path(__file__).parent / "third_party" / "Elite-Poker" / "backend" / "server.js"
+    if ep_js.is_file():
+        await test_8_elite_poker_isolation_and_security()
+        await test_9_elite_poker_zero_edit_ai_e2e()
+        skipped = 0
+    else:
+        print("SKIP [8/11] Elite-Poker backend missing (third_party not cloned)")
+        print("SKIP [9/11] Elite-Poker backend missing (third_party not cloned)")
+        skipped = 2
     await test_10_launcher_hub_api()
     await test_11_protocol_freshness_events_and_leave()
-    print("\nALL CHECKS PASSED (11/11) — GameJack v0.1 协议质检 100% 通过！")
+    if skipped:
+        print(f"\nALL CHECKS PASSED ({11 - skipped} passed, {skipped} Elite-Poker skipped; 11-B skipped)")
+    else:
+        print("\nALL CHECKS PASSED (11/11) — GameJack v0.1 协议质检 100% 通过！")
 
 
 if __name__ == "__main__":
