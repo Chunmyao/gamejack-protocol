@@ -450,6 +450,13 @@ def _build_batch_outcome(
                     res_txt = _fmt_pos(cur_pos) or "已移"
             else:
                 res_txt = "已执行"
+            tr_fb = tr.get("feedback")
+            if isinstance(tr_fb, dict):
+                tr_outcome = str(tr_fb.get("outcome") or "").strip().lower()
+                if tr_outcome in ("blocked", "no_effect"):
+                    kind = "blocked" if tr_outcome == "blocked" else "fail"
+                    has_fail = True
+                    res_txt = str(tr_fb.get("summary") or tr_fb.get("reason") or tr_outcome)
             if idx == len(trace) - 1 and fail_evs and kind == "ok":
                 kind = "fail"
                 res_txt = "执行失败"
@@ -475,6 +482,8 @@ def _build_batch_outcome(
 
     reason_zh = {
         "blocked": "受阻中止",
+        "no_effect": "无效果中止",
+        "triggered_cutscene": "触发演出中止",
         "interrupt": "触发关键事件中止",
         "mode_changed": "模式切换中止",
         "transition": "进入演出/过渡中止",
@@ -484,7 +493,7 @@ def _build_batch_outcome(
         "finished": "对局结束",
         "no_actions": "无可用动作",
     }
-    if stopped_reason in ("blocked", "action_rejected", "illegal_action", "stale_frame", "invalid_move"):
+    if stopped_reason in ("blocked", "no_effect", "action_rejected", "illegal_action", "stale_frame", "invalid_move"):
         has_fail = True
     elif stopped_reason is not None or executed < planned:
         has_warn = True

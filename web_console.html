@@ -2288,7 +2288,7 @@
 
         ws.addEventListener("open", () => {
           const reqSpecView =
-            new URLSearchParams(window.location.search).get("spectator_view") || "omniscient";
+            new URLSearchParams(window.location.search).get("spectator_view") || "public";
           const helloMsg = isSpectator
             ? { type: "spectate", protocol: "0.2", name: playerName, spectator_view: reqSpecView }
             : { type: "join", protocol: "0.2", name: playerName };

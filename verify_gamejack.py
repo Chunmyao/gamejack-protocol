@@ -25,7 +25,7 @@ from elite_poker_bridge import ElitePokerGameJackServer, build_player_frame
 from game_2048_adapter import Game2048Adapter
 from game_core import LiarsDiceGame
 from launcher import GameJackHub
-from server import GameJackServer
+from server import GameJackServer, build_server
 
 ALLOWED_URGENCIES = {"interrupt", "normal", "background"}
 
@@ -616,6 +616,8 @@ async def running_elite_poker_env(
     node_port: int,
     *,
     match_hands: int = 0,
+    allow_omniscient: bool = False,
+    spectator_tokens: dict[str, str] | None = None,
 ) -> AsyncIterator[tuple[ElitePokerGameJackServer, str]]:
     """Spawn a real Node.js Elite-Poker backend + GameJack Elite-Poker bridge."""
     ep_server_js = Path(__file__).parent / "third_party" / "Elite-Poker" / "backend" / "server.js"
@@ -656,6 +658,8 @@ async def running_elite_poker_env(
         big_blind=20,
         max_players=4,
         match_hands=match_hands,
+        allow_omniscient=allow_omniscient,
+        spectator_tokens=spectator_tokens,
     )
     await gj_server.start()
     uri = f"ws://127.0.0.1:{gj_server.bound_port}"
@@ -774,13 +778,26 @@ async def test_8_elite_poker_isolation_and_security() -> None:
         assert leaked not in raw_a, f"Opponent secret '{leaked}' leaked into player_1 JSON!"
 
     # B. Live security, trust boundary, and thought-isolation test against real Node server
-    async with running_elite_poker_env(node_port=3198, match_hands=1) as (_gj, uri):
+    async with running_elite_poker_env(
+        node_port=3198,
+        match_hands=1,
+        spectator_tokens={"spec_god": "omniscient"},
+    ) as (_gj, uri):
         async with (
             websockets.connect(uri, proxy=None) as spec_ws,
             websockets.connect(uri, proxy=None) as ws1,
             websockets.connect(uri, proxy=None) as ws2,
         ):
-            await spec_ws.send(json.dumps({"type": "spectate", "name": "Spec"}))
+            await spec_ws.send(
+                json.dumps(
+                    {
+                        "type": "spectate",
+                        "name": "Spec",
+                        "spectator_view": "omniscient",
+                        "spectator_token": "spec_god",
+                    }
+                )
+            )
             spec_ack = json.loads(await spec_ws.recv())
             assert spec_ack["type"] == "spectating"
 
@@ -1050,10 +1067,23 @@ async def test_8_elite_poker_isolation_and_security() -> None:
 
 async def test_9_elite_poker_zero_edit_ai_e2e() -> None:
     """Zero-edit unmodified `ai_driver --mock` plays a real hand of Node.js Elite-Poker."""
-    async with running_elite_poker_env(node_port=3199, match_hands=1) as (_gj, uri):
+    async with running_elite_poker_env(
+        node_port=3199,
+        match_hands=1,
+        spectator_tokens={"spec_god": "omniscient"},
+    ) as (_gj, uri):
         spec_frames: list[dict[str, Any]] = []
         async with websockets.connect(uri, proxy=None) as spec_ws:
-            await spec_ws.send(json.dumps({"type": "spectate", "name": "LiveSpec"}))
+            await spec_ws.send(
+                json.dumps(
+                    {
+                        "type": "spectate",
+                        "name": "LiveSpec",
+                        "spectator_view": "omniscient",
+                        "spectator_token": "spec_god",
+                    }
+                )
+            )
             spec_ack = json.loads(await spec_ws.recv())
             assert spec_ack["type"] == "spectating"
 
@@ -1396,6 +1426,94 @@ async def test_11_protocol_freshness_events_and_leave() -> None:
     print("PASS [11/11] 协议增强测试 (turn_phase + 防旧帧 + MCP 增量事件不丢账 + 开放牌桌离场即时唤醒)")
 
 
+async def test_12_console_default_and_poker_spectator_wiring() -> None:
+    """Runs without third_party/Elite-Poker: verifies web_console default, server.py wiring & poker WS security."""
+    # 1. web_console.html defaults spectator_view to "public"
+    console_html = (Path(__file__).parent / "web_console.html").read_text(encoding="utf-8")
+    assert '|| "public"' in console_html, "web_console.html must default spectator_view to 'public'"
+    assert '|| "omniscient"' not in console_html, "web_console.html must not default spectator_view to 'omniscient'"
+
+    # 2. server.build_server forwards allow_omniscient and spectator_tokens into ElitePokerGameJackServer
+    srv_default = build_server("127.0.0.1", 0, "elite_poker", 5, 2048)
+    assert srv_default.allow_omniscient is False
+    assert srv_default.spectator_tokens == {}
+
+    srv_tok = build_server("127.0.0.1", 0, "elite_poker", 5, 2048, spectator_token="ep_secret")
+    assert srv_tok.allow_omniscient is False
+    assert srv_tok.spectator_tokens == {"ep_secret": "omniscient"}
+
+    srv_omni = build_server("127.0.0.1", 0, "elite_poker", 5, 2048, allow_omniscient=True)
+    assert srv_omni.allow_omniscient is True
+
+    # 3. Live Origin + spectate auth checks on ElitePokerGameJackServer (no upstream Node required)
+    await srv_default.start()
+    try:
+        uri = f"ws://127.0.0.1:{srv_default.bound_port}"
+        rejected_origin = False
+        try:
+            async with websockets.connect(
+                uri,
+                proxy=None,
+                origin=websockets.Origin("https://evil.example"),
+            ):
+                pass
+        except Exception:
+            rejected_origin = True
+        assert rejected_origin, "ElitePokerGameJackServer must reject cross-origin WebSocket upgrades"
+
+        async with websockets.connect(uri, proxy=None) as ws:
+            await ws.send(json.dumps({"type": "spectate", "name": "Pub", "spectator_view": "public"}))
+            ack = json.loads(await ws.recv())
+            assert ack["type"] == "spectating" and ack["spectator_view"] == "public", ack
+
+        async with websockets.connect(uri, proxy=None) as ws:
+            await ws.send(json.dumps({"type": "spectate", "name": "BadOmni", "spectator_view": "omniscient"}))
+            err = json.loads(await ws.recv())
+            assert err["type"] == "error" and err["error"] == "spectator_view_denied", err
+    finally:
+        await srv_default.stop()
+
+    await srv_tok.start()
+    try:
+        uri = f"ws://127.0.0.1:{srv_tok.bound_port}"
+        for bad_tok in (None, "wrong_secret"):
+            payload: dict[str, Any] = {"type": "spectate", "name": "BadTok", "spectator_view": "omniscient"}
+            if bad_tok is not None:
+                payload["spectator_token"] = bad_tok
+            async with websockets.connect(uri, proxy=None) as ws:
+                await ws.send(json.dumps(payload))
+                err = json.loads(await ws.recv())
+                assert err["type"] == "error" and err["error"] == "spectator_view_denied", err
+
+        async with websockets.connect(uri, proxy=None) as ws:
+            await ws.send(
+                json.dumps(
+                    {
+                        "type": "spectate",
+                        "name": "GoodTok",
+                        "spectator_view": "omniscient",
+                        "spectator_token": "ep_secret",
+                    }
+                )
+            )
+            ack = json.loads(await ws.recv())
+            assert ack["type"] == "spectating" and ack["spectator_view"] == "omniscient", ack
+    finally:
+        await srv_tok.stop()
+
+    await srv_omni.start()
+    try:
+        uri = f"ws://127.0.0.1:{srv_omni.bound_port}"
+        async with websockets.connect(uri, proxy=None) as ws:
+            await ws.send(json.dumps({"type": "spectate", "name": "LocalOmni", "spectator_view": "omniscient"}))
+            ack = json.loads(await ws.recv())
+            assert ack["type"] == "spectating" and ack["spectator_view"] == "omniscient", ack
+    finally:
+        await srv_omni.stop()
+
+    print("PASS [12/12] 控制台默认 public 观战 + 扑克全知开关接线与 Origin/鉴权验证")
+
+
 async def run_all() -> None:
     await test_1_anti_leak_view_isolation()
     await test_2_out_of_turn_and_illegal_input()
@@ -1410,15 +1528,16 @@ async def run_all() -> None:
         await test_9_elite_poker_zero_edit_ai_e2e()
         skipped = 0
     else:
-        print("SKIP [8/11] Elite-Poker backend missing (third_party not cloned)")
-        print("SKIP [9/11] Elite-Poker backend missing (third_party not cloned)")
+        print("SKIP [8/12] Elite-Poker backend missing (third_party not cloned)")
+        print("SKIP [9/12] Elite-Poker backend missing (third_party not cloned)")
         skipped = 2
     await test_10_launcher_hub_api()
     await test_11_protocol_freshness_events_and_leave()
+    await test_12_console_default_and_poker_spectator_wiring()
     if skipped:
-        print(f"\nALL CHECKS PASSED ({11 - skipped} passed, {skipped} Elite-Poker skipped; 11-B skipped)")
+        print(f"\nALL CHECKS PASSED ({12 - skipped} passed, {skipped} Elite-Poker skipped; 11-B skipped)")
     else:
-        print("\nALL CHECKS PASSED (11/11) — GameJack v0.1 协议质检 100% 通过！")
+        print("\nALL CHECKS PASSED (12/12) — GameJack 协议质检 100% 通过！")
 
 
 if __name__ == "__main__":

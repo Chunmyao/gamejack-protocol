@@ -774,6 +774,92 @@ class GameJackServer:
                     await self._send_json(s_ws, err)
 
 
+def build_server(
+    host: str,
+    port: int,
+    game_name: str,
+    initial_dice: int,
+    goal: int,
+    *,
+    seed: int | None = None,
+    elite_url: str = "ws://127.0.0.1:3000",
+    lobby_name: str = "GameJack Table",
+    lobby_id: str | None = None,
+    chips: int = 1000,
+    sb: int = 10,
+    bb: int = 20,
+    players: int = 6,
+    match_hands: int = 0,
+    spectator_token: str | None = None,
+    allow_omniscient: bool = False,
+    error_recovery: str | None = None,
+) -> Any:
+    spec_tokens = {spectator_token: "omniscient"} if spectator_token else None
+    allowed_views = {"public", "omniscient"} if (allow_omniscient or spectator_token) else {"public"}
+    if game_name == "elite_poker":
+        return ElitePokerGameJackServer(
+            host=host,
+            port=port,
+            elite_ws_url=elite_url,
+            lobby_name=lobby_name,
+            lobby_id=lobby_id,
+            starting_chips=chips,
+            small_blind=sb,
+            big_blind=bb,
+            max_players=players,
+            match_hands=match_hands,
+            allow_omniscient=allow_omniscient,
+            spectator_tokens=spec_tokens,
+        )
+    elif game_name == "2048":
+        factory: Callable[[], Any] = lambda: Game2048Adapter(goal=goal)
+        return GameJackServer(
+            host=host,
+            port=port,
+            game_factory=factory,
+            allowed_spectator_views=allowed_views,
+            spectator_tokens=spec_tokens,
+            error_recovery=error_recovery,
+        )
+    elif game_name == "liars_dice":
+        factory = lambda: LiarsDiceGame(initial_dice=initial_dice)
+        return GameJackServer(
+            host=host,
+            port=port,
+            game_factory=factory,
+            allowed_spectator_views=allowed_views,
+            spectator_tokens=spec_tokens,
+            error_recovery=error_recovery,
+        )
+    elif game_name == "wumpus":
+        factory = lambda: WumpusDungeonGame(seed=seed)
+        return GameJackServer(
+            host=host,
+            port=port,
+            game_factory=factory,
+            protocol_version="0.2",
+            allowed_spectator_views=allowed_views,
+            spectator_tokens=spec_tokens,
+            error_recovery=error_recovery,
+        )
+    elif game_name == "splendor":
+        if SplendorGameAdapter is None:
+            raise RuntimeError("splendor_adapter 无法加载，请先克隆 Srivar-Burla/splendor 到 third_party/splendor。")
+        num_p = min(4, max(2, players))
+        factory = lambda: SplendorGameAdapter(num_players=num_p, seed=seed)
+        return GameJackServer(
+            host=host,
+            port=port,
+            game_factory=factory,
+            protocol_version="0.2",
+            allowed_spectator_views=allowed_views,
+            spectator_tokens=spec_tokens,
+            error_recovery=error_recovery,
+        )
+    else:
+        raise ValueError(f"不支持的游戏: {game_name}")
+
+
 async def _run_cli(
     host: str,
     port: int,
@@ -794,68 +880,25 @@ async def _run_cli(
     allow_omniscient: bool = False,
     error_recovery: str | None = None,
 ) -> None:
-    spec_tokens = {spectator_token: "omniscient"} if spectator_token else None
-    allowed_views = {"public", "omniscient"} if (allow_omniscient or spectator_token) else {"public"}
-    if game_name == "elite_poker":
-        server: Any = ElitePokerGameJackServer(
-            host=host,
-            port=port,
-            elite_ws_url=elite_url,
-            lobby_name=lobby_name,
-            lobby_id=lobby_id,
-            starting_chips=chips,
-            small_blind=sb,
-            big_blind=bb,
-            max_players=players,
-            match_hands=match_hands,
-        )
-    elif game_name == "2048":
-        factory: Callable[[], Any] = lambda: Game2048Adapter(goal=goal)
-        server = GameJackServer(
-            host=host,
-            port=port,
-            game_factory=factory,
-            allowed_spectator_views=allowed_views,
-            spectator_tokens=spec_tokens,
-            error_recovery=error_recovery,
-        )
-    elif game_name == "liars_dice":
-        factory = lambda: LiarsDiceGame(initial_dice=initial_dice)
-        server = GameJackServer(
-            host=host,
-            port=port,
-            game_factory=factory,
-            allowed_spectator_views=allowed_views,
-            spectator_tokens=spec_tokens,
-            error_recovery=error_recovery,
-        )
-    elif game_name == "wumpus":
-        factory = lambda: WumpusDungeonGame(seed=seed)
-        server = GameJackServer(
-            host=host,
-            port=port,
-            game_factory=factory,
-            protocol_version="0.2",
-            allowed_spectator_views=allowed_views,
-            spectator_tokens=spec_tokens,
-            error_recovery=error_recovery,
-        )
-    elif game_name == "splendor":
-        if SplendorGameAdapter is None:
-            raise RuntimeError("splendor_adapter 无法加载，请先克隆 Srivar-Burla/splendor 到 third_party/splendor。")
-        num_p = min(4, max(2, players))
-        factory = lambda: SplendorGameAdapter(num_players=num_p, seed=seed)
-        server = GameJackServer(
-            host=host,
-            port=port,
-            game_factory=factory,
-            protocol_version="0.2",
-            allowed_spectator_views=allowed_views,
-            spectator_tokens=spec_tokens,
-            error_recovery=error_recovery,
-        )
-    else:
-        raise ValueError(f"不支持的游戏: {game_name}")
+    server: Any = build_server(
+        host,
+        port,
+        game_name,
+        initial_dice,
+        goal,
+        seed=seed,
+        elite_url=elite_url,
+        lobby_name=lobby_name,
+        lobby_id=lobby_id,
+        chips=chips,
+        sb=sb,
+        bb=bb,
+        players=players,
+        match_hands=match_hands,
+        spectator_token=spectator_token,
+        allow_omniscient=allow_omniscient,
+        error_recovery=error_recovery,
+    )
 
     await server.start()
     try:

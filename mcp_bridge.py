@@ -54,7 +54,7 @@ MCP_INSTRUCTIONS = (
     "of retrying or clicking a different option.\n"
     "4. When you have a verified deterministic multi-step action sequence, prefer "
     "gamejack_act_batch (up to 50 steps) instead of single-step round-trips. If a batch stops "
-    "early (stopped_reason: transition, interrupt, mode_changed, action_rejected, or finished), "
+    "early (stopped_reason: transition, interrupt, mode_changed, blocked, no_effect, triggered_cutscene, action_rejected, or finished), "
     "inspect the returned updated state before planning further.\n"
     "5. When delta_grid is enabled (default), consecutive frames on the same map & viewport "
     "with <=64 changed cells return world.grid_diff ([{x, y, c}]) instead of world.grid_rows "
@@ -778,6 +778,15 @@ class GameJackMCPBridge:
             self._last_ack = ack
             if ack.get("ok") is False:
                 return False, self._latest_frame, None
+            settled_fid = ack.get("settled_frame_id")
+            if (
+                isinstance(settled_fid, int)
+                and not isinstance(settled_fid, bool)
+                and isinstance(self._latest_frame, dict)
+                and isinstance(self._latest_frame.get("frame_id"), int)
+                and self._latest_frame["frame_id"] >= settled_fid
+            ):
+                return True, self._latest_frame, None
             frame = await self._wait_for_frame(after_seq=seq_at_ack, timeout=5.0)
             if frame is None and self._last_error:
                 return False, None, self._last_error
@@ -971,11 +980,14 @@ class GameJackMCPBridge:
             ):
                 stopped_reason = "interrupt"
                 break
-            if ok:
-                frame_fb = (frame or {}).get("feedback")
-                if isinstance(frame_fb, dict) and frame_fb.get("ok") is False:
-                    stopped_reason = str(frame_fb.get("code") or "action_failed")
-                    break
+            if ok and isinstance(self._last_ack, dict):
+                ack_fb = self._last_ack.get("feedback")
+                if isinstance(ack_fb, dict):
+                    step_entry["feedback"] = ack_fb
+                    outcome = str(ack_fb.get("outcome") or "").strip().lower()
+                    if outcome in ("blocked", "no_effect", "triggered_cutscene"):
+                        stopped_reason = outcome
+                        break
             if not ok or frame_world.get("status") == "finished":
                 if not ok:
                     ack_err = self._last_ack.get("error") if isinstance(self._last_ack, dict) else None

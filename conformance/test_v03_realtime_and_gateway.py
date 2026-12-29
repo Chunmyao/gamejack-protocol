@@ -1006,6 +1006,151 @@ async def test_9_compact_styled_cells_and_boot_id_reset() -> None:
     print("[PASS] 9. compact styled_cells 去重、重连基线重置与旁观台 boot_id 游标重置")
 
 
+async def test_10_v04_ack_feedback_batch_abort_and_gateway_outcomes() -> None:
+    # A) Mock v0.4 server returning action_ack.settled_frame_id and action_ack.feedback.outcome
+    scripted_feedback: list[dict[str, Any]] = []
+
+    async def handle_v04(ws: Any) -> None:
+        raw_first = await ws.recv()
+        if json.loads(raw_first).get("type") != "join":
+            return
+        await ws.send(json.dumps({"type": "joined", "protocol": "0.4", "seat_id": "player_1", "seat_token": "tok_v04"}))
+        fid = 1
+        pos = {"x": 2, "y": 2}
+        facing = "up"
+
+        def make_frame(frame_id: int) -> dict[str, Any]:
+            return {
+                "type": "semantic_frame",
+                "protocol": "0.4",
+                "frame_id": frame_id,
+                "self": {"id": "player_1", "public": {"position": dict(pos), "facing": facing}, "private": {}},
+                "world": {"status": "playing", "mode": "map_explore", "map_name": "m1"},
+                "events": [],
+                "available_actions": [
+                    {"action": "interact", "params": {}},
+                    {"action": "move", "params": {"direction": {"type": "enum", "values": ["right"]}}},
+                ],
+            }
+
+        await ws.send(json.dumps(make_frame(fid)))
+        async for raw in ws:
+            msg = json.loads(raw)
+            if msg.get("type") != "semantic_action":
+                continue
+            aid = msg.get("action_id")
+            fb = scripted_feedback.pop(0) if scripted_feedback else {"outcome": "applied"}
+            if msg.get("action") == "move":
+                d = (msg.get("params") or {}).get("direction", "right")
+                if fb.get("outcome") == "turned":
+                    facing = d
+                elif fb.get("outcome") == "applied":
+                    pos["x"] += 1
+                    facing = d
+            fid += 1
+            await ws.send(json.dumps({
+                "type": "action_ack",
+                "action_id": aid,
+                "ok": True,
+                "settled_frame_id": fid,
+                "feedback": fb,
+            }))
+            await ws.send(json.dumps(make_frame(fid)))
+
+    server = await websockets.serve(handle_v04, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    bridge = GameJackMCPBridge(f"ws://127.0.0.1:{port}")
+    try:
+        is_err, _ = await bridge.tool_join({"name": "V04FeedbackTest"})
+        assert not is_err
+
+        # 1) blocked -> batch aborts after step 1 with stopped_reason='blocked'
+        scripted_feedback[:] = [
+            {"outcome": "blocked", "reason": "target_locked", "summary": "Target cannot be modified"},
+            {"outcome": "applied"},
+        ]
+        is_err, res_blocked = await bridge.tool_act_batch({
+            "moves": [{"action": "interact"}, {"action": "interact"}],
+            "delay_ms": 0,
+        })
+        assert not is_err
+        assert res_blocked["executed"] == 1, res_blocked
+        assert res_blocked["stopped_reason"] == "blocked", res_blocked
+        assert res_blocked["trace"][0]["feedback"]["outcome"] == "blocked", res_blocked
+        assert res_blocked["last_action"]["feedback"]["outcome"] == "blocked", res_blocked
+
+        # 2) no_effect -> batch aborts after step 1 with stopped_reason='no_effect'
+        scripted_feedback[:] = [
+            {"outcome": "no_effect", "reason": "empty_target"},
+            {"outcome": "applied"},
+        ]
+        is_err, res_noop = await bridge.tool_act_batch({
+            "moves": [{"action": "interact"}, {"action": "interact"}],
+            "delay_ms": 0,
+        })
+        assert not is_err
+        assert res_noop["executed"] == 1, res_noop
+        assert res_noop["stopped_reason"] == "no_effect", res_noop
+        assert res_noop["last_action"]["feedback"]["outcome"] == "no_effect", res_noop
+
+        # 3) turned then applied -> batch completes both steps
+        scripted_feedback[:] = [
+            {"outcome": "turned", "reason": "facing_changed"},
+            {"outcome": "applied"},
+        ]
+        is_err, res_ok = await bridge.tool_act_batch({
+            "moves": [
+                {"action": "move", "params": {"direction": "right"}},
+                {"action": "move", "params": {"direction": "right"}},
+            ],
+            "delay_ms": 0,
+        })
+        assert not is_err
+        assert res_ok["executed"] == 2, res_ok
+        assert res_ok.get("stopped_reason") is None, res_ok
+    finally:
+        await bridge.tool_leave()
+        server.close()
+        await server.wait_closed()
+
+    # B) Gateway single/batch outcome classification on action_ack.feedback.outcome
+    before = {"frame_id": 1, "mode": "map_explore", "map_name": "m1", "position": {"x": 2, "y": 2}, "facing": "right"}
+    for outcome_val in ("blocked", "no_effect"):
+        single_body = {
+            "frame_id": 2,
+            "action_accepted": True,
+            "last_action": {"ok": True, "feedback": {"outcome": outcome_val, "reason": f"r_{outcome_val}"}},
+            "events_safe": "",
+            "self": {"position": {"x": 2, "y": 2}, "facing": "right"},
+            "world": {"mode": "map_explore", "map_name": "m1"},
+        }
+        out_s = gw._build_single_outcome("interact", {}, before, single_body, False)
+        assert out_s["status"] == "fail" and out_s["fail_events"], (outcome_val, out_s)
+
+        batch_body = {
+            "frame_id": 2,
+            "executed": 1,
+            "stopped_reason": outcome_val,
+            "trace": [
+                {
+                    "step": 1,
+                    "action": "interact",
+                    "ok": True,
+                    "frame_id": 2,
+                    "feedback": {"outcome": outcome_val, "reason": f"r_{outcome_val}"},
+                }
+            ],
+            "last_action": {"ok": True, "feedback": {"outcome": outcome_val, "reason": f"r_{outcome_val}"}},
+            "self": {"position": {"x": 2, "y": 2}, "facing": "right"},
+        }
+        out_b = gw._build_batch_outcome([{"action": "interact"}, {"action": "interact"}], before, batch_body, False)
+        assert out_b["status"] == "fail", (outcome_val, out_b)
+        expected_kind = "blocked" if outcome_val == "blocked" else "fail"
+        assert out_b["steps"][0]["kind"] == expected_kind, (outcome_val, out_b["steps"][0])
+
+    print("[PASS] 10. v0.4 action_ack.feedback.outcome 批量中止与网关结果判定")
+
+
 async def main() -> None:
     print("GameJack v0.3-draft Realtime & HTTP MCP Gateway Test Suite")
     print("=" * 72)
@@ -1018,8 +1163,9 @@ async def main() -> None:
     await test_7_bridge_unsolicited_frame_and_batch_guards()
     await test_8_gateway_pause_abort_and_batch_gate()
     await test_9_compact_styled_cells_and_boot_id_reset()
+    await test_10_v04_ack_feedback_batch_abort_and_gateway_outcomes()
     print("=" * 72)
-    print("ALL 9/9 v0.3-draft REALTIME & GATEWAY TESTS PASSED!")
+    print("ALL 10/10 v0.3/v0.4 REALTIME & GATEWAY TESTS PASSED!")
 
 
 if __name__ == "__main__":

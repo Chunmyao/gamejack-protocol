@@ -1272,7 +1272,7 @@ class ElitePokerGameJackServer:
                             ws,
                             {
                                 "type": "error",
-                                "error": "forbidden_view",
+                                "error": "spectator_view_denied",
                                 "msg": "全知观战默认关闭，需提供有效 spectator_token 或显式开启 --allow-omniscient-spectator。",
                             },
                         )
