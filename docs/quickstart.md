@@ -145,4 +145,8 @@ if __name__ == "__main__":
 4. **观战只读（可选）**：若开放 `spectate(spectator_view="public")`，必须保证无 `god_view`、无暗牌、无 `seed`，且拒绝一切动作消息。
 5. **安全默认值（Check 9）**：全知观战与暗牌落盘默认关闭（需显式开启并鉴权）；本地服务端默认仅监听回环地址；本地 WebSocket 校验 `Origin`（跨站握手拒绝，引擎不暴露升级头时用 `--skip-origin-check`）；在线座位防无凭证顶号（`seat_occupied` / `room_full`）。
 
+### 推荐防泄密写法：单点投影 `project_frame`
+
+严禁在各处直接拼接或序列化完整 `full_state` 往外发送。建议把所有玩家帧与观战帧收口到唯一裁剪函数 `project_frame(full_state, seat_id=None, spectator_view="public")`，从源码结构上保证暗牌不会漏出（详见 [adapter-best-practices.md 第 7 节](adapter-best-practices.md#7-服务端防泄密单点投影范式project_frame)）。
+
 完整消息字段与约束请查阅 [SPEC.md](../SPEC.md) 和 [schemas/gamejack-0.4.schema.json](../schemas/gamejack-0.4.schema.json)。

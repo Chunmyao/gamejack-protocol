@@ -132,3 +132,80 @@
      - 触发/提示后才可进入的地点：画面可见但上锁时标 `enabled: false`（移出 `available_actions`）；画面隐藏/尚未出现时完全不放入 `spots`，待引擎状态解锁或显示后再实时放出。
      - 触发前可进、触发后封闭或消失的地点同理，每帧直接反映原生状态，禁止缓存旧列表或靠传送硬穿门。
 
+---
+
+## 7. 服务端防泄密单点投影范式（`project_frame`）
+
+在多座位或含暗牌/隐藏信息的游戏中，把视图裁剪逻辑散落在各个发送点极易漏字段泄密。推荐借鉴 `boardgame.io` 的 `playerView` 思想，约定**唯一帧出口**：
+
+- 权威完整状态 `full_state`（含全部座位暗牌、`seed`、内部调试字段）**严禁直接序列化发送**；
+- 所有发给玩家座位与观战者的 `semantic_frame` **必须**经过同一个纯函数 `project_frame(...)` 按角色白名单裁剪；
+- 配合 `conformance/check_server.py` 黑盒防泄密扫描，形成“源码结构约束 + 外部自动化体检”双保险。
+
+```python
+from copy import deepcopy
+from typing import Any
+
+
+def project_frame(
+    full_state: dict[str, Any],
+    *,
+    seat_id: str | None = None,
+    spectator_view: str = "public",
+    allow_omniscient: bool = False,
+) -> dict[str, Any]:
+    """Build a sanitized semantic_frame for a player seat or spectator.
+
+    Never serialize `full_state` directly to WebSocket clients.
+    """
+    is_omniscient = (
+        seat_id is None and spectator_view == "omniscient" and allow_omniscient
+    )
+
+    frame: dict[str, Any] = {
+        "type": "semantic_frame",
+        "protocol": "0.4",
+        "frame_id": full_state["frame_id"],
+        "world": deepcopy(full_state["public_world"]),
+        "events": [
+            deepcopy(ev)
+            for ev in full_state.get("events", [])
+            if is_omniscient or ev.get("visibility", "public") == "public" or ev.get("to") == seat_id
+        ],
+    }
+
+    if seat_id is not None:
+        seat = full_state["seats"][seat_id]
+        frame["seat_id"] = seat_id
+        frame["self"] = {
+            "public": deepcopy(seat.get("public", {})),
+            "private": deepcopy(seat.get("private", {})),
+        }
+        frame["available_actions"] = (
+            deepcopy(seat.get("available_actions", []))
+            if full_state.get("active_seat") == seat_id
+            else []
+        )
+    elif is_omniscient:
+        # 仅在显式授权全知观战时才暴露全部座位私有状态；严禁混入玩家帧。
+        frame["self"] = {"public": {}, "private": {}}
+        frame["world"]["players"] = {
+            sid: {
+                "public": deepcopy(s.get("public", {})),
+                "private": deepcopy(s.get("private", {})),
+            }
+            for sid, s in full_state["seats"].items()
+        }
+        frame["available_actions"] = []
+    else:
+        # 默认 public 观战：清空所有座位私有暗牌，只读无动作。
+        frame["self"] = {"public": {}, "private": {}}
+        frame["available_actions"] = []
+
+    return frame
+```
+
+- **白名单优先**：公开桌面数据显式放入 `full_state["public_world"]`，而不是先拷贝整个 `full_state` 再 `pop()` 删敏感字段（`pop()` 容易漏掉新增字段）。
+- **默认降级**：未显式开启 `allow_omniscient=True` 时，即使客户端请求 `spectator_view="omniscient"`，也会安全落入 `public` 分支。
+- **赛后才放 `seed`**：`seed` 与完整全知日志仅在局终归档/回放导出时提供，局中任何 `project_frame` 输出均不得包含。
+
