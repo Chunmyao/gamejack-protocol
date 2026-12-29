@@ -1,4 +1,4 @@
-"""Validate static JSON fixtures against schemas/gamejack-0.5.schema.json."""
+"""Validate static JSON fixtures against schemas/gamejack-1.0.schema.json."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
-_SCHEMA_PATH = _REPO_ROOT / "schemas" / "gamejack-0.5.schema.json"
-_FIXTURES_DIR = _REPO_ROOT / "conformance" / "fixtures_v05"
+_SCHEMA_PATH = _REPO_ROOT / "schemas" / "gamejack-1.0.schema.json"
+_FIXTURES_DIR = _REPO_ROOT / "conformance" / "fixtures_v10"
 
 
 def main() -> int:
@@ -18,8 +18,8 @@ def main() -> int:
 
     valid_files = sorted((_FIXTURES_DIR / "valid").glob("*.json"))
     invalid_files = sorted((_FIXTURES_DIR / "invalid").glob("*.json"))
-    assert valid_files, "No valid v0.5 fixtures found"
-    assert invalid_files, "No invalid v0.5 fixtures found"
+    assert valid_files, "No valid v1.0 fixtures found"
+    assert invalid_files, "No invalid v1.0 fixtures found"
 
     failed = 0
 
@@ -42,10 +42,10 @@ def main() -> int:
             print(f"[PASS] invalid/{path.name} (rejected)")
 
     if failed:
-        print(f"FAILED: {failed} v0.5 fixture(s) did not match expected outcome")
+        print(f"FAILED: {failed} v1.0 fixture(s) did not match expected outcome")
         return 1
 
-    print(f"{len(valid_files)} valid, {len(invalid_files)} invalid — ALL v0.5 SCHEMA FIXTURES PASSED")
+    print(f"{len(valid_files)} valid, {len(invalid_files)} invalid — ALL v1.0 SCHEMA FIXTURES PASSED")
     return 0
 
 

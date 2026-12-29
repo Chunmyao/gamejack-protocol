@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://gamejack-protocol.example/schemas/gamejack-0.5.schema.json",
-  "title": "GameJack (GJ) v0.5 Draft Protocol Messages & Replay",
-  "description": "Draft JSON Schema for GameJack v0.5 (breaking naming refactor toward v1.0). Applies uniform short 1-token keys, single code+message errors, sparse defaults, role-based join, and WS control-plane + same-port HTTP data-plane separation.",
+  "$id": "https://gamejack-protocol.example/schemas/gamejack-1.0.schema.json",
+  "title": "GameJack (GJ) v1.0 Draft Protocol Messages & Replay",
+  "description": "Draft JSON Schema for GameJack v1.0 (1.0.0-alpha.1 breaking naming refactor from v0.4). Applies uniform short 1-token keys, single code+message errors, sparse defaults, role-based join, and WS control-plane + same-port HTTP data-plane separation.",
   "oneOf": [
     { "$ref": "#/$defs/join" },
     { "$ref": "#/$defs/joined" },

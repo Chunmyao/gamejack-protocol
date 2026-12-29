@@ -1,6 +1,6 @@
 {
   "type": "frame",
-  "v": "0.5",
+  "v": "1.0",
   "seq": 12,
   "turn_timeout_ms": 30000,
   "summary": "Your turn.",

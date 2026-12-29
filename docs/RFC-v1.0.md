@@ -1,9 +1,9 @@
-# RFC: GameJack (GJ) v0.5 Draft — 统一字段重构与双面分离
+# RFC: GameJack (GJ) v1.0 Draft — 统一字段重构与双面分离
 
 - **Status**: Draft（`v1` 分支字段定稿草案）
-- **Target Version**: `0.5`（面向 `v1.0` 的破坏性命名重构；不影响 `main` 分支上的 `v0.4`）
-- **JSON Schema**: [`../schemas/gamejack-0.5.schema.json`](../schemas/gamejack-0.5.schema.json)
-- **Static Fixtures**: [`../conformance/fixtures_v05/`](../conformance/fixtures_v05/)（校验入口：`python conformance/test_schema_v05.py`）
+- **Target Version**: `1.0`（发包版本 `1.0.0-alpha.1`；面向 `v1.0` 的破坏性命名重构，不影响 `main` 分支上的 `v0.4`）
+- **JSON Schema**: [`../schemas/gamejack-1.0.schema.json`](../schemas/gamejack-1.0.schema.json)
+- **Static Fixtures**: [`../conformance/fixtures_v10/`](../conformance/fixtures_v10/)（校验入口：`python conformance/test_schema_v10.py`）
 - **规范性用语**：**MUST**、**MUST NOT**、**SHOULD**、**SHOULD NOT**、**MAY** 按 RFC 2119 解释。
 
 ---
@@ -20,9 +20,9 @@
 6. **高频缺省沉默**：默认可省略 `v`（推帧）、`role`、`private`、`public`、`events`、`urgency`、`trust`、`params`、`destructive`。
 7. **消除双别名**：`object` 参数统一使用 JSON Schema 通用键名 `properties`（移除 `fields`）；移除旧 `transitioning` 与 `"turned"`。
 
-### v0.4 → v0.5 字段对照表
+### v0.4 → v1.0 字段对照表
 
-| 类别 | v0.4 | v0.5 | 说明 |
+| 类别 | v0.4 | v1.0 | 说明 |
 | :--- | :--- | :--- | :--- |
 | 版本键 | `protocol` | `v` | 1-Token 短词；`frame` 中可省略 |
 | 握手旁观 | `spectate` / `spectating` | `join` / `joined` + `role: "spectator"` | 移除平行握手；旁观者 `joined` 无需 `seat`/`token` |
@@ -52,17 +52,19 @@ WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再�
 #### `join` / `joined`
 
 ```json
-{ "type": "join", "v": "0.5", "name": "Agent-Alpha" }
+{ "type": "join", "v": "1.0", "name": "Agent-Alpha" }
 ```
 
-旁观请求通过 `role` 与 `view` 表达（未授权 `omniscient` 时服务端 **MUST** 拒绝或降级为 `"public"`）：
+旁观（`role: "spectator"`）与全知视角（`view: "omniscient"`）均为**严格可选（MAY）**：
+- 不开放观战的服务端收到 `role: "spectator"` 时，**MUST** 返回 `error`（`code: "spectator_disabled"`）。
+- 全知视角默认关闭；未开启或未授权时，**MUST** 返回 `error`（`code: "spectator_view_denied"`）或安全降级为 `"public"` 并在 `joined.view` 中如实声明。
 
 ```json
-{ "type": "join", "v": "0.5", "role": "spectator", "view": "public" }
+{ "type": "join", "v": "1.0", "role": "spectator", "view": "public" }
 ```
 
 ```json
-{ "type": "joined", "v": "0.5", "role": "spectator", "view": "public" }
+{ "type": "joined", "v": "1.0", "role": "spectator", "view": "public" }
 ```
 
 玩家入座响应（`role` 为 `"player"` 或省略时 **MUST** 包含 `seat` 与 `token`）：
@@ -70,7 +72,7 @@ WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再�
 ```json
 {
   "type": "joined",
-  "v": "0.5",
+  "v": "1.0",
   "seat": "player_1",
   "token": "tok_a1b2c3",
   "role": "player",
@@ -188,7 +190,7 @@ WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再�
 #### `error`（连接 / 握手级错误）
 
 ```json
-{ "type": "error", "code": "version_mismatch", "message": "Server supports 0.5, got 99.0" }
+{ "type": "error", "code": "version_mismatch", "message": "Server supports 1.0, got 99.0" }
 ```
 
 ### 2.2 可选扩展消息（2 条，MAY）

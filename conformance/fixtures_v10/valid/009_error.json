@@ -1,5 +1,5 @@
 {
   "type": "error",
   "code": "version_mismatch",
-  "message": "Server supports 0.5, got 99.0"
+  "message": "Server supports 1.0, got 99.0"
 }
