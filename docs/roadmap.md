@@ -28,7 +28,7 @@
 | v0.5 协议亮点 | **感知黑雾** | 设计已定，未实现。默认不暴露存在、说话才产生事件、身份可空。 |
 | v0.5 协议亮点 | **距离二值听见/听不见**（`can_hear` 名单） | 设计已定，未实现。首版只做二值判定，不做清晰度与方向。 |
 | 实机闭环 | **`pukey player_2` 恶魔位实机接管** | 结构已预留，未实机验证。跑通后可作为闭源单机双座位双向隔离的标杆案例。 |
-| 实机闭环 | **`error_recovery` 三模式实机**（`stop` / `silent`） | `legal_list` 已验，`stop` 未验；需补齐真实异常场景下的闭环验证。 |
+| 实机闭环 | **`error_recovery` 三模式实机**（`legal_list` / `stop` / `silent`） | **已完成（2026-12-29）**：已在 `stardew-gj-mod`（Stardew Valley 1.6 SMAPI）完成三模式 + 非空 `grid_diff`（锄地/浇水 100% 还原）+ Action Settle Barrier 实机验收。 |
 | 实机闭环 | **内置 AI 直玩实测** | 需真实 API Key 在实机环境完成端到端验收。 |
 | 适配器语义 | **3D 探索语义补齐** | `search_mode` 已有，缺调查结果文本、次数扣减、切区域、点位收益说明；沉淀进 [adapter-best-practices.md](adapter-best-practices.md)，不污染核心信封。 |
 
