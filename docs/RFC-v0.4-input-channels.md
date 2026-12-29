@@ -1,7 +1,7 @@
-# RFC: GameJack (GJ) v0.5 — 输入形态与通讯频道（input channels）
+# RFC: GameJack (GJ) v0.4 扩展 — 输入形态与通讯频道（input channels）
 
 - **Status**: Draft（2026-12-29 LIU 提出，待评审）
-- **Target Version**: `0.5`（向后兼容，全部为可选能力层）
+- **Target Version**: `0.4`（同主版本可选扩展，不升协议号；全部为可选能力层）
 - **Motivated By**: 3D 探索、多模态 AI、笔迹/音乐类游戏、开麦语音与距离/维度限制
 
 > 核心铁律不变：协议只管协商与声明，玩法归开发者；核心层永远是语义帧，
