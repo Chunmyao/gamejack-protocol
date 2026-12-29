@@ -209,3 +209,21 @@ def project_frame(
 - **默认降级**：未显式开启 `allow_omniscient=True` 时，即使客户端请求 `spectator_view="omniscient"`，也会安全落入 `public` 分支。
 - **赛后才放 `seed`**：`seed` 与完整全知日志仅在局终归档/回放导出时提供，局中任何 `project_frame` 输出均不得包含。
 
+---
+
+## 8. 商业桌面引擎 Mod 实机验证清单（v0.4 经验沉淀）
+
+来自 *Stardew Valley* 1.6（`stardew-gj-mod`，SMAPI 4.x）实机验收的 3 条可复用经验：
+
+1. **`grid_diff` 压缩与静态元数据去重**：
+   - 在 `17×13` 局部瓦片窗口中，单格锄地/浇水可将网格载荷本身压缩约 **84%**（实测 `grid_diff_len=1` 且与 `get_state(full_grid=true)` **100%** 一致）。
+   - 但若每帧重复下发 `grid_legend`、`warps` 与冗长 `available_actions.desc`，整帧体积仍被静态元数据主导（实测 `3187B / 3404B`，约 `93.6%`）。建议将静态图例放在 `joined` 中一次性下发，或仅在切换地图时附带。
+2. **失焦暂停与鼠标解耦**：
+   - 桌面游戏默认往往会在切到终端或 Agent 窗口时暂停游戏循环（如星露谷需在 `GameLaunched` / `SaveLoaded` 设 `Game1.options.pauseWhenOutOfFocus = false`），否则动画与动作结算屏障无法推进。
+   - 挥工具、放置等依赖指向的动作需在触发前显式写入逻辑目标坐标（如星露谷 `lastClick`），避免受真实鼠标指针位置干扰；升级版蓄力工具需在 `canReleaseTool` 时主动释放为单击语义。
+   - 网格语义应区分“普通可走地”（`.`）与“可耕作泥土”（`d`），避免通用 Agent 在草坪/台阶上反复无效挥锄。
+3. **结算顺序、重连帧号保真与活跃占座防顶号**：
+   - Action Settle Barrier 结算完成后，应**先发送携带 `settled_frame_id` 的 `action_ack`**，再广播对应的 `semantic_frame`，避免客户端与黑盒体检仪误读乱序消息。
+   - 有效 `seat_token` 重连补发全量快照时，**不得递增 `frame_id`**，确保断线前后帧号严格一致。
+   - 活跃连接占座期间，必须拒绝未携带有效 `seat_token` 的新 `join`（返回 `error: "seat_taken"`）；仅在原连接断开后允许新入座并轮换 `seat_token`。
+
