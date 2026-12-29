@@ -1,4 +1,4 @@
-"""GameJack v0.3 — Lightweight MCP (stdio JSON-RPC 2.0) Bridge.
+"""GameJack (GJ) v0.4 — Lightweight MCP (stdio JSON-RPC 2.0) Bridge.
 
 Lets any MCP-compatible AI Agent (Claude Code, Cursor, Antigravity, etc.)
 play any GameJack WebSocket game through 6 generic, game-agnostic tools:
@@ -42,7 +42,7 @@ logger = logging.getLogger("gamejack.mcp")
 MCP_PROTOCOL_VERSION = "2024-11-05"
 SERVER_INFO = {"name": "gamejack-mcp", "version": "0.3.0"}
 MCP_INSTRUCTIONS = (
-    "GameJack (GJ) v0.3 is a semantic-native, game-agnostic interface. "
+    "GameJack (GJ) v0.4 is a semantic-native, game-agnostic interface. "
     "When asked to play autonomously:\n"
     "1. Call gamejack_join first (pass compact=true on grid-based games to save tokens) "
     "and carefully read the returned rules_summary, world, self, and available_actions.\n"
@@ -1170,7 +1170,7 @@ async def serve_stdio(uri: str) -> None:
 
 def main() -> None:
     default_uri = os.environ.get("GAMEJACK_URI", "ws://127.0.0.1:8765")
-    parser = argparse.ArgumentParser(description="GameJack v0.1 MCP stdio bridge")
+    parser = argparse.ArgumentParser(description="GameJack (GJ) v0.4 MCP stdio bridge")
     parser.add_argument(
         "--uri",
         default=default_uri,

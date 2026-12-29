@@ -1,4 +1,4 @@
-"""GameJack v0.1 — Zero-Terminal Unified Web Control Hub.
+"""GameJack (GJ) v0.4 — Zero-Terminal Unified Web Control Hub.
 
 Runs a lightweight stdlib HTTP server (default http://127.0.0.1:8760/) that serves
 `portal.html` with 3 top-level entry points:
@@ -843,7 +843,7 @@ class GameJackHub:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="GameJack v0.1 Unified Web Control Hub")
+    parser = argparse.ArgumentParser(description="GameJack (GJ) v0.4 Unified Web Control Hub")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8760)
     parser.add_argument("--gj-port", type=int, default=8765)

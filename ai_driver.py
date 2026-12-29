@@ -1,4 +1,4 @@
-"""GameJack — Universal AI Agent Driver (v0.1 / v0.2).
+"""GameJack (GJ) v0.4 — Universal AI Agent Driver.
 
 Strictly game-agnostic: contains ZERO hardcoded rules or terminology for any
 specific game. All decisions are driven solely by `semantic_frame` payloads
@@ -1101,7 +1101,7 @@ async def run_ai_driver(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="GameJack Universal AI Driver (v0.1/v0.2)")
+    parser = argparse.ArgumentParser(description="GameJack (GJ) v0.4 Universal AI Driver")
     parser.add_argument("--uri", default="ws://127.0.0.1:8765", help="GameJack WebSocket URI")
     parser.add_argument("--name", default="AI-Agent", help="Player display name")
     parser.add_argument("--mock", action="store_true", help="Force local generic mock policy")

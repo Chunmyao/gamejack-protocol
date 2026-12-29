@@ -1,8 +1,8 @@
-"""GameJack v0.1 — Unified WebSocket Game Server.
+"""GameJack (GJ) v0.4 — Unified WebSocket Game Server.
 
-Hosts a 2-player Liar's Dice room on a single WebSocket port (default
-ws://127.0.0.1:8765) so AI agents and accessibility voice shells connect
-to the exact same endpoint.
+Hosts a GameJack room (`GameAdapter` / `game_factory`, defaulting to 2-player
+Liar's Dice) on a single WebSocket port (default ws://127.0.0.1:8765) so AI
+agents and accessibility voice shells connect to the exact same endpoint.
 """
 
 from __future__ import annotations
@@ -150,7 +150,8 @@ class GameJackServer:
             process_request=self._process_request,
         )
         logger.info(
-            "GameJack v0.1 已启动 | 网页控制台: http://%s:%d/ | WebSocket: ws://%s:%d",
+            "GameJack (v%s) 已启动 | 网页控制台: http://%s:%d/ | WebSocket: ws://%s:%d",
+            self.protocol_version,
             self.host,
             self.bound_port,
             self.host,

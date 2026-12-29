@@ -1,6 +1,6 @@
-"""GameJack (GJ) v0.2 / v0.3 — Standalone Black-Box Conformance Checker.
+"""GameJack (GJ) v0.4 (0.x) — Standalone Black-Box Conformance Checker.
 
-Language-agnostic protocol verifier: connects to ANY live GameJack v0.2 / v0.3
+Language-agnostic protocol verifier: connects to ANY live GameJack 0.x
 WebSocket server (Python, Node.js, Go, Rust, Unity, UE5, etc.) using ONLY the
 public wire protocol — zero imports from game source code or repo internals.
 
@@ -251,7 +251,7 @@ async def run_checks(
     rep = Reporter()
     seats: list[SeatSession] = []
 
-    print(f"GameJack v0.2 / v0.3 Black-Box Conformance Checker -> {uri} (players={players})")
+    print(f"GameJack (GJ) 0.x Black-Box Conformance Checker -> {uri} (players={players})")
     print("-" * 72)
 
     try:
@@ -569,7 +569,7 @@ async def run_checks(
             except Exception as exc:
                 rep.fail("7. 多人对手视图字段检查", str(exc))
 
-        # Check 8: v0.3-draft Realtime step-gated & on-demand get_state
+        # Check 8: v0.3+ Realtime step-gated & on-demand get_state
         s0 = seats[0]
         world0 = s0.frame.get("world") or {}
         is_rt = world0.get("is_realtime") is True

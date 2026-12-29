@@ -1,4 +1,4 @@
-"""GameJack v0.1 — Universal Accessibility Voice & Keyboard Shell.
+"""GameJack (GJ) v0.4 — Universal Accessibility Voice & Keyboard Shell.
 
 Strictly game-agnostic: contains ZERO hardcoded rules or terminology for any
 specific game. Renders all announcements from `events` / `summary_text` and
@@ -523,7 +523,7 @@ async def run_a11y_shell(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="GameJack v0.1 Accessibility Voice Shell")
+    parser = argparse.ArgumentParser(description="GameJack (GJ) v0.4 Accessibility Voice Shell")
     parser.add_argument("--uri", default="ws://127.0.0.1:8765", help="GameJack WebSocket URI")
     parser.add_argument("--name", default="Player", help="Player display name")
     parser.add_argument("--no-tts", action="store_true", help="Disable native OS TTS")
