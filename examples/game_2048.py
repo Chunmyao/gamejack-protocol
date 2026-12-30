@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import functools
+import json
 import random
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -15,6 +17,11 @@ from pathlib import Path
 from typing import Any
 
 from gamejack import GameAdapter, create_server
+
+_EXAMPLES_DIR = str(Path(__file__).resolve().parent)
+if _EXAMPLES_DIR not in sys.path:
+    sys.path.insert(0, _EXAMPLES_DIR)
+from ai_driver_2048 import BuiltinAI2048Driver  # noqa: E402
 
 DIRECTIONS: dict[str, tuple[str, str]] = {
     "up": ("Up", "Slide all tiles upward and merge equal adjacent numbers."),
@@ -283,9 +290,42 @@ class Game2048(GameAdapter):
 class _QuietHandler(SimpleHTTPRequestHandler):
     api_host: str = "127.0.0.1"
     api_port: int = 8765
+    ai_driver: BuiltinAI2048Driver | None = None
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         pass
+
+    def _is_loopback_client(self) -> bool:
+        return self.client_address[0] in ("127.0.0.1", "::1")
+
+    def _send_json(self, status: int, payload: Any) -> None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _read_json_body(self) -> dict[str, Any] | None:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._send_json(400, {"error": "Invalid Content-Length."})
+            return None
+        if length < 0 or length > 64 * 1024:
+            self._send_json(413, {"error": "Payload too large."})
+            return None
+        raw = self.rfile.read(length) if length > 0 else b"{}"
+        try:
+            obj = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            self._send_json(400, {"error": f"Invalid JSON: {exc}"})
+            return None
+        if not isinstance(obj, dict):
+            self._send_json(400, {"error": "JSON body must be an object."})
+            return None
+        return obj
 
     def _proxy(self, method: str, target_path: str, body: bytes | None = None) -> None:
         url = f"http://{self.api_host}:{self.api_port}{target_path}"
@@ -320,12 +360,41 @@ class _QuietHandler(SimpleHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self) -> None:  # noqa: N802
+        if self.path == "/api/ai/status":
+            if not self._is_loopback_client():
+                self._send_json(403, {"error": "Loopback only."})
+                return
+            if self.ai_driver is None:
+                self._send_json(503, {"error": "AI driver unavailable."})
+                return
+            self._send_json(200, self.ai_driver.status())
+            return
         if self.path.startswith("/api/query/") or self.path == "/api/replay" or self.path == "/api/health":
             self._proxy("GET", self.path[len("/api"):])
             return
         super().do_GET()
 
     def do_POST(self) -> None:  # noqa: N802
+        if self.path in ("/api/ai/start", "/api/ai/stop"):
+            if not self._is_loopback_client():
+                self._send_json(403, {"error": "Loopback only."})
+                return
+            if self.ai_driver is None:
+                self._send_json(503, {"error": "AI driver unavailable."})
+                return
+            if self.path == "/api/ai/stop":
+                self._send_json(200, self.ai_driver.stop())
+                return
+            cfg = self._read_json_body()
+            if cfg is None:
+                return
+            try:
+                status = self.ai_driver.start(cfg)
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
+            self._send_json(200, status)
+            return
         if self.path == "/api/debug/state":
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -346,14 +415,17 @@ class _QuietHandler(SimpleHTTPRequestHandler):
 
 def _start_ui_server(host: str, ui_port: int, api_port: int = 8765) -> ThreadingHTTPServer:
     examples_dir = Path(__file__).resolve().parent
+    driver = BuiltinAI2048Driver(f"ws://{host}:{api_port}")
 
     class _BoundHandler(_QuietHandler):
         pass
 
     _BoundHandler.api_host = host
     _BoundHandler.api_port = api_port
+    _BoundHandler.ai_driver = driver
     handler = functools.partial(_BoundHandler, directory=str(examples_dir))
     httpd = ThreadingHTTPServer((host, ui_port), handler)
+    httpd._ai_driver = driver  # type: ignore[attr-defined]
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     return httpd
@@ -385,9 +457,12 @@ async def _run(args: argparse.Namespace) -> None:
     try:
         await asyncio.Future()
     finally:
-        await srv.stop()
         if httpd is not None:
+            drv = getattr(httpd, "_ai_driver", None)
+            if drv is not None:
+                drv.stop()
             httpd.shutdown()
+        await srv.stop()
 
 
 def main() -> None:

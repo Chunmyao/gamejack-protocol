@@ -582,6 +582,37 @@
     }
     .tab-panel { display: none; flex-direction: column; gap: 10px; }
     .tab-panel.active { display: flex; }
+    .ai-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    @media (max-width: 560px) { .ai-grid2 { grid-template-columns: 1fr; } }
+    .ai-field { display: flex; flex-direction: column; gap: 4px; }
+    .ai-field label { font-size: 11.5px; color: var(--muted); font-weight: 600; }
+    .ai-row { display: flex; gap: 6px; align-items: center; }
+    .ai-row > input, .ai-row > select { flex: 1; min-width: 0; }
+    .ai-driver-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px;
+      font-size: 12px; font-family: var(--mono); color: var(--muted); font-variant-numeric: tabular-nums;
+    }
+    .ai-driver-err {
+      font-size: 12px; color: var(--err-fg); background: var(--err-bg);
+      border: 1px solid rgba(251, 113, 133, 0.35); border-radius: 8px; padding: 6px 10px;
+      display: none; word-break: break-word;
+    }
+    .ai-driver-err.show { display: block; }
+    .ai-adv {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px;
+    }
+    .ai-adv summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--muted); }
+    .ai-adv-body { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+    .ai-textarea {
+      width: 100%; resize: vertical; background: var(--surface); color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px;
+      font-size: 12px; font-family: inherit;
+    }
+    .ai-footer {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding-top: 4px; font-size: 11.5px; color: var(--muted);
+    }
     .snippet-box {
       background: var(--bg);
       border: 1px solid var(--border);
@@ -777,13 +808,124 @@
       </p>
 
       <div class="modal-tabs" role="tablist" aria-label="AI integration methods">
-        <button class="modal-tab active" role="tab" aria-selected="true" data-tab="mcp" id="tabMcp">MCP 客户端</button>
+        <button class="modal-tab active" role="tab" aria-selected="true" data-tab="direct" id="tabDirect">API Key 直玩</button>
+        <button class="modal-tab" role="tab" aria-selected="false" data-tab="mcp" id="tabMcp">MCP 客户端</button>
+        <button class="modal-tab" role="tab" aria-selected="false" data-tab="codex" id="tabCodex">Codex TOML</button>
         <button class="modal-tab" role="tab" aria-selected="false" data-tab="prompt" id="tabPrompt">AI 提示词</button>
-        <button class="modal-tab" role="tab" aria-selected="false" data-tab="python" id="tabPython">Python SDK</button>
-        <button class="modal-tab" role="tab" aria-selected="false" data-tab="ws" id="tabWs">原生 WS</button>
+        <button class="modal-tab" role="tab" aria-selected="false" data-tab="ws" id="tabWs">SDK / WS</button>
       </div>
 
-      <div class="tab-panel active" role="tabpanel" id="panelMcp">
+      <div class="tab-panel active" role="tabpanel" id="panelDirect">
+        <div class="ai-driver-bar">
+          <span class="status-pill" id="aiDriverBadge">未启动</span>
+          <span id="aiDriverStats">轮次 0 · 输入 0 tok · 输出 0 tok</span>
+        </div>
+        <div class="ai-driver-err" id="aiDriverErr"></div>
+
+        <div class="ai-grid2">
+          <div class="ai-field">
+            <label for="aiPreset" id="lblAiPreset">模型厂商预设</label>
+            <div class="ai-row">
+              <select id="aiPreset">
+                <option value="deepseek">DeepSeek</option>
+                <option value="openai">OpenAI</option>
+                <option value="gemini">Google Gemini</option>
+                <option value="anthropic">Anthropic Claude</option>
+                <option value="openrouter">OpenRouter</option>
+                <option value="ollama">Ollama (本地免 Key)</option>
+                <option value="custom">自定义 OpenAI 兼容</option>
+              </select>
+            </div>
+          </div>
+          <div class="ai-field">
+            <label for="aiApiType" id="lblAiApiType">接口协议</label>
+            <div class="ai-row">
+              <select id="aiApiType">
+                <option value="openai">OpenAI 兼容 (/chat/completions)</option>
+                <option value="anthropic">Anthropic (/v1/messages)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="ai-grid2">
+          <div class="ai-field">
+            <label for="aiBaseUrl">Base URL</label>
+            <div class="ai-row">
+              <input id="aiBaseUrl" class="mono" type="text" placeholder="https://api.deepseek.com/v1">
+            </div>
+          </div>
+          <div class="ai-field">
+            <label for="aiModel" id="lblAiModel">模型名 (Model)</label>
+            <div class="ai-row">
+              <input id="aiModel" class="mono" type="text" list="aiModelList" placeholder="deepseek-chat">
+              <datalist id="aiModelList"></datalist>
+            </div>
+          </div>
+        </div>
+
+        <div class="ai-field">
+          <label for="aiApiKey" id="lblAiKey">API Key（仅存进程内存，不写盘、不入 Git/回放）</label>
+          <div class="ai-row">
+            <input id="aiApiKey" class="mono" type="password" placeholder="sk-..." autocomplete="off">
+            <button id="btnToggleAiKey" class="sm">显示</button>
+          </div>
+        </div>
+
+        <details class="ai-adv" id="aiAdvDetails">
+          <summary id="lblAiAdv">高级设置（AI 性格 / 出招节奏 / 思考模式）</summary>
+          <div class="ai-adv-body">
+            <div class="ai-grid2">
+              <div class="ai-field">
+                <label for="aiPersona" id="lblAiPersona">AI 性格预设</label>
+                <div class="ai-row">
+                  <select id="aiPersona">
+                    <option value="default">标准蛇形策略（默认）</option>
+                    <option value="cautious">稳健控空格</option>
+                    <option value="aggressive">激进冲大数</option>
+                    <option value="commentator">戏精实况解说</option>
+                  </select>
+                </div>
+              </div>
+              <div class="ai-field">
+                <label for="aiThoughtMode" id="lblAiThoughtMode">思考模式 / 节奏</label>
+                <div class="ai-row">
+                  <select id="aiThoughtMode">
+                    <option value="auto">auto</option>
+                    <option value="required" selected>required</option>
+                    <option value="off">off</option>
+                  </select>
+                  <select id="aiStepDelay">
+                    <option value="0.15">0.15s</option>
+                    <option value="0.6" selected>0.6s</option>
+                    <option value="1.5">1.5s</option>
+                    <option value="2.5">2.5s</option>
+                  </select>
+                  <select id="aiHistoryTurns">
+                    <option value="4">4t</option>
+                    <option value="8" selected>8t</option>
+                    <option value="16">16t</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+            <div class="ai-field">
+              <label for="aiSysPrompt" id="lblAiSysPrompt">自定义系统提示词（留空沿用性格预设）</label>
+              <textarea id="aiSysPrompt" class="ai-textarea" rows="2"></textarea>
+            </div>
+          </div>
+        </details>
+
+        <div class="ai-footer">
+          <span id="lblAiFooter">直连本机 WS，启动后自动切到围观席看实时思考与 Token。</span>
+          <div style="display:flex;gap:6px">
+            <button id="btnStopBuiltinAi" class="sm" style="display:none;background:var(--err-bg);border-color:rgba(251,113,133,.45);color:var(--err-fg)">停止 AI</button>
+            <button id="btnStartBuiltinAi" class="primary sm">启动内置 AI</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="tab-panel" role="tabpanel" id="panelMcp">
         <div class="snippet-box">
           <div class="snippet-head">
             <span id="snip1Title">1. 一键启动 MCP 桥（自动持久化重连令牌）</span>
@@ -807,6 +949,16 @@
         </div>
       </div>
 
+      <div class="tab-panel" role="tabpanel" id="panelCodex">
+        <div class="snippet-box">
+          <div class="snippet-head">
+            <span id="snipCodexTitle">添加到 ~/.codex/config.toml</span>
+            <button class="sm" data-copy="snipCodexToml">复制</button>
+          </div>
+          <pre id="snipCodexToml" class="snippet-code"></pre>
+        </div>
+      </div>
+
       <div class="tab-panel" role="tabpanel" id="panelPrompt">
         <div class="snippet-box">
           <div class="snippet-head">
@@ -817,17 +969,14 @@
         </div>
       </div>
 
-      <div class="tab-panel" role="tabpanel" id="panelPython">
+      <div class="tab-panel" role="tabpanel" id="panelWs">
         <div class="snippet-box">
           <div class="snippet-head">
-            <span id="snipPyTitle">最小 Python SDK 异步客户端（自写 Agent / 启发式 / RL）</span>
+            <span id="snipPyTitle">Python SDK 异步客户端（自写 Agent / 启发式 / RL）</span>
             <button class="sm" data-copy="snipPyCode">复制</button>
           </div>
           <pre id="snipPyCode" class="snippet-code"></pre>
         </div>
-      </div>
-
-      <div class="tab-panel" role="tabpanel" id="panelWs">
         <div class="snippet-box">
           <div class="snippet-head">
             <span id="snipWsTitle">原生 WebSocket JSON（JS / TS / Go / Rust / C# 通用）</span>
@@ -912,16 +1061,35 @@
           playAgain: "再来一局",
           viewReplay: "查看回放",
           aiTitle: "接入 AI Agent",
-          aiDesc: "支持任意 MCP 客户端、直接提示词、Python SDK 或原生 WebSocket（任意语言）。",
+          aiDesc: "支持 API Key 直玩（DeepSeek / OpenAI / Gemini / Claude / Ollama）、MCP、Codex、提示词及原生 WS。",
+          tabDirect: "API Key 直玩",
           tabMcp: "MCP 客户端",
+          tabCodex: "Codex TOML",
           tabPrompt: "AI 提示词",
-          tabPython: "Python SDK",
-          tabWs: "原生 WS",
+          tabWs: "SDK / WS",
+          aiPreset: "模型厂商预设",
+          aiApiType: "接口协议",
+          aiModel: "模型名 (Model)",
+          aiKey: "API Key（仅存进程内存，不写盘、不入 Git/回放）",
+          aiShow: "显示",
+          aiHide: "隐藏",
+          aiAdv: "高级设置（AI 性格 / 出招节奏 / 思考模式）",
+          aiPersona: "AI 性格预设",
+          aiThoughtMode: "思考模式 / 节奏",
+          aiSysPrompt: "自定义系统提示词（留空沿用性格预设）",
+          aiFooter: "直连本机 WS，启动后自动切到围观席看实时思考与 Token。",
+          aiStart: "启动内置 AI",
+          aiRestart: "重新启动",
+          aiStop: "停止 AI",
+          aiIdle: "未启动",
+          aiRunning: "运行中",
+          aiStats: (t, pt, ct) => `轮次 ${t} · 输入 ${pt} tok · 输出 ${ct} tok`,
+          snipCodex: "添加到 ~/.codex/config.toml",
           snip1: "1. 一键启动 MCP 桥（自动持久化重连令牌）",
           snip2: "2. MCP 客户端配置 JSON（Antigravity / Cursor / Claude Desktop / Cline）",
           snipClaude: "3. Claude Code 一行添加",
           snipPrompt: "直接粘贴给已接入 GameJack MCP 的 AI（如 Muse / Antigravity / Claude）",
-          snipPy: "最小 Python SDK 异步客户端（自写 Agent / 启发式 / RL）",
+          snipPy: "Python SDK 异步客户端（自写 Agent / 启发式 / RL）",
           snipWs: "原生 WebSocket JSON（JS / TS / Go / Rust / C# 通用）",
           snip3: "黑盒一致性自检（可选）",
           aiTip: "提示：将 --thought-mode 改为 required 可强制 AI 每步输出推理；改为 off 可隐藏思考省 Token。",
@@ -993,16 +1161,35 @@
           playAgain: "Play Again",
           viewReplay: "View Replay",
           aiTitle: "Connect AI Agent",
-          aiDesc: "Works with any MCP client, direct agent prompt, Python SDK, or raw WebSocket in any language.",
+          aiDesc: "Play directly via API Key (DeepSeek / OpenAI / Gemini / Claude / Ollama), MCP, Codex, Prompt, or Raw WS.",
+          tabDirect: "API Key Direct",
           tabMcp: "MCP Clients",
+          tabCodex: "Codex TOML",
           tabPrompt: "AI Prompt",
-          tabPython: "Python SDK",
-          tabWs: "Raw WS",
+          tabWs: "SDK / WS",
+          aiPreset: "Provider Preset",
+          aiApiType: "API Protocol",
+          aiModel: "Model",
+          aiKey: "API Key (in-memory only, never saved to disk or replay)",
+          aiShow: "Show",
+          aiHide: "Hide",
+          aiAdv: "Advanced (Persona / Pacing / Thought Mode)",
+          aiPersona: "AI Persona",
+          aiThoughtMode: "Thought Mode / Pacing",
+          aiSysPrompt: "Custom System Prompt (optional)",
+          aiFooter: "Connects directly to local WS and switches this page to Spectate.",
+          aiStart: "Start Built-in AI",
+          aiRestart: "Restart",
+          aiStop: "Stop AI",
+          aiIdle: "Idle",
+          aiRunning: "Running",
+          aiStats: (t, pt, ct) => `Turns ${t} · In ${pt} tok · Out ${ct} tok`,
+          snipCodex: "Add to ~/.codex/config.toml",
           snip1: "1. Start MCP bridge (persists reconnect token)",
           snip2: "2. MCP client config JSON (Antigravity / Cursor / Claude Desktop / Cline)",
           snipClaude: "3. Claude Code one-liner",
           snipPrompt: "Paste directly to an AI with GameJack MCP (Muse / Antigravity / Claude)",
-          snipPy: "Minimal async Python SDK client (custom agent / heuristic / RL)",
+          snipPy: "Async Python SDK client (custom agent / heuristic / RL)",
           snipWs: "Raw WebSocket JSON (JS / TS / Go / Rust / C#)",
           snip3: "Black-box conformance check (optional)",
           aiTip: "Tip: use --thought-mode required to force reasoning every move, or off to save tokens.",
@@ -1121,10 +1308,24 @@
         $("overlayReplayBtn").textContent = t.viewReplay;
         $("aiModalTitle").textContent = t.aiTitle;
         $("aiModalDesc").textContent = t.aiDesc;
+        $("tabDirect").textContent = t.tabDirect;
         $("tabMcp").textContent = t.tabMcp;
+        $("tabCodex").textContent = t.tabCodex;
         $("tabPrompt").textContent = t.tabPrompt;
-        $("tabPython").textContent = t.tabPython;
         $("tabWs").textContent = t.tabWs;
+        $("lblAiPreset").textContent = t.aiPreset;
+        $("lblAiApiType").textContent = t.aiApiType;
+        $("lblAiModel").textContent = t.aiModel;
+        $("lblAiKey").textContent = t.aiKey;
+        $("btnToggleAiKey").textContent = $("aiApiKey").type === "password" ? t.aiShow : t.aiHide;
+        $("lblAiAdv").textContent = t.aiAdv;
+        $("lblAiPersona").textContent = t.aiPersona;
+        $("lblAiThoughtMode").textContent = t.aiThoughtMode;
+        $("lblAiSysPrompt").textContent = t.aiSysPrompt;
+        $("lblAiFooter").textContent = t.aiFooter;
+        $("btnStopBuiltinAi").textContent = t.aiStop;
+        $("btnStartBuiltinAi").textContent = aiRunning ? t.aiRestart : t.aiStart;
+        $("snipCodexTitle").textContent = t.snipCodex;
         $("snip1Title").textContent = t.snip1;
         $("snip2Title").textContent = t.snip2;
         $("snipClaudeTitle").textContent = t.snipClaude;
@@ -1165,6 +1366,10 @@
           },
         }, null, 2);
         $("snipClaudeCmd").textContent = `claude mcp add gamejack -- gj mcp --uri ${uri} --thought-mode auto`;
+        $("snipCodexToml").textContent =
+`[mcp_servers.gamejack]
+command = "gj"
+args = ["mcp", "--uri", "${uri}", "--thought-mode", "auto"]`;
         $("snipPromptText").textContent = tr().promptTemplate(uri);
         $("snipPyCode").textContent =
 `import asyncio
@@ -1799,10 +2004,124 @@ ${JSON.stringify({ type: "join", v: "1.0", role: "spectator", view: "public" })}
         updateButtons();
       });
 
+      // Built-in AI driver controls
+      let aiPresets = {};
+      let aiRunning = false;
+      let aiPollTimer = null;
+
+      function applyAiPreset(key) {
+        const p = aiPresets[key];
+        if (!p) return;
+        $("aiApiType").value = p.api_type || "openai";
+        $("aiBaseUrl").value = p.base_url || "";
+        $("aiModel").value = p.model || "";
+        const dl = $("aiModelList");
+        dl.textContent = "";
+        (p.models || []).forEach((m) => {
+          const opt = document.createElement("option");
+          opt.value = m;
+          dl.appendChild(opt);
+        });
+      }
+
+      function renderAiStatus(st) {
+        if (!st || typeof st !== "object") return;
+        if (st.presets) {
+          const firstLoad = Object.keys(aiPresets).length === 0;
+          aiPresets = st.presets;
+          if (firstLoad) applyAiPreset($("aiPreset").value);
+        }
+        aiRunning = Boolean(st.running);
+        const badge = $("aiDriverBadge");
+        badge.textContent = aiRunning ? `${tr().aiRunning}${st.seat ? " · " + st.seat : ""}` : tr().aiIdle;
+        badge.className = "status-pill" + (aiRunning ? " connected" : "");
+        $("aiDriverStats").textContent = tr().aiStats(st.turns || 0, st.prompt_tokens || 0, st.completion_tokens || 0);
+        const errEl = $("aiDriverErr");
+        if (st.last_error) {
+          errEl.textContent = st.last_error;
+          errEl.classList.add("show");
+        } else {
+          errEl.textContent = "";
+          errEl.classList.remove("show");
+        }
+        $("btnStopBuiltinAi").style.display = aiRunning ? "inline-flex" : "none";
+        $("btnStartBuiltinAi").textContent = aiRunning ? tr().aiRestart : tr().aiStart;
+      }
+
+      async function pollAiStatus() {
+        try {
+          const resp = await fetch("/api/ai/status");
+          if (resp.ok) renderAiStatus(await resp.json());
+        } catch {}
+      }
+
+      function startAiPolling() {
+        if (aiPollTimer !== null) return;
+        aiPollTimer = setInterval(() => {
+          if (modal.classList.contains("show") || aiRunning) pollAiStatus();
+          else { clearInterval(aiPollTimer); aiPollTimer = null; }
+        }, 1500);
+      }
+
+      $("aiPreset").addEventListener("change", () => applyAiPreset($("aiPreset").value));
+      $("btnToggleAiKey").addEventListener("click", () => {
+        const inp = $("aiApiKey");
+        const show = inp.type === "password";
+        inp.type = show ? "text" : "password";
+        $("btnToggleAiKey").textContent = show ? tr().aiHide : tr().aiShow;
+      });
+      $("btnStartBuiltinAi").addEventListener("click", async () => {
+        const payload = {
+          preset: $("aiPreset").value,
+          api_type: $("aiApiType").value,
+          base_url: $("aiBaseUrl").value.trim(),
+          model: $("aiModel").value.trim(),
+          api_key: $("aiApiKey").value.trim(),
+          persona: $("aiPersona").value,
+          thought_mode: $("aiThoughtMode").value,
+          step_delay: Number($("aiStepDelay").value) || 0.6,
+          history_turns: Number($("aiHistoryTurns").value) || 8,
+          system_prompt: $("aiSysPrompt").value.trim(),
+        };
+        try {
+          const resp = await fetch("/api/ai/start", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          const data = await resp.json();
+          if (!resp.ok) {
+            const errEl = $("aiDriverErr");
+            errEl.textContent = data.error || `HTTP ${resp.status}`;
+            errEl.classList.add("show");
+            return;
+          }
+          renderAiStatus(data);
+          startAiPolling();
+          if (!ws || role === "player") {
+            if (ws) disconnect();
+            $("modeSelect").value = "spectator";
+            connect(false);
+          }
+        } catch (err) {
+          const errEl = $("aiDriverErr");
+          errEl.textContent = String(err);
+          errEl.classList.add("show");
+        }
+      });
+      $("btnStopBuiltinAi").addEventListener("click", async () => {
+        try {
+          const resp = await fetch("/api/ai/stop", { method: "POST" });
+          if (resp.ok) renderAiStatus(await resp.json());
+        } catch {}
+      });
+
       // AI Modal
       const modal = $("aiModal");
       function openAiModal() {
         updateAiSnippets();
+        pollAiStatus();
+        startAiPolling();
         modal.classList.add("show");
         $("closeAiModal").focus();
       }
@@ -1813,7 +2132,7 @@ ${JSON.stringify({ type: "join", v: "1.0", role: "spectator", view: "public" })}
       window.addEventListener("keydown", (e) => {
         if (e.key === "Escape" && modal.classList.contains("show")) closeAiModal();
       });
-      const tabPanelMap = { mcp: "panelMcp", prompt: "panelPrompt", python: "panelPython", ws: "panelWs" };
+      const tabPanelMap = { direct: "panelDirect", mcp: "panelMcp", codex: "panelCodex", prompt: "panelPrompt", ws: "panelWs" };
       document.querySelectorAll(".modal-tab").forEach((tab) => {
         tab.addEventListener("click", () => {
           const key = tab.getAttribute("data-tab");
