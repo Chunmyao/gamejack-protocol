@@ -308,6 +308,24 @@ async def _force_reset_room(srv: Any) -> dict[str, Any]:
     return {"ok": True, "phase": srv.game.phase}
 
 
+async def _disconnect_players(srv: Any) -> int:
+    """Disconnect active player connections (built-in or external AI) and open seat immediately.
+
+    Keeps the current board state intact so spectators/replay can still inspect it.
+    """
+    async with srv._lock:
+        old_conns = list(srv._connections.values())
+        srv._connections.clear()
+        if srv.game.is_full and srv.game.phase != "waiting":
+            srv._empty_since = 0.0
+    for ws in old_conns:
+        try:
+            await asyncio.wait_for(ws.close(code=4002, reason="ai_stopped_by_operator"), timeout=1.0)
+        except Exception:
+            pass
+    return len(old_conns)
+
+
 class _QuietHandler(SimpleHTTPRequestHandler):
     api_host: str = "127.0.0.1"
     api_port: int = 8765
@@ -420,6 +438,23 @@ class _QuietHandler(SimpleHTTPRequestHandler):
                 self._send_json(400, {"error": str(exc)})
                 return
             self._send_json(200, status)
+            return
+        if self.path == "/api/ai/quit":
+            if not self._is_loopback_client():
+                self._send_json(403, {"error": "Loopback only."})
+                return
+            ai_status = self.ai_driver.stop() if self.ai_driver is not None else None
+            disconnected = 0
+            if self.gj_server is not None and self.gj_loop is not None:
+                try:
+                    disconnected = asyncio.run_coroutine_threadsafe(
+                        _disconnect_players(self.gj_server),
+                        self.gj_loop,
+                    ).result(timeout=5.0)
+                except Exception as exc:
+                    self._send_json(500, {"error": f"Quit AI failed: {exc}"})
+                    return
+            self._send_json(200, {"ok": True, "disconnected": disconnected, "ai": ai_status})
             return
         if self.path == "/api/room/reset":
             if not self._is_loopback_client():

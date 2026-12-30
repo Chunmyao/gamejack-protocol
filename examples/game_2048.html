@@ -88,6 +88,7 @@
     #restartRoomBtn { min-width: 96px; }
     #aiTakeoverBtn { min-width: 98px; }
     #humanTakebackBtn { min-width: 98px; }
+    #aiQuitBtn { min-width: 92px; }
     #aiBtn { min-width: 104px; }
     #langBtn { min-width: 48px; }
     #statusPill { min-width: 112px; text-align: center; }
@@ -689,6 +690,7 @@
         <div style="display:flex;gap:6px;align-items:center">
           <button id="aiTakeoverBtn" class="sm ai-btn">AI 接着打</button>
           <button id="humanTakebackBtn" class="sm" style="display:none;background:var(--ok-bg);border-color:#1f6b5a;color:var(--ok-fg)">我来接管</button>
+          <button id="aiQuitBtn" class="sm" style="background:var(--err-bg);border-color:rgba(251,113,133,.45);color:var(--err-fg)">让 AI 退出</button>
         </div>
         <span id="recordWrap"><span id="lblRecord">本地纪录</span>：<strong id="stRecord" style="font-family:var(--mono);color:var(--accent)">0</strong></span>
       </div>
@@ -1025,6 +1027,8 @@
           aiBtn: "接入 AI",
           aiTakeover: "AI 接着打",
           humanTakeback: "我来接管",
+          aiQuit: "让 AI 退出",
+          aiStopped: "AI 已退出",
           langToggle: "EN",
           gamepadOn: "手柄已连接",
           disconnected: "未连接",
@@ -1129,6 +1133,8 @@
           aiBtn: "Connect AI",
           aiTakeover: "AI Takeover",
           humanTakeback: "Take Back",
+          aiQuit: "Stop AI",
+          aiStopped: "AI stopped",
           langToggle: "中文",
           gamepadOn: "Gamepad Ready",
           disconnected: "Disconnected",
@@ -1287,6 +1293,7 @@
         $("restartRoomBtn").textContent = t.restartRoom;
         $("aiTakeoverBtn").textContent = t.aiTakeover;
         $("humanTakebackBtn").textContent = t.humanTakeback;
+        $("aiQuitBtn").textContent = t.aiQuit;
         $("aiBtn").textContent = t.aiBtn;
         $("langBtn").textContent = t.langToggle;
         $("gamepadPill").textContent = t.gamepadOn;
@@ -2208,6 +2215,32 @@ ${JSON.stringify({ type: "join", v: "1.0", role: "spectator", view: "public" })}
             $("modeSelect").value = "player";
             connect(false);
           }
+        } catch (err) {
+          setStatus(String(err), "error", true);
+        }
+      });
+      $("aiQuitBtn").addEventListener("click", async () => {
+        try {
+          const resp = await fetch("/api/ai/quit", { method: "POST" });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) {
+            setStatus(data.error || `HTTP ${resp.status}`, "error", true);
+            return;
+          }
+          if (data.ai) renderAiStatus(data.ai);
+          if (ws && role === "player") {
+            userDisconnected = true;
+            clearReconnectTimer();
+            try { ws.close(); } catch {}
+            ws = null;
+            playerToken = null;
+            legalActions.clear();
+            canReset = false;
+            $("connectBtn").textContent = tr().connect;
+            $("seatLabel").textContent = "";
+            updateButtons();
+          }
+          setStatus("aiStopped", "");
         } catch (err) {
           setStatus(String(err), "error", true);
         }
