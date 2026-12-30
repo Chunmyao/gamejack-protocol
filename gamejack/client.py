@@ -143,6 +143,31 @@ class GameJackClient:
 
         return await asyncio.to_thread(_do_request)
 
+    async def http_post(
+        self,
+        path: str,
+        payload: Any,
+        *,
+        token: str | None = None,
+    ) -> tuple[int, dict[str, str], bytes]:
+        """Send JSON `POST` to same-port HTTP plane using `Authorization: Bearer <token>`."""
+        url = f"{self.http_base_url}{path}"
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers: dict[str, str] = {"Content-Type": "application/json"}
+        auth_tok = token if token is not None else self.token
+        if auth_tok:
+            headers["Authorization"] = f"Bearer {auth_tok}"
+
+        def _do_request() -> tuple[int, dict[str, str], bytes]:
+            req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+            try:
+                with urllib.request.urlopen(req, timeout=5.0) as resp:
+                    return resp.status, dict(resp.headers.items()), resp.read()
+            except urllib.error.HTTPError as exc:
+                return exc.code, dict(exc.headers.items()), exc.read()
+
+        return await asyncio.to_thread(_do_request)
+
     async def close(self) -> None:
         if self._ws is not None:
             await self._ws.close()

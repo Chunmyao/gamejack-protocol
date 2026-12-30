@@ -58,6 +58,7 @@ class GameAdapter:
     rules: str = ""
     allow_reset: bool = False
     http_data: bool = False
+    allow_debug: bool = False
 
     def __init__(self) -> None:
         self.phase: str = "waiting"
@@ -140,6 +141,15 @@ class GameAdapter:
         """Optional hook for HTTP `GET /replay` when `phase == 'finished'`."""
         return None
 
+    def on_debug_state(self, patch: dict[str, Any]) -> dict[str, Any] | None:
+        """Optional hook for HTTP `POST /debug/state` (disabled by default).
+
+        Apply `patch` to internal state and return a JSON-serializable summary dict.
+        Raise `ValueError` for invalid patch fields (HTTP 400).
+        Return `None` (default) when debug state injection is not implemented (HTTP 501).
+        """
+        return None
+
     # --------------------------------------------------------- internal helpers
 
     def _unpack_state(self, seat: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
@@ -171,6 +181,16 @@ class GameAdapter:
         raw_events = self.on_reset(seed)
         per_seat = _normalize_events(raw_events, list(self.players.keys()), default_urgency="interrupt")
         return {sid: self.build_frame(sid, per_seat[sid], increment_seq=True) for sid in self.players}
+
+    def apply_debug_state(self, patch: dict[str, Any]) -> tuple[dict[str, Any] | None, dict[str, dict[str, Any]]]:
+        """Apply a debug state patch and rebuild per-seat frames if the match is active."""
+        result = self.on_debug_state(patch)
+        if result is None:
+            return None, {}
+        frames: dict[str, dict[str, Any]] = {}
+        if self.players and self.phase != "waiting":
+            frames = {sid: self.build_frame(sid, events=None, increment_seq=True) for sid in self.players}
+        return result, frames
 
     def build_frame(
         self,

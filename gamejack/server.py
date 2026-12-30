@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import http
 import json
 import secrets
 import urllib.parse
 from collections import OrderedDict
+from collections.abc import Generator
 from typing import Any
 
 import websockets
 from websockets.asyncio.server import Server, ServerConnection
 from websockets.datastructures import Headers
-from websockets.http11 import Response
+from websockets.exceptions import InvalidMessage
+from websockets.http11 import HeaderLineTooLong, Request, RequestLineTooLong, Response, TooManyHeaders, parse_headers, parse_line
+from websockets.protocol import CONNECTING, Protocol
 
 from gamejack.adapter import GameAdapter
 from gamejack.protocol import (
@@ -48,6 +52,73 @@ def _is_loopback_host(host_header: str) -> bool:
     return hostname in _LOOPBACK_HOSTS
 
 
+def _make_http_connection_cls(max_post_bytes: int) -> type[ServerConnection]:
+    """Create a `ServerConnection` subclass that reads bounded HTTP POST bodies on the same port."""
+
+    class _GameJackServerConnection(ServerConnection):
+        def __init__(self, protocol: Any, server: Server, **kwargs: Any) -> None:
+            self._http_body: bytes = b""
+            self._http_body_too_large: bool = False
+            super().__init__(protocol, server, **kwargs)
+            self.protocol.parser = self._parse_with_post_body()
+            next(self.protocol.parser)
+
+        def _parse_with_post_body(self) -> Generator[None]:
+            proto = self.protocol
+            if proto.state is CONNECTING:
+                try:
+                    request_line = yield from parse_line(proto.reader.read_line, RequestLineTooLong)
+                    raw_method, raw_path, raw_protocol = request_line.split(b" ", 2)
+                    if raw_protocol not in (b"HTTP/1.1", b"HTTP/1.0"):
+                        raise ValueError("unsupported HTTP protocol")
+                    method = raw_method.decode("ascii")
+                    path = raw_path.decode("ascii")
+                    protocol_str = raw_protocol.decode("ascii")
+                    headers = yield from parse_headers(proto.reader.read_line)
+                    if "Transfer-Encoding" in headers:
+                        raise NotImplementedError("transfer codings aren't supported")
+                    cl_values = headers.get_all("Content-Length")
+                    if cl_values:
+                        unique_cl = set(cl_values)
+                        if len(unique_cl) != 1:
+                            raise ValueError("conflicting Content-Length headers")
+                        content_length = int(next(iter(unique_cl)))
+                        if content_length < 0:
+                            raise ValueError("negative Content-Length")
+                        if content_length > 0:
+                            if method != "POST":
+                                raise ValueError("unsupported request body")
+                            if content_length > max_post_bytes:
+                                self._http_body_too_large = True
+                            else:
+                                self._http_body = bytes((yield from proto.reader.read_exact(content_length)))
+                    request = Request(path, headers, method, protocol_str)
+                except RequestLineTooLong as exc:
+                    proto.handshake_exc = exc
+                    proto.send_response(proto.reject(http.HTTPStatus.REQUEST_URI_TOO_LONG, f"{exc}\n"))
+                    yield
+                    return
+                except (HeaderLineTooLong, TooManyHeaders) as exc:
+                    proto.handshake_exc = exc
+                    proto.send_response(proto.reject(http.HTTPStatus.REQUEST_HEADER_FIELDS_TOO_LARGE, f"{exc}\n"))
+                    yield
+                    return
+                except Exception as exc:
+                    proto.handshake_exc = InvalidMessage("did not receive a valid HTTP request")
+                    proto.handshake_exc.__cause__ = exc
+                    proto.send_eof()
+                    proto.parser = proto.discard()
+                    next(proto.parser)
+                    yield
+                    return
+
+                proto.events.append(request)
+
+            yield from Protocol.parse(proto)
+
+    return _GameJackServerConnection
+
+
 class GameJackServer:
     """Single-port GameJack v1.0 server (WS control plane + optional HTTP data plane)."""
 
@@ -64,7 +135,10 @@ class GameJackServer:
         allow_reset: bool | None = None,
         enable_http_data: bool | None = None,
         allow_replay: bool = False,
+        allow_debug: bool | None = None,
+        debug_token: str | None = None,
         max_asset_bytes: int = 2 * 1024 * 1024,
+        max_debug_body_bytes: int = 64 * 1024,
         max_ack_cache: int = 512,
     ) -> None:
         self._game_cls = game_cls
@@ -79,7 +153,10 @@ class GameJackServer:
         self.allow_reset = bool(game_cls.allow_reset) if allow_reset is None else allow_reset
         self.enable_http_data = bool(game_cls.http_data) if enable_http_data is None else enable_http_data
         self.allow_replay = allow_replay
+        self.allow_debug = bool(game_cls.allow_debug) if allow_debug is None else allow_debug
+        self.debug_token = debug_token
         self.max_asset_bytes = max_asset_bytes
+        self.max_debug_body_bytes = max_debug_body_bytes
         self.max_ack_cache = max_ack_cache
 
         self._lock = asyncio.Lock()
@@ -145,7 +222,61 @@ class GameJackServer:
             return seat, "player"
         return _http_resp(403, "Forbidden", b"Invalid Bearer token")
 
-    async def _process_request(self, _connection: ServerConnection, request: Any) -> Response | None:
+    async def _handle_debug_state(self, connection: ServerConnection, request: Any) -> Response:
+        """Handle optional `POST /debug/state` (default-off, independent `debug_token`)."""
+        host_hdr = request.headers.get("Host", "")
+        if not _is_loopback_host(host_hdr):
+            return _http_resp(403, "Forbidden", b"Forbidden Host")
+
+        parsed = urllib.parse.urlsplit(request.path)
+        query = urllib.parse.parse_qs(parsed.query)
+        if "token" in query or "seat_token" in query or "debug_token" in query:
+            return _http_resp(403, "Forbidden", b"Token MUST NOT appear in URL query; use Authorization: Bearer")
+
+        if not self.allow_debug or not self.debug_token:
+            return _http_resp(403, "Forbidden", b"Debug state endpoint is disabled")
+
+        if getattr(request, "method", "GET") != "POST":
+            return _http_resp(405, "Method Not Allowed", b"Use POST /debug/state")
+
+        auth = (request.headers.get("Authorization") or "").strip()
+        if not auth.lower().startswith("bearer "):
+            return _http_resp(401, "Unauthorized", b"Missing Authorization: Bearer debug_token")
+        token = auth[7:].strip()
+        if not token:
+            return _http_resp(401, "Unauthorized", b"Empty Bearer token")
+        if not secrets.compare_digest(token, self.debug_token):
+            return _http_resp(403, "Forbidden", b"Invalid debug token")
+
+        if getattr(connection, "_http_body_too_large", False):
+            return _http_resp(413, "Payload Too Large", b"Debug payload exceeds size limit")
+
+        raw_body: bytes = getattr(connection, "_http_body", b"")
+        try:
+            patch = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return _http_resp(400, "Bad Request", b"Request body must be valid UTF-8 JSON")
+        if not isinstance(patch, dict):
+            return _http_resp(400, "Bad Request", b"Request body must be a JSON object")
+
+        async with self._lock:
+            try:
+                result, frames = self.game.apply_debug_state(patch)
+            except ValueError as exc:
+                return _http_resp(400, "Bad Request", str(exc).encode("utf-8"))
+            if result is None:
+                return _http_resp(501, "Not Implemented", b"Game adapter does not implement on_debug_state")
+            if frames:
+                await self._push_frames(frames)
+
+        return _http_resp(
+            200,
+            "OK",
+            json.dumps({"ok": True, "result": result}, ensure_ascii=False).encode("utf-8"),
+            "application/json",
+        )
+
+    async def _process_request(self, connection: ServerConnection, request: Any) -> Response | None:
         """Guard WS Origin and serve optional same-port HTTP data-plane routes."""
         if request.headers.get("Upgrade", "").lower() == "websocket":
             origin = (request.headers.get("Origin") or "").strip()
@@ -164,6 +295,9 @@ class GameJackServer:
 
         if path == "/health":
             return _http_resp(200, "OK", json.dumps({"ok": True, "v": self.protocol_version}).encode("utf-8"), "application/json")
+
+        if path == "/debug/state":
+            return await self._handle_debug_state(connection, request)
 
         if not self.enable_http_data:
             return _http_resp(404, "Not Found", b"HTTP data plane disabled")
@@ -216,6 +350,7 @@ class GameJackServer:
             self.host,
             self.port,
             process_request=self._process_request,
+            create_connection=_make_http_connection_cls(self.max_debug_body_bytes),
         )
 
     async def stop(self) -> None:

@@ -132,6 +132,13 @@ class MiniPokerV1(GameAdapter):
     def get_replay(self) -> dict[str, Any]:
         return {"v": "1.0", "game": self.game_name, "seed": 999, "winner": self.winner, "history": []}
 
+    def on_debug_state(self, patch: dict[str, Any]) -> dict[str, Any]:
+        if "pot" in patch:
+            if not isinstance(patch["pot"], int) or isinstance(patch["pot"], bool):
+                raise ValueError("pot must be an integer")
+            self.pot = patch["pot"]
+        return {"pot": self.pot}
+
 
 def test_validate_params_v10() -> None:
     assert validate_params({"n": {"type": "int", "min": 1, "max": 10}}, {"n": 5}) is None
@@ -306,11 +313,83 @@ async def test_multiplayer_conformance() -> None:
         await srv.stop()
 
 
+async def test_debug_state_endpoint() -> None:
+    # 1. Default server (allow_debug=False) rejects POST /debug/state with 403
+    srv_off = create_server(MiniPokerV1, port=0)
+    await srv_off.start()
+    c_off = GameJackClient(f"ws://127.0.0.1:{srv_off.bound_port}")
+    try:
+        st, hdrs, _ = await c_off.http_post("/debug/state", {"pot": 500}, token="any")
+        assert st == 403 and "Access-Control-Allow-Origin" not in hdrs
+    finally:
+        await srv_off.stop()
+
+    # 2. allow_debug=True without debug_token fails closed (403)
+    srv_notok = create_server(MiniPokerV1, port=0, allow_debug=True)
+    await srv_notok.start()
+    c_notok = GameJackClient(f"ws://127.0.0.1:{srv_notok.bound_port}")
+    try:
+        st, _, _ = await c_notok.http_post("/debug/state", {"pot": 500}, token="any")
+        assert st == 403
+    finally:
+        await srv_notok.stop()
+
+    # 3. allow_debug=True + debug_token: enforces token isolation & broadcasts updated frames
+    dbg_tok = "dbg_secret_only_for_tests_98765"
+    srv = create_server(MiniPokerV1, port=0, allow_debug=True, debug_token=dbg_tok)
+    await srv.start()
+    uri = f"ws://127.0.0.1:{srv.bound_port}"
+    p1 = GameJackClient(uri)
+    p2 = GameJackClient(uri)
+    try:
+        await p1.connect(name="Alice")
+        await p2.connect(name="Bob")
+        f1 = await p1.recv_frame()
+        f2 = await p2.recv_frame()
+        assert f1["seq"] == 1 and f1["state"]["pot"] == 10 and f2["seq"] == 1
+
+        # Missing Bearer -> 401
+        st, _, _ = await p1.http_post("/debug/state", {"pot": 999}, token="")
+        assert st == 401
+        # Query token -> 403
+        st, _, _ = await p1.http_post(f"/debug/state?token={dbg_tok}", {"pot": 999}, token=dbg_tok)
+        assert st == 403
+        # Normal player token -> 403
+        st, _, _ = await p1.http_post("/debug/state", {"pot": 999})
+        assert st == 403
+        # GET method -> 405
+        st, _, _ = await p1.http_get("/debug/state", token=dbg_tok)
+        assert st == 405
+        # Non-object body -> 400
+        st, _, _ = await p1.http_post("/debug/state", [1, 2, 3], token=dbg_tok)
+        assert st == 400
+        # Invalid patch value -> 400
+        st, _, _ = await p1.http_post("/debug/state", {"pot": "bad"}, token=dbg_tok)
+        assert st == 400
+
+        # Valid debug_token -> 200, no CORS, and pushes fresh frame to both players!
+        st, hdrs, body = await p1.http_post("/debug/state", {"pot": 999}, token=dbg_tok)
+        assert st == 200 and "Access-Control-Allow-Origin" not in hdrs
+        resp_obj = json.loads(body.decode("utf-8"))
+        assert resp_obj == {"ok": True, "result": {"pot": 999}}
+
+        f1_new = await p1.recv_frame()
+        f2_new = await p2.recv_frame()
+        assert f1_new["seq"] == 2 and f1_new["state"]["pot"] == 999
+        assert f2_new["seq"] == 2 and f2_new["state"]["pot"] == 999
+        print("[PASS] Optional POST /debug/state isolation & live frame push")
+    finally:
+        await p1.close()
+        await p2.close()
+        await srv.stop()
+
+
 async def main() -> int:
     test_validate_params_v10()
     await test_single_player_and_client()
     await test_multiplayer_spectators_and_http_data()
     await test_multiplayer_conformance()
+    await test_debug_state_endpoint()
     print("ALL v1.0 CORE TESTS PASSED")
     return 0
 

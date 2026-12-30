@@ -86,11 +86,12 @@
 
 ## 3. 同端口 HTTP 数据面（可选，MAY）
 
-冷数据查询、多模态素材与赛后回放走同端口标准 HTTP `GET`，不扩大 WS 控制面：
+冷数据查询、多模态素材、赛后回放与可选本地调试后门走同端口标准 HTTP，不扩大 WS 控制面：
 
 - `GET /assets/<id>`：当前帧可见二进制素材（`frame` 内仅放相对路径与 `alt`，**MUST NOT** 内联 Base64）。
 - `GET /query/<topic>`：按需查询大对象（科技树、背包详情等）。
 - `GET /replay`：仅在 `frame.phase == "finished"` 且显式启用时返回赛后回放 JSON。
+- `POST /debug/state`（默认关闭，**MAY**）：本地自动化测试 / 复现场景专用的状态注入接口（如设置血量、跳关、给物品）；注入成功后服务端推进 `seq` 并广播最新帧。**MUST** 使用独立 `debug_token`（`Authorization: Bearer <debug_token>`），普通玩家/观战 `token` **MUST** 返回 `403`，且绝不暴露在 WS 控制面中。
 
 **强制安全不变量（MUST）**：仅回环监听；仅认 `Authorization: Bearer <token>`（禁 URL `?token=`）；默认无 CORS + 回环 `Host` 校验；与 WS 共享座位可见性白名单（越权 `403`，超限 `413`）。
 
