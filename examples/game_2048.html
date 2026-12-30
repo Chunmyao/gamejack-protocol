@@ -64,17 +64,45 @@
     }
 
     .brand { display: flex; align-items: center; gap: 10px; }
+    .brand-text { min-width: 268px; }
     .brand-mark {
       width: 38px; height: 38px; border-radius: 10px;
       background: linear-gradient(135deg, #f59e0b, #d97706);
       color: #0b0e14; font-weight: 800; font-size: 13px;
       display: grid; place-items: center; letter-spacing: -0.02em;
       box-shadow: 0 2px 10px rgba(245, 158, 11, 0.25);
+      flex-shrink: 0;
     }
     .brand h1 { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: -0.01em; }
-    .brand small { color: var(--muted); font-size: 12px; display: block; }
+    .brand small {
+      color: var(--muted); font-size: 12px; display: block;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
 
     .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+    #modeSelect { width: 158px; }
+    #connectBtn { min-width: 102px; }
+    #syncBtn { min-width: 68px; }
+    #resetBtn { min-width: 68px; }
+    #aiBtn { min-width: 104px; }
+    #langBtn { min-width: 48px; }
+    #statusPill { min-width: 112px; text-align: center; }
+    #gamepadPill { min-width: 118px; text-align: center; }
+    #controlHint { min-height: 36px; display: flex; align-items: center; justify-content: center; }
+    .board-meta { min-height: 28px; }
+    #lastMoveBadge { min-width: 64px; justify-content: center; }
+    .panel-title { min-height: 28px; }
+    #clearThoughtBtn, #fltAll, #pauseLogBtn, #exportLogBtn, #clearLogBtn { min-width: 54px; }
+    #rpFetchBtn { min-width: 108px; }
+    #rpExitBtn { min-width: 96px; }
+    #debugGoalBtn { min-width: 78px; }
+    #presetWinBtn { min-width: 124px; }
+    #presetDeadBtn { min-width: 86px; }
+    #presetFreshBtn { min-width: 96px; }
+    #editTileBtn { min-width: 92px; }
+    #overlayResetBtn { min-width: 104px; }
+    #overlayReplayBtn { min-width: 104px; }
 
     input[type="text"], input[type="password"], select {
       background: var(--bg);
@@ -88,6 +116,9 @@
     input.mono { font-family: var(--mono); font-size: 12px; }
 
     button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       background: var(--surface-2);
       color: var(--text);
       border: 1px solid var(--border);
@@ -527,6 +558,30 @@
     }
     .modal-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
     .modal-head h2 { margin: 0; font-size: 17px; }
+    .modal-tabs {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+    }
+    .modal-tab {
+      background: var(--bg);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 5px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      min-width: 96px;
+    }
+    .modal-tab.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .tab-panel { display: none; flex-direction: column; gap: 10px; }
+    .tab-panel.active { display: flex; }
     .snippet-box {
       background: var(--bg);
       border: 1px solid var(--border);
@@ -563,7 +618,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-mark">2048</div>
-      <div>
+      <div class="brand-text">
         <h1>GameJack v1.0 — 2048</h1>
         <small id="brandSub">WS 控制面 + 推理围观 + 协议检查器</small>
       </div>
@@ -714,39 +769,83 @@
   <div id="aiModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="aiModalTitle">
     <div class="modal">
       <div class="modal-head">
-        <h2 id="aiModalTitle">接入 AI Agent (MCP)</h2>
+        <h2 id="aiModalTitle">接入 AI Agent</h2>
         <button id="closeAiModal" class="sm" aria-label="Close">✕</button>
       </div>
       <p class="hint" style="text-align:left" id="aiModalDesc">
-        让 AI 通过 MCP 控制 2048，并在此页选择「围观 (Public)」即可实时看到棋盘与 <code>intent + thought</code> 推理时间线。
+        支持任意 MCP 客户端、直接提示词、Python SDK 或原生 WebSocket（任意语言）。
       </p>
 
-      <div class="snippet-box">
-        <div class="snippet-head">
-          <span id="snip1Title">1. 一键启动 MCP 桥（自动持久化重连令牌）</span>
-          <button class="sm" data-copy="snipMcpCmd">复制</button>
-        </div>
-        <pre id="snipMcpCmd" class="snippet-code"></pre>
+      <div class="modal-tabs" role="tablist" aria-label="AI integration methods">
+        <button class="modal-tab active" role="tab" aria-selected="true" data-tab="mcp" id="tabMcp">MCP 客户端</button>
+        <button class="modal-tab" role="tab" aria-selected="false" data-tab="prompt" id="tabPrompt">AI 提示词</button>
+        <button class="modal-tab" role="tab" aria-selected="false" data-tab="python" id="tabPython">Python SDK</button>
+        <button class="modal-tab" role="tab" aria-selected="false" data-tab="ws" id="tabWs">原生 WS</button>
       </div>
 
-      <div class="snippet-box">
-        <div class="snippet-head">
-          <span id="snip2Title">2. MCP 客户端配置 JSON（Antigravity / Cursor / Claude Desktop）</span>
-          <button class="sm" data-copy="snipMcpJson">复制</button>
+      <div class="tab-panel active" role="tabpanel" id="panelMcp">
+        <div class="snippet-box">
+          <div class="snippet-head">
+            <span id="snip1Title">1. 一键启动 MCP 桥（自动持久化重连令牌）</span>
+            <button class="sm" data-copy="snipMcpCmd">复制</button>
+          </div>
+          <pre id="snipMcpCmd" class="snippet-code"></pre>
         </div>
-        <pre id="snipMcpJson" class="snippet-code"></pre>
+        <div class="snippet-box">
+          <div class="snippet-head">
+            <span id="snip2Title">2. MCP 客户端配置 JSON（Antigravity / Cursor / Claude Desktop / Cline）</span>
+            <button class="sm" data-copy="snipMcpJson">复制</button>
+          </div>
+          <pre id="snipMcpJson" class="snippet-code"></pre>
+        </div>
+        <div class="snippet-box">
+          <div class="snippet-head">
+            <span id="snipClaudeTitle">3. Claude Code 一行添加</span>
+            <button class="sm" data-copy="snipClaudeCmd">复制</button>
+          </div>
+          <pre id="snipClaudeCmd" class="snippet-code"></pre>
+        </div>
       </div>
 
-      <div class="snippet-box">
-        <div class="snippet-head">
-          <span id="snip3Title">3. 黑盒一致性自检（可选）</span>
-          <button class="sm" data-copy="snipCheckCmd">复制</button>
+      <div class="tab-panel" role="tabpanel" id="panelPrompt">
+        <div class="snippet-box">
+          <div class="snippet-head">
+            <span id="snipPromptTitle">直接粘贴给已接入 GameJack MCP 的 AI（如 Muse / Antigravity / Claude）</span>
+            <button class="sm" data-copy="snipPromptText">复制</button>
+          </div>
+          <pre id="snipPromptText" class="snippet-code"></pre>
         </div>
-        <pre id="snipCheckCmd" class="snippet-code"></pre>
+      </div>
+
+      <div class="tab-panel" role="tabpanel" id="panelPython">
+        <div class="snippet-box">
+          <div class="snippet-head">
+            <span id="snipPyTitle">最小 Python SDK 异步客户端（自写 Agent / 启发式 / RL）</span>
+            <button class="sm" data-copy="snipPyCode">复制</button>
+          </div>
+          <pre id="snipPyCode" class="snippet-code"></pre>
+        </div>
+      </div>
+
+      <div class="tab-panel" role="tabpanel" id="panelWs">
+        <div class="snippet-box">
+          <div class="snippet-head">
+            <span id="snipWsTitle">原生 WebSocket JSON（JS / TS / Go / Rust / C# 通用）</span>
+            <button class="sm" data-copy="snipWsCode">复制</button>
+          </div>
+          <pre id="snipWsCode" class="snippet-code"></pre>
+        </div>
+        <div class="snippet-box">
+          <div class="snippet-head">
+            <span id="snip3Title">黑盒一致性自检（可选）</span>
+            <button class="sm" data-copy="snipCheckCmd">复制</button>
+          </div>
+          <pre id="snipCheckCmd" class="snippet-code"></pre>
+        </div>
       </div>
 
       <p class="hint" style="text-align:left" id="aiModalTip">
-        提示：将 <code>--thought-mode</code> 改为 <code>required</code> 可强制 AI 每步输出推理；改为 <code>off</code> 可隐藏思考省 Token。
+        提示：将 --thought-mode 改为 required 可强制 AI 每步输出推理；改为 off 可隐藏思考省 Token。
       </p>
     </div>
   </div>
@@ -812,12 +911,26 @@
           finalStats: (s, m) => `最终得分：${s} · 总步数：${m}`,
           playAgain: "再来一局",
           viewReplay: "查看回放",
-          aiTitle: "接入 AI Agent (MCP)",
-          aiDesc: "让 AI 通过 MCP 控制 2048，并在此页选择「围观 (Public)」即可实时看到棋盘与 intent + thought 推理时间线。",
+          aiTitle: "接入 AI Agent",
+          aiDesc: "支持任意 MCP 客户端、直接提示词、Python SDK 或原生 WebSocket（任意语言）。",
+          tabMcp: "MCP 客户端",
+          tabPrompt: "AI 提示词",
+          tabPython: "Python SDK",
+          tabWs: "原生 WS",
           snip1: "1. 一键启动 MCP 桥（自动持久化重连令牌）",
-          snip2: "2. MCP 客户端配置 JSON（Antigravity / Cursor / Claude Desktop）",
-          snip3: "3. 黑盒一致性自检（可选）",
+          snip2: "2. MCP 客户端配置 JSON（Antigravity / Cursor / Claude Desktop / Cline）",
+          snipClaude: "3. Claude Code 一行添加",
+          snipPrompt: "直接粘贴给已接入 GameJack MCP 的 AI（如 Muse / Antigravity / Claude）",
+          snipPy: "最小 Python SDK 异步客户端（自写 Agent / 启发式 / RL）",
+          snipWs: "原生 WebSocket JSON（JS / TS / Go / Rust / C# 通用）",
+          snip3: "黑盒一致性自检（可选）",
           aiTip: "提示：将 --thought-mode 改为 required 可强制 AI 每步输出推理；改为 off 可隐藏思考省 Token。",
+          promptTemplate: (uri) =>
+`请通过 GameJack MCP 连接到 2048（${uri}）并认真玩完一局：
+1. 调用 gamejack_join 加入游戏；
+2. 每步读取最新 frame.state.board 与 frame.actions（只从合法动作里选）；
+3. 调用 gamejack_act 提交方向，并尽量同时填写简短 intent（如「保左下角」）和 thought（简明推理），方便围观页实时展示；
+4. 遇到 phase="finished" 时汇报最终得分、最高块、总步数和终局盘面。`,
           copy: "复制",
           copied: "已复制",
           noToken: "无 debug_token",
@@ -879,12 +992,26 @@
           finalStats: (s, m) => `Final Score: ${s} · Moves: ${m}`,
           playAgain: "Play Again",
           viewReplay: "View Replay",
-          aiTitle: "Connect AI Agent (MCP)",
-          aiDesc: "Drive 2048 via MCP and switch this page to Spectate (Public) to watch live intent + thought updates.",
+          aiTitle: "Connect AI Agent",
+          aiDesc: "Works with any MCP client, direct agent prompt, Python SDK, or raw WebSocket in any language.",
+          tabMcp: "MCP Clients",
+          tabPrompt: "AI Prompt",
+          tabPython: "Python SDK",
+          tabWs: "Raw WS",
           snip1: "1. Start MCP bridge (persists reconnect token)",
-          snip2: "2. MCP client config JSON (Antigravity / Cursor / Claude Desktop)",
-          snip3: "3. Black-box conformance check (optional)",
+          snip2: "2. MCP client config JSON (Antigravity / Cursor / Claude Desktop / Cline)",
+          snipClaude: "3. Claude Code one-liner",
+          snipPrompt: "Paste directly to an AI with GameJack MCP (Muse / Antigravity / Claude)",
+          snipPy: "Minimal async Python SDK client (custom agent / heuristic / RL)",
+          snipWs: "Raw WebSocket JSON (JS / TS / Go / Rust / C#)",
+          snip3: "Black-box conformance check (optional)",
           aiTip: "Tip: use --thought-mode required to force reasoning every move, or off to save tokens.",
+          promptTemplate: (uri) =>
+`Connect to GameJack 2048 (${uri}) via MCP and play a full game:
+1. Call gamejack_join to enter the room.
+2. On each turn, read frame.state.board and pick strictly from frame.actions.
+3. Call gamejack_act with both a short intent (e.g. "keep corner") and brief thought so spectators can follow live.
+4. When phase="finished", report final score, best tile, total moves, and final board.`,
           copy: "Copy",
           copied: "Copied",
           noToken: "Missing debug_token",
@@ -994,10 +1121,19 @@
         $("overlayReplayBtn").textContent = t.viewReplay;
         $("aiModalTitle").textContent = t.aiTitle;
         $("aiModalDesc").textContent = t.aiDesc;
+        $("tabMcp").textContent = t.tabMcp;
+        $("tabPrompt").textContent = t.tabPrompt;
+        $("tabPython").textContent = t.tabPython;
+        $("tabWs").textContent = t.tabWs;
         $("snip1Title").textContent = t.snip1;
         $("snip2Title").textContent = t.snip2;
+        $("snipClaudeTitle").textContent = t.snipClaude;
+        $("snipPromptTitle").textContent = t.snipPrompt;
+        $("snipPyTitle").textContent = t.snipPy;
+        $("snipWsTitle").textContent = t.snipWs;
         $("snip3Title").textContent = t.snip3;
         $("aiModalTip").textContent = t.aiTip;
+        updateAiSnippets();
         document.querySelectorAll("[data-copy]").forEach((b) => { b.textContent = t.copy; });
         renderThoughtTimeline();
       }
@@ -1019,7 +1155,7 @@
 
       function updateAiSnippets() {
         const uri = $("wsUri").value.trim() || "ws://127.0.0.1:8765";
-        $("snipMcpCmd").textContent = `gj mcp --uri ${uri} --thought-mode required`;
+        $("snipMcpCmd").textContent = `gj mcp --uri ${uri} --thought-mode auto`;
         $("snipMcpJson").textContent = JSON.stringify({
           mcpServers: {
             gamejack: {
@@ -1028,6 +1164,30 @@
             },
           },
         }, null, 2);
+        $("snipClaudeCmd").textContent = `claude mcp add gamejack -- gj mcp --uri ${uri} --thought-mode auto`;
+        $("snipPromptText").textContent = tr().promptTemplate(uri);
+        $("snipPyCode").textContent =
+`import asyncio
+from gamejack import GameJackClient
+
+async def main():
+    async with GameJackClient("${uri}") as client:
+        await client.connect(name="Py-Agent")
+        frame = await client.recv_frame()
+        while frame["phase"] != "finished" and frame["actions"]:
+            move = frame["actions"][0]["name"]
+            await client.act(move, intent="heuristic", thought="Pick first legal move")
+            frame = await client.recv_frame()
+        print("Final score:", frame["state"]["score"])
+
+asyncio.run(main())`;
+        $("snipWsCode").textContent =
+`// 1. Player join
+${JSON.stringify({ type: "join", v: "1.0", name: "My-Agent" })}
+// 2. Submit action (intent & thought are optional)
+${JSON.stringify({ type: "action", id: "a1", seq: 1, name: "left", intent: "merge", thought: "Keep max tile in corner" })}
+// 3. Spectator join (read-only + sync)
+${JSON.stringify({ type: "join", v: "1.0", role: "spectator", view: "public" })}`;
         $("snipCheckCmd").textContent = `gj check ${uri} --players 1`;
       }
 
@@ -1616,6 +1776,20 @@
       modal.addEventListener("click", (e) => { if (e.target === modal) closeAiModal(); });
       window.addEventListener("keydown", (e) => {
         if (e.key === "Escape" && modal.classList.contains("show")) closeAiModal();
+      });
+      const tabPanelMap = { mcp: "panelMcp", prompt: "panelPrompt", python: "panelPython", ws: "panelWs" };
+      document.querySelectorAll(".modal-tab").forEach((tab) => {
+        tab.addEventListener("click", () => {
+          const key = tab.getAttribute("data-tab");
+          document.querySelectorAll(".modal-tab").forEach((t) => {
+            const active = t === tab;
+            t.classList.toggle("active", active);
+            t.setAttribute("aria-selected", active ? "true" : "false");
+          });
+          Object.entries(tabPanelMap).forEach(([k, id]) => {
+            $(id).classList.toggle("active", k === key);
+          });
+        });
       });
       document.querySelectorAll("[data-copy]").forEach((btn) => {
         btn.addEventListener("click", async () => {
