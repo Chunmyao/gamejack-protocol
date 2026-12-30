@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://gamejack-protocol.example/schemas/gamejack-1.0.schema.json",
+  "$id": "https://gamejack-protocol.example/spec/gamejack-1.0.schema.json",
   "title": "GameJack (GJ) v1.0 Draft Protocol Messages & Replay",
   "description": "Minimal one-page JSON Schema for GameJack v1.0 (1.0.0-alpha.1). Uniform short keys, sparse defaults, code+message errors, role-based join, and WS control-plane + same-port HTTP data-plane separation.",
   "oneOf": [
