@@ -126,6 +126,8 @@ class GameJackMCPServer:
 
     async def close(self) -> None:
         if self.client is not None:
+            if isinstance(self.client.last_frame, dict) and self.client.last_frame.get("phase") == "finished":
+                self._last_token = None
             await self.client.close()
             self.client = None
 
@@ -137,7 +139,8 @@ class GameJackMCPServer:
             name_arg = str(args.get("name") or "MCP-Agent")
             view = args.get("view") if isinstance(args.get("view"), str) else None
             seat = args.get("seat") if isinstance(args.get("seat"), str) else None
-            explicit_token = args.get("token") if isinstance(args.get("token"), str) else None
+            raw_tok = args.get("token")
+            explicit_token = raw_tok if isinstance(raw_tok, str) and raw_tok else None
             use_cached = role == "player" and explicit_token is None and self._last_token is not None
 
             client = GameJackClient(self.default_uri)

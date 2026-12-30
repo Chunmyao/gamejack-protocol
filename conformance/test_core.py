@@ -1070,9 +1070,9 @@ async def test_mcp_reconnect_and_finished_room_recycle() -> None:
         assert lv1 is not None and lv1["result"]["isError"] is False
         assert mcp.client is None and mcp._last_token == saved_tok
 
-        # Re-join without passing token: MCP transparently reuses _last_token and keeps token redacted.
+        # Re-join with empty string token: MUST NOT bypass _last_token cache.
         j2 = await mcp.handle_request(
-            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "gamejack_join", "arguments": {"name": "MCP-2048"}}}
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "gamejack_join", "arguments": {"name": "MCP-2048", "token": ""}}}
         )
         assert j2 is not None and j2["result"]["isError"] is False
         j2_payload = json.loads(j2["result"]["content"][0]["text"])
@@ -1103,8 +1103,35 @@ async def test_mcp_reconnect_and_finished_room_recycle() -> None:
         await mcp.handle_request(
             {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "gamejack_leave", "arguments": {}}}
         )
+        assert mcp._last_token is None
 
         # Wait briefly for server finally cleanup to remove disconnected player connection.
+        await asyncio.sleep(0.05)
+
+        # MCP re-joining after finishing a match MUST start a fresh recycled match instead of reconnecting into finished state.
+        j_new = await mcp.handle_request(
+            {"jsonrpc": "2.0", "id": 51, "method": "tools/call", "params": {"name": "gamejack_join", "arguments": {"name": "MCP-2048-New"}}}
+        )
+        assert j_new is not None and j_new["result"]["isError"] is False
+        new_payload = json.loads(j_new["result"]["content"][0]["text"])
+        assert new_payload["frame"]["phase"] == "playing"
+        assert new_payload["frame"]["seq"] == 1
+        assert len(new_payload["frame"]["actions"]) > 0
+        # Finish that match too so we also verify a brand-new GameJackClient recycles cleanly.
+        st2, _, _ = await mcp.client.http_post(
+            "/debug/state",
+            {"board": [[1024, 1024, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]], "score": 0, "goal": 2048},
+            token=dbg_tok,
+        )
+        assert st2 == 200
+        await mcp.client.recv_frame()
+        act_win2 = await mcp.handle_request(
+            {"jsonrpc": "2.0", "id": 52, "method": "tools/call", "params": {"name": "gamejack_act", "arguments": {"name": "left"}}}
+        )
+        assert act_win2 is not None and act_win2["result"]["isError"] is False
+        await mcp.handle_request(
+            {"jsonrpc": "2.0", "id": 53, "method": "tools/call", "params": {"name": "gamejack_leave", "arguments": {}}}
+        )
         await asyncio.sleep(0.05)
 
         # A brand-new player joining without token after finished + all disconnected recycles the room.
@@ -1294,7 +1321,48 @@ async def test_thought_controls() -> None:
             text=True,
         )
         assert "--thought-mode" in help_out
-        print("[PASS] Thought controls (off/restricted/public, player frame isolation, MCP modes, CLI flag)")
+
+        # 4. Outbound server guard strips leaked 'thought'/'thoughts' from player frames (initial, sync, reconnect)
+        class LeakyAdapter(GameAdapter):
+            game_name = "leaky"
+            max_players = 1
+            expose_thoughts = "public"
+
+            def get_state(self, seat: str) -> dict[str, Any]:
+                return {
+                    "ok": 1,
+                    "thought": "oops_leak",
+                    "thoughts": {"player_1": "oops_leak2"},
+                    "nested": {"thought": "deep_leak", "keep": True},
+                }
+
+            def get_actions(self, seat: str) -> list[dict[str, Any]]:
+                return [{"name": "go"}]
+
+            def on_action(self, seat: str, name: str, params: dict[str, Any]) -> str:
+                return "ok"
+
+        srv_lk = create_server(LeakyAdapter, port=0)
+        await srv_lk.start()
+        uri_lk = f"ws://127.0.0.1:{srv_lk.bound_port}"
+        lk_c = GameJackClient(uri_lk)
+        lk_re = GameJackClient(uri_lk)
+        try:
+            j_lk = await lk_c.connect(name="LK")
+            f_lk0 = await lk_c.recv_frame()
+            f_lk_sync = await lk_c.sync()
+            await lk_re.connect(token=j_lk["token"])
+            f_lk_re = await lk_re.recv_frame()
+            for lbl, frm in (("init", f_lk0), ("sync", f_lk_sync), ("reconnect", f_lk_re)):
+                st = frm["state"]
+                assert "thought" not in st and "thoughts" not in st, f"{lbl} leaked top-level thought: {st}"
+                assert st["nested"] == {"keep": True}, f"{lbl} leaked nested thought: {st}"
+        finally:
+            await lk_c.close()
+            await lk_re.close()
+            await srv_lk.stop()
+
+        print("[PASS] Thought controls (off/restricted/public, player frame isolation & guard, MCP modes, CLI flag)")
     finally:
         await sp.close()
         await mcp_req.close()

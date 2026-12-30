@@ -49,6 +49,22 @@ def _const_eq(a: Any, b: Any) -> bool:
     return secrets.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
 
 
+def _strip_thought_keys(obj: Any) -> Any:
+    """Recursively remove 'thought' and 'thoughts' keys from player-bound payloads."""
+    if isinstance(obj, dict):
+        return {k: _strip_thought_keys(v) for k, v in obj.items() if k not in ("thought", "thoughts")}
+    if isinstance(obj, list):
+        return [_strip_thought_keys(item) for item in obj]
+    return obj
+
+
+def _sanitize_player_frame(frame: dict[str, Any]) -> dict[str, Any]:
+    """Fail-closed outbound guard guaranteeing player frames never carry thought/thoughts."""
+    if frame.get("role") == "spectator":
+        return frame
+    return _strip_thought_keys(frame)
+
+
 def _http_resp(
     status: int,
     reason: str,
@@ -320,10 +336,11 @@ class GameJackServer:
         """Capture outgoing player + spectator frames while holding `self._lock` (zero I/O)."""
         player_sends: list[tuple[ServerConnection, dict[str, Any]]] = []
         for sid, frame in frames.items():
-            self._last_frames[sid] = frame
+            safe_frame = _sanitize_player_frame(frame)
+            self._last_frames[sid] = safe_frame
             ws = self._connections.get(sid)
             if ws is not None:
-                player_sends.append((ws, frame))
+                player_sends.append((ws, safe_frame))
 
         spectator_sends: list[tuple[ServerConnection, dict[str, Any]]] = []
         public_frame: dict[str, Any] | None = None
@@ -726,7 +743,7 @@ class GameJackServer:
                     else:
                         if self.game.phase != "waiting":
                             try:
-                                reconnect_frame = self.game.build_snapshot_frame(existing_seat)
+                                reconnect_frame = _sanitize_player_frame(self.game.build_snapshot_frame(existing_seat))
                             except Exception:
                                 join_err = {"type": "error", "code": "internal_error", "message": "Failed to build snapshot frame."}
                         if join_err is None:
@@ -825,7 +842,7 @@ class GameJackServer:
                         if self._connections.get(seat) is not ws:
                             return
                         try:
-                            snap = self.game.build_snapshot_frame(seat)
+                            snap = _sanitize_player_frame(self.game.build_snapshot_frame(seat))
                         except Exception:
                             sync_err = {"type": "error", "code": "internal_error", "message": "Failed to build snapshot frame."}
                     await self._send_json(ws, sync_err if sync_err is not None else snap)  # type: ignore[arg-type]

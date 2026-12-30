@@ -436,6 +436,7 @@
       let actionCounter = 0;
       let canReset = false;
       let userDisconnected = false;
+      let fatalError = false;
       let reconnectTimer = null;
 
       function clearReconnectTimer() {
@@ -590,12 +591,14 @@
           return;
         }
         userDisconnected = false;
+        fatalError = false;
         clearReconnectTimer();
         const uri = $("wsUri").value.trim();
         role = $("modeSelect").value;
         setStatus("Connecting…");
         const socket = new WebSocket(uri);
         ws = socket;
+        $("connectBtn").textContent = "Disconnect";
 
         socket.addEventListener("open", () => {
           $("connectBtn").textContent = "Disconnect";
@@ -620,6 +623,7 @@
           } else if (msg.type === "frame") {
             renderFrame(msg);
           } else if (msg.type === "error") {
+            fatalError = true;
             setStatus(msg.code || "error", "error");
           }
         });
@@ -632,16 +636,16 @@
             $("seatLabel").textContent = "";
             renderThoughts(null);
             updateButtons();
-            if (!userDisconnected && role === "spectator") {
+            if (!userDisconnected && !fatalError && role === "spectator") {
               $("connectBtn").textContent = "Disconnect";
               setStatus("Reconnecting…");
               reconnectTimer = setTimeout(() => {
                 reconnectTimer = null;
-                if (!userDisconnected && !ws) connect();
+                if (!userDisconnected && !fatalError && !ws) connect();
               }, 1500);
             } else {
               $("connectBtn").textContent = "Connect";
-              setStatus("Disconnected");
+              if (!fatalError) setStatus("Disconnected");
             }
           }
         });
