@@ -1519,7 +1519,19 @@ ${JSON.stringify({ type: "join", v: "1.0", role: "spectator", view: "public" })}
         updateButtons();
       }
 
-      function connect() {
+      function tokenKey(uri) { return "gj2048_tok:" + uri; }
+      function loadSavedToken(uri) {
+        try { return sessionStorage.getItem(tokenKey(uri)) || null; } catch { return null; }
+      }
+      function saveToken(uri, tok) {
+        try {
+          if (tok) sessionStorage.setItem(tokenKey(uri), tok);
+          else sessionStorage.removeItem(tokenKey(uri));
+        } catch {}
+      }
+
+      function connect(skipSavedToken = false) {
+        const skipTok = skipSavedToken === true;
         if (ws || reconnectTimer !== null) {
           disconnect();
           return;
@@ -1529,6 +1541,8 @@ ${JSON.stringify({ type: "join", v: "1.0", role: "spectator", view: "public" })}
         clearReconnectTimer();
         const uri = $("wsUri").value.trim();
         role = $("modeSelect").value;
+        let usedSavedToken = false;
+        let retriedWithoutToken = skipTok;
         setStatus("connecting");
         const socket = new WebSocket(uri);
         ws = socket;
@@ -1536,9 +1550,17 @@ ${JSON.stringify({ type: "join", v: "1.0", role: "spectator", view: "public" })}
 
         socket.addEventListener("open", () => {
           setStatus("handshaking");
-          const join = role === "spectator"
-            ? { type: "join", v: "1.0", role: "spectator", view: "public" }
-            : { type: "join", v: "1.0", name: "Web-Player" };
+          let join;
+          if (role === "spectator") {
+            join = { type: "join", v: "1.0", role: "spectator", view: "public" };
+          } else {
+            join = { type: "join", v: "1.0", name: "Web-Player" };
+            const saved = skipTok ? null : loadSavedToken(uri);
+            if (saved) {
+              join.token = saved;
+              usedSavedToken = true;
+            }
+          }
           sendJson(join);
         });
 
@@ -1549,6 +1571,7 @@ ${JSON.stringify({ type: "join", v: "1.0", role: "spectator", view: "public" })}
           if (msg.type === "joined") {
             canReset = Boolean(msg.capabilities && msg.capabilities.reset);
             playerToken = msg.token || null;
+            if (msg.role !== "spectator" && msg.token) saveToken(uri, msg.token);
             $("seatLabel").textContent = msg.role === "spectator"
               ? `spectator (${msg.view || "public"})`
               : (msg.seat || "player");
@@ -1556,8 +1579,21 @@ ${JSON.stringify({ type: "join", v: "1.0", role: "spectator", view: "public" })}
             renderThoughtTimeline();
             updateButtons();
           } else if (msg.type === "frame") {
+            if (role === "player" && (msg.phase || "playing") === "finished") {
+              saveToken(uri, null);
+            }
             renderFrame(msg);
           } else if (msg.type === "error") {
+            if (msg.code === "seat_invalid" && usedSavedToken && !retriedWithoutToken) {
+              saveToken(uri, null);
+              retriedWithoutToken = true;
+              if (ws === socket) {
+                ws = null;
+                try { socket.close(); } catch {}
+                connect(true);
+              }
+              return;
+            }
             fatalError = true;
             setStatus(msg.code || "error", "error", true);
           }
@@ -1680,7 +1716,7 @@ ${JSON.stringify({ type: "join", v: "1.0", role: "spectator", view: "public" })}
       }
 
       // ----------------------------------------------------------- Input bindings
-      $("connectBtn").addEventListener("click", connect);
+      $("connectBtn").addEventListener("click", () => connect(false));
       $("syncBtn").addEventListener("click", () => sendJson({ type: "sync" }));
       $("resetBtn").addEventListener("click", () => { exitReplay(); sendJson({ type: "reset" }); });
       $("overlayResetBtn").addEventListener("click", () => { exitReplay(); sendJson({ type: "reset" }); });
