@@ -955,6 +955,10 @@ async def test_adversarial_regressions() -> None:
             {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "gamejack_query", "arguments": {"topic": "ok?x=1"}}}
         )
         assert q_bad["result"]["isError"] is True
+        w_nan = await mcp_f.handle_request(
+            {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "gamejack_wait", "arguments": {"timeout": float("nan")}}}
+        )
+        assert w_nan["result"]["isError"] is True
         t_dup = time.perf_counter()
         # Use client.act directly via MCP by checking duplicate skips 1.5s wait
         dup_resp = await mcp_f.handle_request(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import sys
 from typing import Any
 
@@ -143,8 +144,8 @@ class GameJackMCPServer:
 
         if name == "gamejack_wait":
             raw_to = args.get("timeout", 3.0)
-            if not isinstance(raw_to, (int, float)) or isinstance(raw_to, bool):
-                return _tool_result({"error": "Parameter 'timeout' must be a number."}, is_error=True)
+            if not isinstance(raw_to, (int, float)) or isinstance(raw_to, bool) or not math.isfinite(float(raw_to)):
+                return _tool_result({"error": "Parameter 'timeout' must be a finite number."}, is_error=True)
             wait_s = min(max(float(raw_to), 0.1), 10.0)
             prev_seq = self.client.last_seq
             await self.client.drain_frames()
@@ -173,6 +174,10 @@ class GameJackMCPServer:
                     next_frame = await self.client.recv_frame(timeout=1.5)
                 except asyncio.TimeoutError:
                     pass
+                else:
+                    drained = await self.client.drain_frames()
+                    if drained is not None:
+                        next_frame = drained
             return _tool_result({"ack": ack, "frame": next_frame}, is_error=not ack.get("ok", False))
 
         if name == "gamejack_query":
