@@ -326,6 +326,19 @@ async def _disconnect_players(srv: Any) -> int:
     return len(old_conns)
 
 
+async def _close_all_ws(srv: Any) -> None:
+    """Close all active player & spectator WebSockets so server shutdown returns immediately."""
+    async with srv._lock:
+        targets = list(srv._connections.values()) + list(srv._spectators.keys())
+        srv._connections.clear()
+        srv._spectators.clear()
+    for ws in targets:
+        try:
+            await asyncio.wait_for(ws.close(code=1001, reason="server_shutdown"), timeout=0.5)
+        except Exception:
+            pass
+
+
 class _QuietHandler(SimpleHTTPRequestHandler):
     api_host: str = "127.0.0.1"
     api_port: int = 8765
@@ -346,6 +359,7 @@ class _QuietHandler(SimpleHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(data)
 
@@ -524,6 +538,7 @@ def _start_ui_server(
     _BoundHandler.stop_event = stop_event
     handler = functools.partial(_BoundHandler, directory=str(examples_dir))
     httpd = ThreadingHTTPServer((host, ui_port), handler)
+    httpd.daemon_threads = True
     httpd._ai_driver = driver  # type: ignore[attr-defined]
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
@@ -568,8 +583,19 @@ async def _run(args: argparse.Namespace) -> None:
             drv = getattr(httpd, "_ai_driver", None)
             if drv is not None:
                 drv.stop()
-            httpd.shutdown()
-        await srv.stop()
+        await _close_all_ws(srv)
+        try:
+            await asyncio.wait_for(srv.stop(), timeout=1.5)
+        except (asyncio.TimeoutError, TimeoutError):
+            pass
+        if httpd is not None:
+            t_sd = threading.Thread(target=httpd.shutdown, daemon=True)
+            t_sd.start()
+            t_sd.join(timeout=1.0)
+            try:
+                httpd.server_close()
+            except Exception:
+                pass
 
 
 def main() -> None:
