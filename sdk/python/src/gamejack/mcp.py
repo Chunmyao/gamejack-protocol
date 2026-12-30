@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import math
@@ -16,6 +17,7 @@ logger = logging.getLogger("gamejack.mcp")
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
 SERVER_INFO = {"name": "gamejack-mcp", "version": "1.0.0a1"}
+ALLOWED_THOUGHT_MODES = ("auto", "required", "off")
 MCP_INSTRUCTIONS = (
     "GameJack (GJ) v1.0 is a semantic-native, game-agnostic protocol. "
     "Call gamejack_join first, read rules/state/actions carefully, and submit only "
@@ -95,10 +97,32 @@ def _tool_result(payload: Any, *, is_error: bool = False) -> dict[str, Any]:
 class GameJackMCPServer:
     """In-process JSON-RPC 2.0 handler for the 6-tool GameJack v1.0 MCP bridge."""
 
-    def __init__(self, default_uri: str = "ws://127.0.0.1:8765") -> None:
+    def __init__(self, default_uri: str = "ws://127.0.0.1:8765", thought_mode: str = "auto") -> None:
+        if thought_mode not in ALLOWED_THOUGHT_MODES:
+            raise ValueError(f"Invalid thought_mode {thought_mode!r}; expected one of {ALLOWED_THOUGHT_MODES}.")
         self.default_uri = default_uri
+        self.thought_mode = thought_mode
         self.client: GameJackClient | None = None
         self._last_token: str | None = None
+
+    def _tools_list(self) -> list[dict[str, Any]]:
+        tools = copy.deepcopy(TOOLS)
+        for tool in tools:
+            if tool["name"] == "gamejack_act":
+                schema = tool["inputSchema"]
+                if self.thought_mode == "auto":
+                    schema["properties"]["thought"] = {
+                        "type": "string",
+                        "description": "Optional brief reasoning for spectators/replays (never sent to players).",
+                    }
+                elif self.thought_mode == "required":
+                    schema["properties"]["thought"] = {
+                        "type": "string",
+                        "description": "Required brief reasoning for spectators/replays (never sent to players).",
+                    }
+                    schema["required"] = ["name", "thought"]
+                break
+        return tools
 
     async def close(self) -> None:
         if self.client is not None:
@@ -189,7 +213,19 @@ class GameJackMCPServer:
             seq = args.get("seq")
             if seq is not None and (not isinstance(seq, int) or isinstance(seq, bool)):
                 return _tool_result({"error": "Parameter 'seq' must be an integer."}, is_error=True)
-            ack = await self.client.act(act_name, params, seq=seq, timeout=5.0)
+            thought: str | None = None
+            if self.thought_mode != "off":
+                raw_thought = args.get("thought")
+                if raw_thought is not None and not isinstance(raw_thought, str):
+                    return _tool_result({"error": "Parameter 'thought' must be a string."}, is_error=True)
+                if self.thought_mode == "required" and (not isinstance(raw_thought, str) or not raw_thought.strip()):
+                    return _tool_result(
+                        {"error": "Parameter 'thought' is required when thought_mode='required'."},
+                        is_error=True,
+                    )
+                if isinstance(raw_thought, str) and raw_thought:
+                    thought = raw_thought
+            ack = await self.client.act(act_name, params, seq=seq, thought=thought, timeout=5.0)
             next_frame: dict[str, Any] | None = self.client.last_frame
             if ack.get("ok") is True and not ack.get("duplicate"):
                 try:
@@ -250,7 +286,7 @@ class GameJackMCPServer:
             return {"jsonrpc": "2.0", "id": req_id, "result": {}}
 
         if method == "tools/list":
-            return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
+            return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": self._tools_list()}}
 
         if method == "tools/call":
             params = req.get("params")
@@ -284,13 +320,13 @@ class GameJackMCPServer:
         }
 
 
-async def _serve_stdio(default_uri: str) -> int:
+async def _serve_stdio(default_uri: str, thought_mode: str = "auto") -> int:
     if hasattr(sys.stdin, "reconfigure"):
         sys.stdin.reconfigure(encoding="utf-8")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="[gj-mcp] %(levelname)s %(message)s")
-    server = GameJackMCPServer(default_uri=default_uri)
+    server = GameJackMCPServer(default_uri=default_uri, thought_mode=thought_mode)
     try:
         while True:
             line = await asyncio.to_thread(sys.stdin.readline)
@@ -322,6 +358,6 @@ async def _serve_stdio(default_uri: str) -> int:
     return 0
 
 
-def run_stdio(default_uri: str = "ws://127.0.0.1:8765") -> int:
+def run_stdio(default_uri: str = "ws://127.0.0.1:8765", thought_mode: str = "auto") -> int:
     """Blocking entry point for the stdio MCP bridge."""
-    return asyncio.run(_serve_stdio(default_uri))
+    return asyncio.run(_serve_stdio(default_uri, thought_mode=thought_mode))

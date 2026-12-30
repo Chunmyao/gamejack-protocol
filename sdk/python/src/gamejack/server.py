@@ -31,8 +31,10 @@ from gamejack.adapter import GameAdapter
 from gamejack.protocol import (
     ALLOWED_ERROR_RECOVERY,
     ALLOWED_ROLES,
+    ALLOWED_THOUGHT_EXPOSURE,
     ALLOWED_VIEWS,
     MAX_ACTION_ID_LEN,
+    MAX_THOUGHT_LEN,
     PROTOCOL_MAJOR,
     PROTOCOL_VERSION,
     loads_strict,
@@ -206,6 +208,7 @@ class GameJackServer:
         allow_replay: bool = False,
         allow_debug: bool | None = None,
         debug_token: str | None = None,
+        expose_thoughts: str | None = None,
         max_spectators: int = 32,
         send_timeout: float = 2.0,
         max_asset_bytes: int = 2 * 1024 * 1024,
@@ -214,6 +217,12 @@ class GameJackServer:
     ) -> None:
         if spectator_token and debug_token and _const_eq(spectator_token, debug_token):
             raise ValueError("debug_token MUST NOT equal spectator_token.")
+
+        thought_mode = game_cls.expose_thoughts if expose_thoughts is None else expose_thoughts
+        if thought_mode not in ALLOWED_THOUGHT_EXPOSURE:
+            raise ValueError(
+                f"Invalid expose_thoughts {thought_mode!r}; expected one of {sorted(ALLOWED_THOUGHT_EXPOSURE)}."
+            )
 
         self._game_cls = game_cls
         self.game: GameAdapter = game_cls()
@@ -229,6 +238,7 @@ class GameJackServer:
         self.allow_replay = allow_replay
         self.allow_debug = bool(game_cls.allow_debug) if allow_debug is None else allow_debug
         self.debug_token = debug_token
+        self.expose_thoughts = thought_mode
         self.max_spectators = max_spectators
         self.send_timeout = send_timeout
         self.max_asset_bytes = max_asset_bytes
@@ -243,6 +253,7 @@ class GameJackServer:
         self._spectators: dict[ServerConnection, dict[str, Any]] = {}
         self._ack_cache: dict[str, OrderedDict[str, tuple[str, dict[str, Any]]]] = {}
         self._last_frames: dict[str, dict[str, Any]] = {}
+        self._last_thoughts: dict[str, str] = {}
 
     @property
     def bound_port(self) -> int:
@@ -258,7 +269,32 @@ class GameJackServer:
             caps["reset"] = True
         if self.enable_http_data:
             caps["http_data"] = True
+        if self.expose_thoughts != "off":
+            caps["thoughts"] = True
         return caps
+
+    def _attach_spectator_thoughts(
+        self,
+        frame: dict[str, Any],
+        view: str,
+        target_seat: str | None = None,
+    ) -> dict[str, Any]:
+        """Attach spectator-only `thoughts` per `expose_thoughts` policy; never mutates player frames."""
+        if frame.get("role") != "spectator" or self.expose_thoughts == "off" or not self._last_thoughts:
+            return frame
+        if view == "omniscient":
+            thoughts = dict(self._last_thoughts)
+        elif view == "seat":
+            thoughts = {target_seat: self._last_thoughts[target_seat]} if target_seat in self._last_thoughts else {}
+        elif view == "public" and self.expose_thoughts == "public":
+            thoughts = dict(self._last_thoughts)
+        else:
+            thoughts = {}
+        if thoughts:
+            out = dict(frame)
+            out["thoughts"] = thoughts
+            return out
+        return frame
 
     def _cache_ack(self, seat: str, action_id: str, digest: str, ack: dict[str, Any]) -> None:
         bucket = self._ack_cache.setdefault(seat, OrderedDict())
@@ -299,14 +335,21 @@ class GameJackServer:
                     continue
                 if public_frame is None:
                     try:
-                        public_frame = self.game.build_spectator_frame(view="public")
+                        public_frame = self._attach_spectator_thoughts(
+                            self.game.build_spectator_frame(view="public"),
+                            view="public",
+                        )
                     except Exception:
                         public_failed = True
                         continue
                 spectator_sends.append((spec_ws, public_frame))
             else:
                 try:
-                    spec_frame = self.game.build_spectator_frame(
+                    spec_frame = self._attach_spectator_thoughts(
+                        self.game.build_spectator_frame(
+                            view=view,
+                            target_seat=meta.get("seat"),
+                        ),
                         view=view,
                         target_seat=meta.get("seat"),
                     )
@@ -642,7 +685,11 @@ class GameJackServer:
                             joined_reply["game"] = self.game.game_name
                         if self.game.phase != "waiting":
                             try:
-                                init_spec_frame = self.game.build_spectator_frame(view=req_view, target_seat=target_seat)
+                                init_spec_frame = self._attach_spectator_thoughts(
+                                    self.game.build_spectator_frame(view=req_view, target_seat=target_seat),
+                                    view=req_view,
+                                    target_seat=target_seat,
+                                )
                             except Exception:
                                 self._spectators.pop(ws, None)
                                 err_reply = {"type": "error", "code": "internal_error", "message": "Failed to build spectator frame."}
@@ -694,6 +741,7 @@ class GameJackServer:
                         self._seat_to_token.clear()
                         self._ack_cache.clear()
                         self._last_frames.clear()
+                        self._last_thoughts.clear()
                     if self.game.is_full:
                         join_err = {"type": "error", "code": "seat_taken", "message": "All seats are currently occupied."}
                     else:
@@ -811,6 +859,7 @@ class GameJackServer:
                             try:
                                 reset_frames = self.game.reset_game(seed=msg.get("seed"))
                                 self._ack_cache.clear()
+                                self._last_thoughts.clear()
                                 r_players, r_specs = self._build_push_batch(reset_frames)
                             except Exception:
                                 reset_err = {"type": "error", "code": "internal_error", "message": "Failed to reset game."}
@@ -821,7 +870,7 @@ class GameJackServer:
                     continue
 
                 if mtype == "action":
-                    extra = set(msg.keys()) - {"type", "token", "id", "seq", "name", "params"}
+                    extra = set(msg.keys()) - {"type", "token", "id", "seq", "name", "params", "thought"}
                     aid = msg.get("id")
                     if extra:
                         await self._send_json(
@@ -860,6 +909,20 @@ class GameJackServer:
                             {"type": "ack", "id": aid, "ok": False, "code": "invalid_params", "message": "Field 'params' must be a JSON object, not null."},
                         )
                         continue
+                    if "thought" in msg:
+                        raw_thought = msg["thought"]
+                        if not isinstance(raw_thought, str) or len(raw_thought) > MAX_THOUGHT_LEN:
+                            await self._send_json(
+                                ws,
+                                {
+                                    "type": "ack",
+                                    "id": aid,
+                                    "ok": False,
+                                    "code": "invalid_params",
+                                    "message": f"Field 'thought' must be a string (<= {MAX_THOUGHT_LEN} chars).",
+                                },
+                            )
+                            continue
                     try:
                         digest = _action_digest(msg.get("seq"), msg.get("name"), msg.get("params", {}))
                     except (TypeError, ValueError):
@@ -903,6 +966,12 @@ class GameJackServer:
                                 err_to_send = {"type": "error", "code": "internal_error", "message": "Internal adapter error while applying action."}
                             else:
                                 if ok:
+                                    if self.expose_thoughts != "off":
+                                        raw_t = msg.get("thought")
+                                        if isinstance(raw_t, str) and raw_t.strip():
+                                            self._last_thoughts[seat] = raw_t
+                                        else:
+                                            self._last_thoughts.pop(seat, None)
                                     ack_to_send = {
                                         "type": "ack",
                                         "id": aid,

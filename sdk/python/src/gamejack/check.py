@@ -110,6 +110,8 @@ def validate_v10_frame(frame: dict[str, Any], label: str = "frame") -> None:
     keys = _walk_keys(frame)
     assert "seed" not in frame and "seed" not in frame["state"], f"{label}: 'seed' MUST NOT appear at frame.seed or state.seed"
     assert "thought" not in keys, f"{label}: 'thought' MUST NOT appear in live frame"
+    if frame.get("role") != "spectator":
+        assert "thoughts" not in keys, f"{label}: 'thoughts' MUST NOT appear in player frame"
     assert "token" not in frame, f"{label}: 'token' MUST NOT appear in frame"
     assert "rules" not in frame, f"{label}: 'rules' MUST NOT repeat per frame"
     if frame.get("view") != "omniscient":

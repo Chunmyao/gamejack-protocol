@@ -59,6 +59,7 @@ class GameAdapter:
     allow_reset: bool = False
     http_data: bool = False
     allow_debug: bool = False
+    expose_thoughts: str = "off"
 
     def __init__(self) -> None:
         self.phase: str = "waiting"

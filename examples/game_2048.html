@@ -285,6 +285,24 @@
     .event-item { color: var(--text); }
     .event-item .seq { font-family: var(--mono); color: var(--accent); font-size: 11px; margin-right: 6px; }
 
+    .thought-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      min-height: 44px;
+      max-height: 110px;
+      overflow-y: auto;
+      font-size: 13px;
+      color: var(--text);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .thought-box.empty { color: var(--muted); font-style: italic; }
+    .thought-entry { margin: 0; }
+    .thought-entry + .thought-entry { margin-top: 4px; }
+    .thought-seat { font-family: var(--mono); color: var(--accent); font-size: 11px; margin-right: 6px; }
+
     .wire-log {
       background: var(--bg);
       border: 1px solid var(--border);
@@ -384,6 +402,9 @@
     </section>
 
     <section class="card">
+      <div class="panel-title"><span>AI Thought</span><span id="thoughtHint">spectator</span></div>
+      <div id="thoughtBox" class="thought-box empty">No thought yet.</div>
+
       <div class="panel-title"><span>Events</span><span id="seatLabel"></span></div>
       <div id="eventsBox" class="events-box"></div>
 
@@ -474,6 +495,29 @@
         $("overlayResetBtn").disabled = !ws || role !== "player" || !canReset;
       }
 
+      function renderThoughts(thoughts) {
+        const box = $("thoughtBox");
+        box.textContent = "";
+        const entries = thoughts && typeof thoughts === "object"
+          ? Object.entries(thoughts).filter(([, v]) => typeof v === "string" && v.trim())
+          : [];
+        if (entries.length === 0) {
+          box.className = "thought-box empty";
+          box.textContent = role === "spectator" ? "Waiting for agent thought…" : "Player view (thoughts hidden).";
+          return;
+        }
+        box.className = "thought-box";
+        for (const [seat, text] of entries) {
+          const line = document.createElement("div");
+          line.className = "thought-entry";
+          const s = document.createElement("span");
+          s.className = "thought-seat";
+          s.textContent = seat + ":";
+          line.append(s, document.createTextNode(" " + text));
+          box.appendChild(line);
+        }
+      }
+
       function renderFrame(frame) {
         currentSeq = frame.seq ?? 0;
         const st = frame.state || {};
@@ -498,6 +542,7 @@
 
         legalActions = new Set((frame.actions || []).map((a) => a.name));
         (frame.events || []).forEach((ev) => appendEvent(currentSeq, ev));
+        renderThoughts(frame.thoughts);
 
         const overlay = $("overlay");
         if (phase === "finished") {
@@ -534,6 +579,7 @@
         canReset = false;
         $("connectBtn").textContent = "Connect";
         $("seatLabel").textContent = "";
+        renderThoughts(null);
         setStatus("Disconnected");
         updateButtons();
       }
@@ -584,6 +630,7 @@
             legalActions.clear();
             canReset = false;
             $("seatLabel").textContent = "";
+            renderThoughts(null);
             updateButtons();
             if (!userDisconnected && role === "spectator") {
               $("connectBtn").textContent = "Disconnect";

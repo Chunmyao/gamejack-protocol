@@ -1,0 +1,9 @@
+{
+  "type": "frame",
+  "seq": 2,
+  "role": "spectator",
+  "view": "public",
+  "state": { "score": 32 },
+  "actions": [],
+  "thoughts": { "player_1": "Sliding left to merge 16s." }
+}

@@ -1141,6 +1141,168 @@ async def test_mcp_reconnect_and_finished_room_recycle() -> None:
             await srv2.stop()
 
 
+async def test_thought_controls() -> None:
+    examples_dir = _REPO_ROOT / "examples"
+    if str(examples_dir) not in sys.path:
+        sys.path.insert(0, str(examples_dir))
+    from game_2048 import Game2048  # noqa: E402
+
+    # 1. expose_thoughts="off": accepts valid thought, hides capabilities.thoughts, never exposes; rejects bad/oversized thought
+    srv_off = create_server(Game2048, port=0, expose_thoughts="off")
+    await srv_off.start()
+    uri_off = f"ws://127.0.0.1:{srv_off.bound_port}"
+    p_off = GameJackClient(uri_off)
+    sp_off = GameJackClient(uri_off)
+    try:
+        j = await p_off.connect(name="P-Off")
+        assert "thoughts" not in (j.get("capabilities") or {})
+        fp0 = await p_off.recv_frame()
+        await sp_off.connect(role="spectator", view="public")
+        await sp_off.recv_frame()
+
+        # Non-string / oversized thought rejected with invalid_params
+        await p_off._ws.send(json.dumps({"type": "action", "id": "bad_t1", "seq": fp0["seq"], "name": fp0["actions"][0]["name"], "thought": 123}))
+        ack_bad1 = await p_off.recv()
+        assert ack_bad1["type"] == "ack" and ack_bad1["ok"] is False and ack_bad1["code"] == "invalid_params"
+
+        await p_off._ws.send(json.dumps({"type": "action", "id": "bad_t2", "seq": fp0["seq"], "name": fp0["actions"][0]["name"], "thought": "x" * 2001}))
+        ack_bad2 = await p_off.recv()
+        assert ack_bad2["type"] == "ack" and ack_bad2["ok"] is False and ack_bad2["code"] == "invalid_params"
+
+        ack_ok = await p_off.act(fp0["actions"][0]["name"], thought="secret reasoning off")
+        assert ack_ok["ok"] is True
+        fp1 = await p_off.recv_frame()
+        fs1 = await sp_off.recv_frame()
+        assert "thought" not in fp1 and "thoughts" not in fp1
+        assert "thought" not in fs1 and "thoughts" not in fs1
+    finally:
+        await p_off.close()
+        await sp_off.close()
+        await srv_off.stop()
+
+    # 2. expose_thoughts="restricted": only omniscient & matching seat spectators receive thoughts; players & public never do
+    spec_tok = "spec_thought_tok_99"
+    srv_res = create_server(MiniPokerV1, port=0, expose_thoughts="restricted", spectator_token=spec_tok, allow_omniscient=True)
+    await srv_res.start()
+    uri_res = f"ws://127.0.0.1:{srv_res.bound_port}"
+    p1 = GameJackClient(uri_res)
+    p2 = GameJackClient(uri_res)
+    sp_pub = GameJackClient(uri_res)
+    sp_omni = GameJackClient(uri_res)
+    sp_s1 = GameJackClient(uri_res)
+    sp_s2 = GameJackClient(uri_res)
+    try:
+        j1 = await p1.connect(name="P1")
+        assert (j1.get("capabilities") or {}).get("thoughts") is True
+        await p2.connect(name="P2")
+        await p1.recv_frame()
+        await p2.recv_frame()
+
+        await sp_pub.connect(role="spectator", view="public")
+        await sp_pub.recv_frame()
+        await sp_omni.connect(role="spectator", view="omniscient", token=spec_tok)
+        await sp_omni.recv_frame()
+        await sp_s1.connect(role="spectator", view="seat", seat="player_1", token=spec_tok)
+        await sp_s1.recv_frame()
+        await sp_s2.connect(role="spectator", view="seat", seat="player_2", token=spec_tok)
+        await sp_s2.recv_frame()
+
+        ack = await p1.act("check", thought="Holding Ace-King, slow-play check.")
+        assert ack["ok"] is True
+        f_p1 = await p1.recv_frame()
+        f_p2 = await p2.recv_frame()
+        f_pub = await sp_pub.recv_frame()
+        f_omni = await sp_omni.recv_frame()
+        f_s1 = await sp_s1.recv_frame()
+        f_s2 = await sp_s2.recv_frame()
+
+        for lbl, frm in (("p1", f_p1), ("p2", f_p2), ("pub", f_pub)):
+            assert "thought" not in frm and "thoughts" not in frm, f"{lbl} leaked thoughts: {frm}"
+        assert f_omni.get("thoughts") == {"player_1": "Holding Ace-King, slow-play check."}
+        assert f_s1.get("thoughts") == {"player_1": "Holding Ace-King, slow-play check."}
+        assert "thoughts" not in f_s2
+        _assert_schema_valid(f_omni, "omni_thoughts_frame")
+        _assert_schema_valid(f_s1, "seat_thoughts_frame")
+    finally:
+        for cl in (p1, p2, sp_pub, sp_omni, sp_s1, sp_s2):
+            await cl.close()
+        await srv_res.stop()
+
+    # 3. expose_thoughts="public" (Game2048 default) + clearing stale thought + MCP thought_mode
+    srv_pub = create_server(Game2048, port=0)
+    await srv_pub.start()
+    uri_pub = f"ws://127.0.0.1:{srv_pub.bound_port}"
+    sp = GameJackClient(uri_pub)
+    mcp_auto = GameJackMCPServer(default_uri=uri_pub, thought_mode="auto")
+    mcp_req = GameJackMCPServer(default_uri=uri_pub, thought_mode="required")
+    mcp_off = GameJackMCPServer(default_uri=uri_pub, thought_mode="off")
+    try:
+        # Check tools/list schema across all 3 thought modes
+        def _act_schema(mcp_obj: GameJackMCPServer) -> dict[str, Any]:
+            tools = mcp_obj._tools_list()
+            return next(t["inputSchema"] for t in tools if t["name"] == "gamejack_act")
+
+        sa = _act_schema(mcp_auto)
+        sr = _act_schema(mcp_req)
+        so = _act_schema(mcp_off)
+        assert "thought" in sa["properties"] and "thought" not in sa["required"]
+        assert "thought" in sr["properties"] and "thought" in sr["required"]
+        assert "thought" not in so["properties"]
+
+        # MCP required mode rejects missing/blank thought
+        await mcp_req.handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "gamejack_join", "arguments": {"name": "Bot"}}})
+        await sp.connect(role="spectator", view="public")
+        await sp.recv_frame()
+        f_init = mcp_req.client.last_frame
+        assert f_init is not None and f_init["actions"]
+        first_dir = f_init["actions"][0]["name"]
+
+        miss_t = await mcp_req.handle_request(
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "gamejack_act", "arguments": {"name": first_dir}}}
+        )
+        assert miss_t is not None and miss_t["result"]["isError"] is True
+
+        blank_t = await mcp_req.handle_request(
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "gamejack_act", "arguments": {"name": first_dir, "thought": "   "}}}
+        )
+        assert blank_t is not None and blank_t["result"]["isError"] is True
+
+        ok_t = await mcp_req.handle_request(
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "gamejack_act", "arguments": {"name": first_dir, "thought": "Build corner chain."}}}
+        )
+        assert ok_t is not None and ok_t["result"]["isError"] is False
+        ok_payload = json.loads(ok_t["result"]["content"][0]["text"])
+        assert "thought" not in ok_payload["frame"] and "thoughts" not in ok_payload["frame"]
+
+        sp_f1 = await sp.recv_frame()
+        _assert_schema_valid(sp_f1, "2048_public_thoughts")
+        assert sp_f1.get("thoughts") == {"player_1": "Build corner chain."}
+
+        # MCP off mode strips passed thought and clears stale spectator thought
+        mcp_off.client = mcp_req.client
+        next_dir = ok_payload["frame"]["actions"][0]["name"]
+        ok_off = await mcp_off.handle_request(
+            {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "gamejack_act", "arguments": {"name": next_dir, "thought": "MUST BE STRIPPED"}}}
+        )
+        assert ok_off is not None and ok_off["result"]["isError"] is False
+        sp_f2 = await sp.recv_frame()
+        assert "thoughts" not in sp_f2
+
+        # CLI exposes --thought-mode
+        help_out = subprocess.check_output(
+            [sys.executable, "-m", "gamejack.cli", "mcp", "--help"],
+            text=True,
+        )
+        assert "--thought-mode" in help_out
+        print("[PASS] Thought controls (off/restricted/public, player frame isolation, MCP modes, CLI flag)")
+    finally:
+        await sp.close()
+        await mcp_req.close()
+        await mcp_auto.close()
+        await mcp_off.close()
+        await srv_pub.stop()
+
+
 async def main() -> int:
     test_validate_params_v10()
     await test_single_player_and_client()
@@ -1151,6 +1313,7 @@ async def main() -> int:
     await test_adversarial_regressions()
     await test_game_2048_example()
     await test_mcp_reconnect_and_finished_room_recycle()
+    await test_thought_controls()
     print("ALL v1.0 CORE TESTS PASSED")
     return 0
 

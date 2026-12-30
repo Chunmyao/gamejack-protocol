@@ -11,11 +11,13 @@ PROTOCOL_VERSION = "1.0"
 PROTOCOL_MAJOR = 1
 DEFAULT_MAX_ITEMS = 4096
 MAX_ACTION_ID_LEN = 128
+MAX_THOUGHT_LEN = 2000
 
 ALLOWED_ROLES = frozenset({"player", "spectator"})
 ALLOWED_VIEWS = frozenset({"public", "seat", "omniscient"})
 ALLOWED_URGENCIES = frozenset({"interrupt", "normal", "background"})
 ALLOWED_TRUST = frozenset({"system", "player"})
+ALLOWED_THOUGHT_EXPOSURE = frozenset({"off", "restricted", "public"})
 ALLOWED_ERROR_CODES = frozenset(
     {"stale_frame", "illegal_action", "invalid_params", "not_your_turn", "seat_invalid"}
 )

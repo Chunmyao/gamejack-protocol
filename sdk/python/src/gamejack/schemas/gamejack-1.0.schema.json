@@ -55,7 +55,8 @@
       "properties": {
         "error_recovery": { "$ref": "#/$defs/error_recovery_mode" },
         "reset": { "type": "boolean" },
-        "http_data": { "type": "boolean" }
+        "http_data": { "type": "boolean" },
+        "thoughts": { "type": "boolean" }
       }
     },
     "join": {
@@ -248,8 +249,25 @@
         "actions": {
           "type": "array",
           "items": { "$ref": "#/$defs/action_spec" }
+        },
+        "thoughts": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "maxLength": 2000 }
         }
       },
+      "allOf": [
+        {
+          "if": {
+            "not": {
+              "properties": { "role": { "const": "spectator" } },
+              "required": ["role"]
+            }
+          },
+          "then": {
+            "not": { "required": ["thoughts"] }
+          }
+        }
+      ],
       "not": {
         "anyOf": [
           { "required": ["seed"] },
@@ -269,7 +287,8 @@
         "id": { "type": "string", "minLength": 1 },
         "seq": { "type": "integer", "minimum": 0 },
         "name": { "type": "string", "minLength": 1 },
-        "params": { "type": "object", "default": {} }
+        "params": { "type": "object", "default": {} },
+        "thought": { "type": "string", "maxLength": 2000 }
       }
     },
     "ack": {

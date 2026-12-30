@@ -87,6 +87,7 @@ class Game2048(GameAdapter):
     allow_reset = True
     http_data = True
     allow_debug = False
+    expose_thoughts = "public"
 
     def __init__(self, goal: int = 2048, size: int = 4) -> None:
         super().__init__()

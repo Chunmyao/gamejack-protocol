@@ -43,8 +43,14 @@ def _cmd_check(argv: list[str]) -> int:
 def _cmd_mcp(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="gj mcp", description="Start the stdio MCP bridge for a GJ v1.0 server.")
     parser.add_argument("--uri", default="ws://127.0.0.1:8765", help="Default WebSocket URI (default: ws://127.0.0.1:8765)")
+    parser.add_argument(
+        "--thought-mode",
+        choices=["auto", "required", "off"],
+        default="auto",
+        help="Control optional action.thought submission: auto (agent decides), required (force on), off (hide & drop).",
+    )
     args = parser.parse_args(argv)
-    return run_stdio(default_uri=args.uri)
+    return run_stdio(default_uri=args.uri, thought_mode=args.thought_mode)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -65,7 +65,8 @@
 - `state` 为开放的游戏层对象（除禁止的 `state.seed`、`state.thought` 外不设协议保留键）。
 - `events[]` 每项必填 `text`；可选 `urgency`（`"interrupt" | "normal" | "background"`，默认 `"normal"`）、`trust`（`"system" | "player"`，默认 `"system"`；为 `"player"` 时 **MUST** 附 `from`）、`data`。
 - `actions[]` 每项必填 `name`；可选 `params`（默认 `{}`，`object` **MUST** 仅用 `properties`，`enum` **MUST** 提供非空去重标量 `values`）、`label`、`description`、`destructive`（默认 `false`）。
-- 实时帧 **MUST NOT** 包含 `frame.seed`、`state.seed`、`thought`、`token` 或顶层 `rules`。（深层业务键如 `state.inventory[0].seed` 允许存在。）
+- 实时玩家帧（`role` 省略或为 `"player"`）**MUST NOT** 包含 `frame.seed`、`state.seed`、`thought`、`thoughts`、`token` 或顶层 `rules`。（深层业务键如 `state.inventory[0].seed` 允许存在。）
+- 观战帧（`role: "spectator"`）在服务端开启时（`capabilities.thoughts: true`）**MAY** 携带可选 `thoughts`（`seat -> string` 映射）。
 
 ### 1.3 `action` / `ack` / `error`
 
@@ -77,6 +78,7 @@
 ```
 
 - `action` **MUST NOT** 包含未知字段；已认证 WS 连接 **MAY** 省略 `token`（显式传错 **MUST** 返回 `seat_invalid`）。
+- `action` **MAY** 携带可选 `thought`（`string`，`maxLength: 2000`），供观战席与回放展示推理过程。服务端按策略决定是否开放展示（默认关闭；开启时 **SHOULD** 在 `joined` 中声明 `capabilities.thoughts: true`），且 **MUST NOT** 将 `thought` 或 `thoughts` 下发至任何玩家帧。
 - 服务端 **SHOULD** 先发 `ack`，再广播新 `frame`。
 - **幂等语义**：在当前对局每座位的有界保留窗口内（`reset` 时清空），服务端 **MUST** 缓存绑定 `(seq, name, params)` 摘要的成功回执（`ok: true`）。窗口内同 `(id, seq, name, params)` 重试 **MUST** 返回 `duplicate: true` 且不重复执行、不推新帧；同 `id` 换载荷 **MUST** 返回 `invalid_params`。失败回执 **SHOULD NOT** 缓存，以允许 `stale_frame` 等瞬态错误原 `id` 重试。
 - 局内 `ack.code` **MUST** 严格限定为 5 个：`stale_frame`、`illegal_action`、`invalid_params`、`not_your_turn`、`seat_invalid`。

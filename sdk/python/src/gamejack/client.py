@@ -131,6 +131,7 @@ class GameJackClient:
         *,
         action_id: str | None = None,
         seq: int | None = None,
+        thought: str | None = None,
         include_token: bool = False,
         timeout: float = 5.0,
     ) -> dict[str, Any]:
@@ -143,6 +144,8 @@ class GameJackClient:
         }
         if params:
             payload["params"] = params
+        if thought is not None:
+            payload["thought"] = thought
         if include_token and self.token:
             payload["token"] = self.token
         await self._ws.send(json.dumps(payload))
