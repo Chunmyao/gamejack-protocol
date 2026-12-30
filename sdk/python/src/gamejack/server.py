@@ -230,6 +230,8 @@ class GameJackServer:
         allow_debug: bool | None = None,
         debug_token: str | None = None,
         expose_thoughts: str | None = None,
+        max_thought_len: int | None = MAX_THOUGHT_LEN,
+        max_intent_len: int | None = MAX_INTENT_LEN,
         disconnect_timeout: float | None = 60.0,
         max_spectators: int = 32,
         send_timeout: float = 2.0,
@@ -245,6 +247,10 @@ class GameJackServer:
             raise ValueError(
                 f"Invalid expose_thoughts {thought_mode!r}; expected one of {sorted(ALLOWED_THOUGHT_EXPOSURE)}."
             )
+        if max_thought_len is not None and (isinstance(max_thought_len, bool) or not isinstance(max_thought_len, int) or max_thought_len < 0):
+            raise ValueError("max_thought_len must be None or a non-negative integer.")
+        if max_intent_len is not None and (isinstance(max_intent_len, bool) or not isinstance(max_intent_len, int) or max_intent_len < 0):
+            raise ValueError("max_intent_len must be None or a non-negative integer.")
         if disconnect_timeout is not None and (
             isinstance(disconnect_timeout, bool)
             or not isinstance(disconnect_timeout, (int, float))
@@ -268,6 +274,8 @@ class GameJackServer:
         self.allow_debug = bool(game_cls.allow_debug) if allow_debug is None else allow_debug
         self.debug_token = debug_token
         self.expose_thoughts = thought_mode
+        self.max_thought_len = max_thought_len
+        self.max_intent_len = max_intent_len
         self.disconnect_timeout = float(disconnect_timeout) if disconnect_timeout is not None else None
         self.max_spectators = max_spectators
         self.send_timeout = send_timeout
@@ -1005,7 +1013,10 @@ class GameJackServer:
                         continue
                     if "thought" in msg:
                         raw_thought = msg["thought"]
-                        if not isinstance(raw_thought, str) or len(raw_thought) > MAX_THOUGHT_LEN:
+                        if not isinstance(raw_thought, str) or (
+                            self.max_thought_len is not None and len(raw_thought) > self.max_thought_len
+                        ):
+                            limit_msg = f" (<= {self.max_thought_len} chars)" if self.max_thought_len is not None else ""
                             await self._send_json(
                                 ws,
                                 {
@@ -1013,13 +1024,16 @@ class GameJackServer:
                                     "id": aid,
                                     "ok": False,
                                     "code": "invalid_params",
-                                    "message": f"Field 'thought' must be a string (<= {MAX_THOUGHT_LEN} chars).",
+                                    "message": f"Field 'thought' must be a string{limit_msg}.",
                                 },
                             )
                             continue
                     if "intent" in msg:
                         raw_intent = msg["intent"]
-                        if not isinstance(raw_intent, str) or len(raw_intent) > MAX_INTENT_LEN:
+                        if not isinstance(raw_intent, str) or (
+                            self.max_intent_len is not None and len(raw_intent) > self.max_intent_len
+                        ):
+                            limit_msg = f" (<= {self.max_intent_len} chars)" if self.max_intent_len is not None else ""
                             await self._send_json(
                                 ws,
                                 {
@@ -1027,7 +1041,7 @@ class GameJackServer:
                                     "id": aid,
                                     "ok": False,
                                     "code": "invalid_params",
-                                    "message": f"Field 'intent' must be a string (<= {MAX_INTENT_LEN} chars).",
+                                    "message": f"Field 'intent' must be a string{limit_msg}.",
                                 },
                             )
                             continue

@@ -78,7 +78,7 @@
 ```
 
 - `action` **MUST NOT** 包含未知字段；已认证 WS 连接 **MAY** 省略 `token`（显式传错 **MUST** 返回 `seat_invalid`）。
-- `action` **MAY** 携带可选 `thought`（`string`，`maxLength: 2000`）与可选 `intent`（`string`，`maxLength: 120`），供观战席与回放展示推理过程与短意图标签。服务端按策略决定是否开放展示（默认关闭；开启时 **SHOULD** 在 `joined` 中声明 `capabilities.thoughts: true`），且 **MUST NOT** 将 `thought`、`thoughts`、顶层 `intent` 或 `intents` 下发至任何玩家帧。
+- `action` **MAY** 携带可选 `thought`（`string`）与可选 `intent`（`string`），供观战席与回放展示推理过程与短意图标签。服务端 **MAY** 实施可配置的长度上限（超限返回 `invalid_params`），按策略决定是否开放展示（默认关闭；开启时 **SHOULD** 在 `joined` 中声明 `capabilities.thoughts: true`），且 **MUST NOT** 将 `thought`、`thoughts`、顶层 `intent` 或 `intents` 下发至任何玩家帧。
 - 服务端 **SHOULD** 先发 `ack`，再广播新 `frame`。
 - **幂等语义**：在当前对局每座位的有界保留窗口内（`reset` 时清空），服务端 **MUST** 缓存绑定 `(seq, name, params)` 摘要的成功回执（`ok: true`）。窗口内同 `(id, seq, name, params)` 重试 **MUST** 返回 `duplicate: true` 且不重复执行、不推新帧；同 `id` 换载荷 **MUST** 返回 `invalid_params`。失败回执 **SHOULD NOT** 缓存，以允许 `stale_frame` 等瞬态错误原 `id` 重试。
 - 局内 `ack.code` **MUST** 严格限定为 5 个：`stale_frame`、`illegal_action`、`invalid_params`、`not_your_turn`、`seat_invalid`。

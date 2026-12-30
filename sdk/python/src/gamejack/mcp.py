@@ -166,7 +166,7 @@ class GameJackMCPServer:
                     }
                     schema["properties"]["intent"] = {
                         "type": "string",
-                        "description": "Optional short intent label (<= 120 chars) for spectators/replays (never sent to players).",
+                        "description": "Optional short intent label for spectators/replays (never sent to players).",
                     }
                 elif self.thought_mode == "required":
                     schema["properties"]["thought"] = {
@@ -175,7 +175,7 @@ class GameJackMCPServer:
                     }
                     schema["properties"]["intent"] = {
                         "type": "string",
-                        "description": "Optional short intent label (<= 120 chars) for spectators/replays (never sent to players).",
+                        "description": "Optional short intent label for spectators/replays (never sent to players).",
                     }
                     schema["required"] = ["name", "thought"]
                 break

@@ -1516,11 +1516,50 @@ async def test_crash_recovery_intent_and_spectator_sync() -> None:
         assert ei_frame["state"]["enemy"]["intent"] == "attack_12"
         sp_ei_f = await sp_ei.recv_frame()
         assert "intents" not in sp_ei_f and "thoughts" not in sp_ei_f
-        print("[PASS] Cross-process MCP session recovery, disconnect_timeout recycle, optional intent, spectator sync")
     finally:
         await mcp_off.close()
         await sp_ei.close()
         await srv_ei.stop()
+
+    # 3. Configurable max_thought_len / max_intent_len (custom bounds & None unlimited)
+    srv_lim = create_server(Game2048, port=0, max_thought_len=10, max_intent_len=5)
+    await srv_lim.start()
+    c_lim = GameJackClient(f"ws://127.0.0.1:{srv_lim.bound_port}")
+    try:
+        await c_lim.connect(name="Lim")
+        fl0 = await c_lim.recv_frame()
+        d_lim = fl0["actions"][0]["name"]
+        assert (await c_lim.act(d_lim, thought="x" * 11))["code"] == "invalid_params"
+        assert (await c_lim.act(d_lim, intent="y" * 6))["code"] == "invalid_params"
+        assert (await c_lim.act(d_lim, thought="x" * 10, intent="y" * 5))["ok"] is True
+        await c_lim.recv_frame()
+    finally:
+        await c_lim.close()
+        await srv_lim.stop()
+
+    srv_unl = create_server(Game2048, port=0, max_thought_len=None, max_intent_len=None)
+    await srv_unl.start()
+    uri_unl = f"ws://127.0.0.1:{srv_unl.bound_port}"
+    c_unl = GameJackClient(uri_unl)
+    sp_unl = GameJackClient(uri_unl)
+    try:
+        await c_unl.connect(name="Unl")
+        fu0 = await c_unl.recv_frame()
+        await sp_unl.connect(role="spectator", view="public")
+        await sp_unl.recv_frame()
+        long_t = "t" * 2500
+        long_i = "i" * 200
+        assert (await c_unl.act(fu0["actions"][0]["name"], thought=long_t, intent=long_i))["ok"] is True
+        await c_unl.recv_frame()
+        sp_uf = await sp_unl.recv_frame()
+        _assert_schema_valid(sp_uf, "unlimited_thought_intent")
+        assert sp_uf["thoughts"]["player_1"] == long_t
+        assert sp_uf["intents"]["player_1"] == long_i
+        print("[PASS] Cross-process MCP session recovery, disconnect_timeout recycle, optional intent, spectator sync, configurable len")
+    finally:
+        await c_unl.close()
+        await sp_unl.close()
+        await srv_unl.stop()
 
 
 async def main() -> int:

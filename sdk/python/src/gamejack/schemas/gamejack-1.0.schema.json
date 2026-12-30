@@ -252,11 +252,11 @@
         },
         "thoughts": {
           "type": "object",
-          "additionalProperties": { "type": "string", "maxLength": 2000 }
+          "additionalProperties": { "type": "string" }
         },
         "intents": {
           "type": "object",
-          "additionalProperties": { "type": "string", "maxLength": 120 }
+          "additionalProperties": { "type": "string" }
         }
       },
       "allOf": [
@@ -298,8 +298,8 @@
         "seq": { "type": "integer", "minimum": 0 },
         "name": { "type": "string", "minLength": 1 },
         "params": { "type": "object", "default": {} },
-        "thought": { "type": "string", "maxLength": 2000 },
-        "intent": { "type": "string", "maxLength": 120 }
+        "thought": { "type": "string" },
+        "intent": { "type": "string" }
       }
     },
     "ack": {
