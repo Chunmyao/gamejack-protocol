@@ -273,7 +273,7 @@
     "action": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "token", "id", "seq", "name"],
+      "required": ["type", "id", "seq", "name"],
       "properties": {
         "type": { "const": "action" },
         "token": { "type": "string", "minLength": 1 },
@@ -319,7 +319,7 @@
     "sync": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "token"],
+      "required": ["type"],
       "properties": {
         "type": { "const": "sync" },
         "token": { "type": "string", "minLength": 1 },
@@ -329,7 +329,7 @@
     "reset": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "token"],
+      "required": ["type"],
       "properties": {
         "type": { "const": "reset" },
         "token": { "type": "string", "minLength": 1 },

@@ -157,10 +157,11 @@ WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再�
 #### `action`
 
 ```json
-{ "type": "action", "token": "tok_a1b2c3", "id": "act_001", "seq": 12, "name": "pass" }
+{ "type": "action", "id": "act_001", "seq": 12, "name": "pass" }
 ```
 
 - `action` **MUST NOT** 包含未知字段（`additionalProperties: false`）。
+- 在已通过 `join` 认证的 WebSocket 连接上，`token` **MAY** 省略（服务端沿用当前连接绑定的座位）；若显式携带 `token` 且与当前座位不匹配，服务端 **MUST** 拒绝并返回 `ack`（`ok: false`, `code: "seat_invalid"`）。无状态代理/HTTP 网关场景可显式携带 `token`。
 
 #### `ack`
 
@@ -199,13 +200,13 @@ WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再�
 
 ### 2.2 可选扩展消息（2 条，MAY）
 
-- **`sync`**：按需拉取最新帧（支持可选 `full_grid: true` 强制返回全量网格）。
+- **`sync`**：按需拉取最新帧（支持可选 `full_grid: true` 强制返回全量网格；`token` 在已认证 WS 连接上可省略）。
   ```json
-  { "type": "sync", "token": "tok_a1b2c3", "full_grid": true }
+  { "type": "sync", "full_grid": true }
   ```
-- **`reset`**：请求开新局 / 读档（多局评测与回归使用；正式对局默认关闭并拒绝）。
+- **`reset`**：请求开新局 / 读档（多局评测与回归使用；正式对局默认关闭并拒绝；`token` 在已认证 WS 连接上可省略）。
   ```json
-  { "type": "reset", "token": "tok_a1b2c3", "seed": 42 }
+  { "type": "reset", "seed": 42 }
   ```
 
 ### 2.3 缺省值表
@@ -222,6 +223,7 @@ WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再�
 | `events[].trust` | `"system"` |
 | `actions[].destructive` | `false` |
 | `actions[].params` / `action.params` | `{}` |
+| `action.token` / `sync.token` / `reset.token` | 沿用当前已认证 WS 连接绑定的座位（显式传错回 `seat_invalid`） |
 
 ---
 
