@@ -1,24 +1,26 @@
-# RFC: GameJack (GJ) v1.0 Draft — 一页纸极简核心与双面分离
+English | [简体中文](RFC-1.0.zh-CN.md)
 
-- **Status**: Draft（`v1` 分支字段草案，未定稿）
-- **Target Version**: `1.0`（发包版本 `1.0.0-alpha.1`；破坏性命名重构，不影响 `main` 分支 `v0.4`）
+# RFC: GameJack (GJ) v1.0 Draft — One-Page Core & Dual-Plane Split
+
+- **Status**: Draft (unfinalized `v1` branch specification)
+- **Target Version**: `1.0` (package version `1.0.0-alpha.1`; breaking rename refactor, independent of `v0.4` on `main`)
 - **JSON Schema**: [`gamejack-1.0.schema.json`](gamejack-1.0.schema.json)
-- **Static Fixtures**: [`../conformance/fixtures/`](../conformance/fixtures/)（校验：`python conformance/test_schema.py`）
-- **通信模型**：基于 WebSocket 的状态推帧与指令回执协议（Push-Frame + Command/Ack），辅以可选同端口 HTTP 数据面。
-- **规范性用语**：**MUST**、**MUST NOT**、**SHOULD**、**SHOULD NOT**、**MAY** 按 RFC 2119 解释。
+- **Static Fixtures**: [`../conformance/fixtures/`](../conformance/fixtures/) (verify with `python conformance/test_schema.py`)
+- **Transport Model**: WebSocket push-frame + command/ack control plane, paired with an optional same-port HTTP data plane.
+- **Normative Language**: The key words **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT**, and **MAY** are to be interpreted as described in RFC 2119.
 
 ---
 
-## 1. WebSocket 控制面（6 条核心消息）
+## 1. WebSocket Control Plane (6 Core Messages)
 
-| 消息 | 方向 | 必填字段 | 可选字段（缺省即不传） |
+| Message | Direction | Required Fields | Optional Fields (omit when default) |
 | :--- | :--- | :--- | :--- |
-| **`join`** | 客 → 服 | `type`, `v` | `name`, `token`, `role` (`player`\|`spectator`), `view` (`public`\|`seat`\|`omniscient`), `seat` |
-| **`joined`** | 服 → 客 | `type`, `v`（玩家另必填 `seat`, `token`） | `game`, `role`, `view`, `rules`（只发一次）, `capabilities` (`error_recovery`, `reset`, `http_data`) |
-| **`frame`** | 服 → 客 | `type`, `seq`, `state`, `actions` | `v`, `phase`（默认 `"playing"`）, `self` (`private`, `public`, `seat`), `events`, `role`, `view` |
-| **`action`** | 客 → 服 | `type`, `id`, `seq`, `name` | `params`（默认 `{}`）, `token`（已认证 WS 可省） |
-| **`ack`** | 服 → 客 | `type`, `id`, `ok`（`ok=false` 必填 `code`） | `seq`（结算帧号）, `message`, `duplicate`, `actions`（`legal_list` 纠错） |
-| **`error`** | 服 → 客 | `type`, `code` | `message` |
+| **`join`** | Client -> Server | `type`, `v` | `name`, `token`, `role` (`player`\|`spectator`), `view` (`public`\|`seat`\|`omniscient`), `seat` |
+| **`joined`** | Server -> Client | `type`, `v` (players also require `seat`, `token`) | `game`, `role`, `view`, `rules` (sent once), `capabilities` (`error_recovery`, `reset`, `http_data`) |
+| **`frame`** | Server -> Client | `type`, `seq`, `state`, `actions` | `v`, `phase` (default `"playing"`), `self` (`private`, `public`, `seat`), `events`, `role`, `view` |
+| **`action`** | Client -> Server | `type`, `id`, `seq`, `name` | `params` (default `{}`), `token` (optional on authenticated WS) |
+| **`ack`** | Server -> Client | `type`, `id`, `ok` (`code` required when `ok=false`) | `seq` (settled sequence), `message`, `duplicate`, `actions` (`legal_list` recovery) |
+| **`error`** | Server -> Client | `type`, `code` | `message` |
 
 ### 1.1 `join` / `joined`
 
@@ -38,14 +40,14 @@
 }
 ```
 
-- 旁观（`role: "spectator"`）与视角（`view: "public" | "seat" | "omniscient"`）均为 **MAY**：
-  - 不开放观战返回 `error`（`code: "spectator_disabled"`）。
-  - 跟看指定座位（`view: "seat"`）**MUST** 提供 `seat` 与有效 `token`，只读镜像推帧且**不得踢掉原在线玩家**。
-  - 全知视角（`view: "omniscient"`）默认关闭；未授权返回 `spectator_view_denied` 或降级为 `"public"`。
+- Spectating (`role: "spectator"`) and view modes (`view: "public" | "seat" | "omniscient"`) are optional (**MAY**):
+  - When spectating is disabled, the server **MUST** reject with `error` (`code: "spectator_disabled"`).
+  - Seat-follow spectators (`view: "seat"`) **MUST** provide both `seat` and a valid `token`, receive read-only mirrored frames (`actions: []`), and **MUST NOT** disconnect the active player on that seat.
+  - Omniscient spectating (`view: "omniscient"`) **MUST** be disabled by default; unauthorized requests **MUST** return `spectator_view_denied` or downgrade to `"public"`.
 
 ### 1.2 `frame`
 
-极简合法帧仅需 4 个字段：
+A minimal valid frame requires only 4 fields:
 
 ```json
 {
@@ -56,11 +58,11 @@
 }
 ```
 
-- `phase` 为开放字符串（缺省 `"playing"`；终局为 `"finished"`）；客户端 **MUST** 仅以 `actions` 是否为空判断可否操作（兼容假标题页等 Meta 游戏）。
-- `state` 为开放的游戏层对象（不定义协议保留键，仅禁止 `seed`）。
-- `events[]` 每项必填 `text`；可选 `urgency`（`"interrupt" | "normal" | "background"`，默认 `"normal"`）、`trust`（`"system" | "player"`，默认 `"system"`；为 `"player"` 时 **MUST** 附 `from`）、`data`。
-- `actions[]` 每项必填 `name`；可选 `params`（默认 `{}`，`object` 仅用 `properties`）、`label`、`description`、`destructive`（默认 `false`）。
-- `frame` **MUST NOT** 在任意嵌套层级包含 `seed` 或 `thought`，也 **MUST NOT** 重复顶层 `rules`。
+- `phase` is an open string (default `"playing"`; terminal state `"finished"`). Clients **MUST** determine playability solely from whether `actions` is non-empty (supporting meta-games such as fake title screens).
+- `state` is an open game-layer object with no protocol-reserved keys other than the forbidden `seed`.
+- Each item in `events[]` requires `text`; optional fields are `urgency` (`"interrupt" | "normal" | "background"`, default `"normal"`), `trust` (`"system" | "player"`, default `"system"`; when `"player"`, `from` **MUST** be present), and `data`.
+- Each item in `actions[]` requires `name`; optional fields are `params` (default `{}`; `object` specs **MUST** use `properties`), `label`, `description`, and `destructive` (default `false`).
+- A live `frame` **MUST NOT** contain `seed` or `thought` at any nesting depth, and **MUST NOT** repeat top-level `rules`.
 
 ### 1.3 `action` / `ack` / `error`
 
@@ -71,33 +73,37 @@
 { "type": "error", "code": "version_mismatch", "message": "Server supports 1.0, got 99.0" }
 ```
 
-- `action` **MUST NOT** 包含未知字段；已认证 WS 连接可省略 `token`（显式传错返回 `seat_invalid`）。
-- 服务端 **SHOULD** 先发 `ack`，再广播新 `frame`；重复 `id` **MUST** 仅执行一次并回 `duplicate: true`。
-- 局内 `ack.code` 严格限定为 5 个：`stale_frame`、`illegal_action`、`invalid_params`、`not_your_turn`、`seat_invalid`。
+- `action` **MUST NOT** contain unknown fields; an authenticated WebSocket connection **MAY** omit `token` (an explicitly mismatched `token` **MUST** fail with `seat_invalid`).
+- Servers **SHOULD** send `ack` before broadcasting the resulting `frame`; duplicate `id` values **MUST** execute at most once and return `duplicate: true` without pushing a new frame.
+- In-game `ack.code` values **MUST** be one of the 5 codes: `stale_frame`, `illegal_action`, `invalid_params`, `not_your_turn`, `seat_invalid`.
 
 ---
 
-## 2. 可选控制消息（2 条，MAY）
+## 2. Optional Control Messages (2 Messages, MAY)
 
-- **`sync`**：`{ "type": "sync" }`（按需拉取最新帧，不涨 `seq`；可选 `token`）
-- **`reset`**：`{ "type": "reset", "seed": 42 }`（重开/读档，默认关闭；可选 `token`、`seed`）
+- **`sync`**: `{ "type": "sync" }` — fetches the latest snapshot frame without advancing `seq` (optional `token`).
+- **`reset`**: `{ "type": "reset", "seed": 42 }` — restarts or reloads the match; disabled by default (optional `token`, `seed`).
 
 ---
 
-## 3. 同端口 HTTP 数据面（可选，MAY）
+## 3. Same-Port HTTP Data Plane (Optional, MAY)
 
-冷数据查询、多模态素材、赛后回放与可选本地调试后门走同端口标准 HTTP，不扩大 WS 控制面：
+Cold queries, binary assets, post-match replays, and optional local debug injection run over standard HTTP on the same port instead of enlarging the WebSocket control plane:
 
-- `GET /assets/<id>`：当前帧可见二进制素材（`frame` 内仅放相对路径与 `alt`，**MUST NOT** 内联 Base64）。
-- `GET /query/<topic>`：按需查询大对象（科技树、背包详情等）。
-- `GET /replay`：仅在 `frame.phase == "finished"` 且显式启用时返回赛后回放 JSON。
-- `POST /debug/state`（默认关闭，**MAY**）：本地自动化测试 / 复现场景专用的状态注入接口（如设置血量、跳关、给物品）；注入成功后服务端推进 `seq` 并广播最新帧。**MUST** 使用独立 `debug_token`（`Authorization: Bearer <debug_token>`），普通玩家/观战 `token` **MUST** 返回 `403`，且绝不暴露在 WS 控制面中。
+- `GET /assets/<id>`: Binary asset visible to the current seat (`frame` carries only relative paths and `alt`, and **MUST NOT** inline Base64 data).
+- `GET /query/<topic>`: On-demand query for large structured data (tech trees, inventory details, etc.).
+- `GET /replay`: Post-match replay JSON, available only when explicitly enabled and `phase == "finished"`.
+- `POST /debug/state` (disabled by default, **MAY**): Local test/repro state-injection endpoint (e.g., setting HP, skipping stages, granting items). On success, the server advances `seq` and broadcasts updated frames. It **MUST** require an independent `debug_token` via `Authorization: Bearer <debug_token>`, **MUST** reject player/spectator tokens with HTTP `403`, and **MUST NOT** be exposed in the WebSocket control plane.
 
-**强制安全不变量（MUST）**：仅回环监听；仅认 `Authorization: Bearer <token>`（禁 URL `?token=`）；默认无 CORS + 回环 `Host` 校验；与 WS 共享座位可见性白名单（越权 `403`，超限 `413`）。
+**Security Invariants**: Implementations enabling the HTTP data plane:
+- **MUST** bind to a loopback interface by default and validate that `Host` is a loopback address.
+- **MUST** authenticate exclusively via `Authorization: Bearer <token>` and **MUST NOT** accept tokens in URL query parameters (reject `?token=` with HTTP `403`).
+- **MUST NOT** emit `Access-Control-Allow-Origin` headers by default.
+- **MUST** share the WebSocket per-seat visibility whitelist, returning HTTP `403` on unauthorized access and HTTP `413` when payloads exceed configured limits.
 
 ---
 
 ## 4. Non-Goals
 
-- 特定游戏品类扩展（步进时钟、过场原因、瓦片网格差分、危险区域等）全部留在开放 `state` 与 [`adapter-guide.md`](adapter-guide.md)，不进核心 Schema。
-- 不在控制面引入 `register/unregister` 增量动作增删；`frame.actions` 保持每帧整表自洽。
+- Genre-specific extensions (step-gated clocks, transition reasons, tile grid diffs, hazard timers, etc.) stay inside the open `state` object and [`adapter-guide.md`](adapter-guide.md), outside the core Schema.
+- The control plane does not support incremental `register`/`unregister` action mutation; `frame.actions` remains self-contained on every frame.

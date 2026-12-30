@@ -1,70 +1,74 @@
+English | [简体中文](README.zh-CN.md)
+
 # GameJack (GJ) v1.0 Draft
 
 > [!IMPORTANT]
-> **命名与免责声明**：本项目（开源仓库 `gamejack-protocol`）为**非视觉、语义原生游戏外设协议**，与德国 Engelmann Software 旗下的 GameJack 光驱/镜像软件**无任何关联**。
+> **Naming & Non-Affiliation**: This project (`gamejack-protocol`) is a **non-visual, semantic-native game peripheral protocol**. It is **not affiliated** with the GameJack disc-imaging software by Engelmann Software.
 
 > [!NOTE]
-> **当前分支状态**：`v1` 为重构中的 **v1.0 (`1.0.0-alpha.1`) 草案**（未定稿，独立于 `main` 分支的 `v0.4`）。
+> **Branch Status**: `v1` holds the unfinalized **v1.0 (`1.0.0-alpha.1`) draft**, independent of `v0.4` on `main`.
 
-**GameJack（GJ）** 是一个面向游戏与步进交互环境的**非视觉、语义原生（Semantic-Native）通用外设协议**：以 **WebSocket 控制面**（6 条核心消息：推帧 + 指令回执）为主，辅以可选**同端口 HTTP 数据面**（`/health`、`/assets/<id>`、`/query/<topic>`、`/replay`、可选 `POST /debug/state`）。
+**GameJack (GJ)** is a **non-visual, semantic-native peripheral protocol** for games and step-driven interactive environments: a **WebSocket control plane** (6 core messages: push-frame + command/ack) paired with an optional **same-port HTTP data plane** (`/health`, `/assets/<id>`, `/query/<topic>`, `/replay`, and optional `POST /debug/state`).
 
 ---
 
-## 仓库结构
+## Repository Layout
 
 ```text
 gamejack-protocol/
 ├── spec/
-│   ├── RFC-1.0.md                  # 一页纸核心规范
-│   ├── gamejack-1.0.schema.json    # 唯一真相源（Draft 2020-12）
-│   └── adapter-guide.md            # 各品类 state / actions 建模指南
+│   ├── RFC-1.0.md                  # One-page core specification (English)
+│   ├── RFC-1.0.zh-CN.md            # One-page core specification (Simplified Chinese)
+│   ├── gamejack-1.0.schema.json    # Single source of truth (Draft 2020-12)
+│   ├── adapter-guide.md            # Genre modeling & engine adapter guide (English)
+│   └── adapter-guide.zh-CN.md      # Genre modeling & engine adapter guide (Simplified Chinese)
 ├── conformance/
-│   ├── fixtures/                   # 语言无关的 valid/ & invalid/ JSON 样本
-│   ├── test_schema.py              # Schema 样本与 SDK 副本一致性校验
-│   └── test_core.py                # 端到端参考实现、MCP 与 CLI 测试
+│   ├── fixtures/                   # Language-agnostic valid/ & invalid/ JSON fixtures
+│   ├── test_schema.py              # Fixture validation & SDK schema parity check
+│   └── test_core.py                # End-to-end server, HTTP, MCP, and CLI tests
 ├── sdk/
-│   └── python/                     # 可安装 `gamejack` Python SDK（src/ 布局）
-│       ├── pyproject.toml          # websockets>=14.0；内置 Schema
+│   └── python/                     # Installable `gamejack` Python SDK (`src/` layout)
+│       ├── pyproject.toml          # websockets>=14.0; bundles schema
 │       └── src/gamejack/
-│           ├── protocol.py         # 常量、参数校验、帧归一化
-│           ├── adapter.py          # GameAdapter 基类
-│           ├── server.py           # 同端口 WS + HTTP 参考服务端
-│           ├── client.py           # 异步 WS + HTTP 客户端（支持 async with）
-│           ├── check.py            # 黑盒一致性检查器（含 Schema 校验）
-│           ├── mcp.py              # 薄 v1.0 stdio MCP Bridge（5 工具）
+│           ├── protocol.py         # Constants, param validation, frame normalization
+│           ├── adapter.py          # GameAdapter base class
+│           ├── server.py           # Same-port WS + HTTP reference server
+│           ├── client.py           # Async WS + HTTP client (`async with` supported)
+│           ├── check.py            # Black-box conformance checker (with schema validation)
+│           ├── mcp.py              # Thin v1.0 stdio MCP bridge (5 tools)
 │           └── cli.py              # `gj check` / `gj mcp`
 └── examples/
-    ├── guess.py                    # 单人极简示例
-    └── mini_poker.py               # 双人暗牌 + HTTP 数据面示例
+    ├── guess.py                    # Minimal single-player example
+    └── mini_poker.py               # Minimal 2-player hidden-card + HTTP data-plane example
 ```
 
 ---
 
-## 快速开始
+## Quick Start
 
 ```bash
-# 安装 Python SDK 与开发校验依赖
+# Install the Python SDK with dev validation dependencies
 python -m pip install -e "./sdk/python[dev]"
 
-# 运行 Schema 样本 + 一致性测试
+# Run schema fixtures and end-to-end conformance tests
 python conformance/test_schema.py
 python conformance/test_core.py
 
-# 启动示例游戏
+# Run an example server
 python examples/guess.py
 
-# 黑盒验收任意实现的服务端（语言无关）
+# Black-box check any server implementation (language-agnostic)
 gj check ws://127.0.0.1:8765 --players 1
 
-# 启动 stdio MCP Bridge 接入任意 MCP Agent
+# Start the stdio MCP bridge for any MCP-compatible agent
 gj mcp --uri ws://127.0.0.1:8765
 ```
 
 ---
 
-## 规范要点
+## Protocol Summary
 
-- **核心规范**：见 [spec/RFC-1.0.md](spec/RFC-1.0.md) 与 [spec/gamejack-1.0.schema.json](spec/gamejack-1.0.schema.json)。
-- **6 条 WS 核心消息**：`join`、`joined`、`frame`、`action`、`ack`、`error`（另有可选 `sync`、`reset`）。
-- **5 个局内错误码**：`stale_frame`、`illegal_action`、`invalid_params`、`not_your_turn`、`seat_invalid`。
-- **安全不变量**：默认仅回环监听、`Host`/`Origin` 校验、`Authorization: Bearer` 鉴权（禁 `?token=`）、默认无 CORS、座位暗牌隔离、`POST /debug/state` 默认关闭且使用独立 `debug_token`。
+- **Specification**: [spec/RFC-1.0.md](spec/RFC-1.0.md) and [spec/gamejack-1.0.schema.json](spec/gamejack-1.0.schema.json).
+- **6 Core WS Messages**: `join`, `joined`, `frame`, `action`, `ack`, `error` (plus optional `sync`, `reset`).
+- **5 Action Error Codes**: `stale_frame`, `illegal_action`, `invalid_params`, `not_your_turn`, `seat_invalid`.
+- **Security Invariants**: Loopback bind by default, `Host`/`Origin` validation, `Authorization: Bearer` only (query `?token=` rejected), no CORS header by default, hard per-seat hidden-state isolation, and default-off `POST /debug/state` guarded by an independent `debug_token`.
