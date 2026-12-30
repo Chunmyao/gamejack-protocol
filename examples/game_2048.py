@@ -287,10 +287,33 @@ class Game2048(GameAdapter):
         return {"score": self.score, "best_tile": self._best_tile(), "goal": self.goal}
 
 
+async def _force_reset_room(srv: Any) -> dict[str, Any]:
+    """Force-reset the room (clear seats/tokens/thoughts) for local operator recovery."""
+    async with srv._lock:
+        old_conns = list(srv._connections.values())
+        srv._connections.clear()
+        srv._token_to_seat.clear()
+        srv._seat_to_token.clear()
+        srv._ack_cache.clear()
+        srv._last_frames.clear()
+        srv._last_thoughts.clear()
+        srv._last_intents.clear()
+        srv._empty_since = None
+        srv.game = srv._game_cls()
+    for ws in old_conns:
+        try:
+            await asyncio.wait_for(ws.close(code=4001, reason="room_reset"), timeout=1.0)
+        except Exception:
+            pass
+    return {"ok": True, "phase": srv.game.phase}
+
+
 class _QuietHandler(SimpleHTTPRequestHandler):
     api_host: str = "127.0.0.1"
     api_port: int = 8765
     ai_driver: BuiltinAI2048Driver | None = None
+    gj_server: Any = None
+    gj_loop: asyncio.AbstractEventLoop | None = None
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         pass
@@ -395,6 +418,22 @@ class _QuietHandler(SimpleHTTPRequestHandler):
                 return
             self._send_json(200, status)
             return
+        if self.path == "/api/room/reset":
+            if not self._is_loopback_client():
+                self._send_json(403, {"error": "Loopback only."})
+                return
+            if self.ai_driver is not None:
+                self.ai_driver.stop()
+            if self.gj_server is None or self.gj_loop is None:
+                self._send_json(503, {"error": "Room server unavailable."})
+                return
+            try:
+                res = asyncio.run_coroutine_threadsafe(_force_reset_room(self.gj_server), self.gj_loop).result(timeout=5.0)
+            except Exception as exc:
+                self._send_json(500, {"error": f"Reset failed: {exc}"})
+                return
+            self._send_json(200, res)
+            return
         if self.path == "/api/debug/state":
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -413,7 +452,13 @@ class _QuietHandler(SimpleHTTPRequestHandler):
         self.end_headers()
 
 
-def _start_ui_server(host: str, ui_port: int, api_port: int = 8765) -> ThreadingHTTPServer:
+def _start_ui_server(
+    host: str,
+    ui_port: int,
+    api_port: int = 8765,
+    srv: Any = None,
+    loop: asyncio.AbstractEventLoop | None = None,
+) -> ThreadingHTTPServer:
     examples_dir = Path(__file__).resolve().parent
     driver = BuiltinAI2048Driver(f"ws://{host}:{api_port}")
 
@@ -423,6 +468,8 @@ def _start_ui_server(host: str, ui_port: int, api_port: int = 8765) -> Threading
     _BoundHandler.api_host = host
     _BoundHandler.api_port = api_port
     _BoundHandler.ai_driver = driver
+    _BoundHandler.gj_server = srv
+    _BoundHandler.gj_loop = loop
     handler = functools.partial(_BoundHandler, directory=str(examples_dir))
     httpd = ThreadingHTTPServer((host, ui_port), handler)
     httpd._ai_driver = driver  # type: ignore[attr-defined]
@@ -445,7 +492,13 @@ async def _run(args: argparse.Namespace) -> None:
 
     httpd: ThreadingHTTPServer | None = None
     if not args.no_ui:
-        httpd = _start_ui_server(args.host, args.ui_port, api_port=srv.bound_port)
+        httpd = _start_ui_server(
+            args.host,
+            args.ui_port,
+            api_port=srv.bound_port,
+            srv=srv,
+            loop=asyncio.get_running_loop(),
+        )
 
     ws_url = f"ws://{args.host}:{srv.bound_port}"
     print(f"GameJack v1.0 2048 running:")

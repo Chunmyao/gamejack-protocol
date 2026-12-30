@@ -85,6 +85,7 @@
     #connectBtn { min-width: 102px; }
     #syncBtn { min-width: 68px; }
     #resetBtn { min-width: 68px; }
+    #restartRoomBtn { min-width: 96px; }
     #aiBtn { min-width: 104px; }
     #langBtn { min-width: 48px; }
     #statusPill { min-width: 112px; text-align: center; }
@@ -663,6 +664,7 @@
       <button id="connectBtn" class="primary">连接</button>
       <button id="syncBtn" disabled>同步</button>
       <button id="resetBtn" disabled>重开</button>
+      <button id="restartRoomBtn" title="Force reset room & free seat">重置房间</button>
       <button id="aiBtn" class="ai-btn">接入 AI</button>
       <button id="langBtn" class="sm" aria-label="Toggle language">EN</button>
       <span id="gamepadPill" class="status-pill gamepad">手柄已连接</span>
@@ -1012,6 +1014,8 @@
           disconnect: "断开",
           sync: "同步",
           reset: "重开",
+          restartRoom: "重置房间",
+          roomReset: "房间已重置",
           aiBtn: "接入 AI",
           langToggle: "EN",
           gamepadOn: "手柄已连接",
@@ -1112,6 +1116,8 @@
           disconnect: "Disconnect",
           sync: "Sync",
           reset: "Reset",
+          restartRoom: "Reset Room",
+          roomReset: "Room reset",
           aiBtn: "Connect AI",
           langToggle: "中文",
           gamepadOn: "Gamepad Ready",
@@ -1268,6 +1274,7 @@
         $("connectBtn").textContent = (ws || reconnectTimer !== null) ? t.disconnect : t.connect;
         $("syncBtn").textContent = t.sync;
         $("resetBtn").textContent = t.reset;
+        $("restartRoomBtn").textContent = t.restartRoom;
         $("aiBtn").textContent = t.aiBtn;
         $("langBtn").textContent = t.langToggle;
         $("gamepadPill").textContent = t.gamepadOn;
@@ -1924,6 +1931,50 @@ ${JSON.stringify({ type: "join", v: "1.0", role: "spectator", view: "public" })}
       $("connectBtn").addEventListener("click", () => connect(false));
       $("syncBtn").addEventListener("click", () => sendJson({ type: "sync" }));
       $("resetBtn").addEventListener("click", () => { exitReplay(); sendJson({ type: "reset" }); });
+      $("restartRoomBtn").addEventListener("click", async () => {
+        const uri = $("wsUri").value.trim();
+        try {
+          const resp = await fetch("/api/room/reset", { method: "POST" });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) {
+            setStatus(data.error || `HTTP ${resp.status}`, "error", true);
+            return;
+          }
+          saveToken(uri, null);
+          frameHistory = [];
+          thoughtHistory = [];
+          lastThoughtSig = "";
+          lastBoard = Array.from({ length: 4 }, () => [0, 0, 0, 0]);
+          stopReplayTimer();
+          replayMode = false;
+          renderBoard(lastBoard, null, null, false);
+          renderThoughtTimeline();
+          updateReplayControls();
+          $("overlay").classList.remove("show");
+          $("stScore").textContent = "0";
+          $("stBest").textContent = "0";
+          $("stMoves").textContent = "0";
+          $("stSeq").textContent = "0";
+          $("stPhase").textContent = "waiting";
+          $("lastMoveBadge").textContent = "—";
+          if (ws) {
+            userDisconnected = true;
+            clearReconnectTimer();
+            try { ws.close(); } catch {}
+            ws = null;
+            playerToken = null;
+            legalActions.clear();
+            canReset = false;
+            $("connectBtn").textContent = tr().connect;
+            $("seatLabel").textContent = "";
+            updateButtons();
+          }
+          setStatus("roomReset", "connected");
+          if (modal.classList.contains("show")) pollAiStatus();
+        } catch (err) {
+          setStatus(String(err), "error", true);
+        }
+      });
       $("overlayResetBtn").addEventListener("click", () => { exitReplay(); sendJson({ type: "reset" }); });
       $("overlayReplayBtn").addEventListener("click", () => { if (frameHistory.length > 0) showReplayAt(0); else fetchReplay(); });
       $("langBtn").addEventListener("click", () => {
