@@ -302,6 +302,7 @@
     .thought-entry { margin: 0; }
     .thought-entry + .thought-entry { margin-top: 4px; }
     .thought-seat { font-family: var(--mono); color: var(--accent); font-size: 11px; margin-right: 6px; }
+    .thought-intent { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--out-bg); color: var(--out-fg); margin-right: 6px; font-weight: 600; }
 
     .wire-log {
       background: var(--bg);
@@ -496,25 +497,37 @@
         $("overlayResetBtn").disabled = !ws || role !== "player" || !canReset;
       }
 
-      function renderThoughts(thoughts) {
+      function renderThoughts(thoughts, intents) {
         const box = $("thoughtBox");
         box.textContent = "";
-        const entries = thoughts && typeof thoughts === "object"
-          ? Object.entries(thoughts).filter(([, v]) => typeof v === "string" && v.trim())
-          : [];
-        if (entries.length === 0) {
+        const tMap = thoughts && typeof thoughts === "object" ? thoughts : {};
+        const iMap = intents && typeof intents === "object" ? intents : {};
+        const seats = Array.from(new Set([...Object.keys(iMap), ...Object.keys(tMap)]))
+          .filter((seat) => (typeof iMap[seat] === "string" && iMap[seat].trim()) || (typeof tMap[seat] === "string" && tMap[seat].trim()));
+        if (seats.length === 0) {
           box.className = "thought-box empty";
           box.textContent = role === "spectator" ? "Waiting for agent thought…" : "Player view (thoughts hidden).";
           return;
         }
         box.className = "thought-box";
-        for (const [seat, text] of entries) {
+        for (const seat of seats) {
           const line = document.createElement("div");
           line.className = "thought-entry";
           const s = document.createElement("span");
           s.className = "thought-seat";
           s.textContent = seat + ":";
-          line.append(s, document.createTextNode(" " + text));
+          line.append(s);
+          const intentText = typeof iMap[seat] === "string" ? iMap[seat].trim() : "";
+          if (intentText) {
+            const badge = document.createElement("span");
+            badge.className = "thought-intent";
+            badge.textContent = intentText;
+            line.append(badge);
+          }
+          const thoughtText = typeof tMap[seat] === "string" ? tMap[seat] : "";
+          if (thoughtText.trim()) {
+            line.append(document.createTextNode(thoughtText));
+          }
           box.appendChild(line);
         }
       }
@@ -543,7 +556,7 @@
 
         legalActions = new Set((frame.actions || []).map((a) => a.name));
         (frame.events || []).forEach((ev) => appendEvent(currentSeq, ev));
-        renderThoughts(frame.thoughts);
+        renderThoughts(frame.thoughts, frame.intents);
 
         const overlay = $("overlay");
         if (phase === "finished") {
@@ -580,7 +593,7 @@
         canReset = false;
         $("connectBtn").textContent = "Connect";
         $("seatLabel").textContent = "";
-        renderThoughts(null);
+        renderThoughts(null, null);
         setStatus("Disconnected");
         updateButtons();
       }
@@ -634,7 +647,7 @@
             legalActions.clear();
             canReset = false;
             $("seatLabel").textContent = "";
-            renderThoughts(null);
+            renderThoughts(null, null);
             updateButtons();
             if (!userDisconnected && !fatalError && role === "spectator") {
               $("connectBtn").textContent = "Disconnect";

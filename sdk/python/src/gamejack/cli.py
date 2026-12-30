@@ -10,6 +10,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
+import tempfile
+from pathlib import Path
 
 from gamejack.check import run_v10_conformance
 from gamejack.mcp import run_stdio
@@ -49,8 +51,18 @@ def _cmd_mcp(argv: list[str]) -> int:
         default="auto",
         help="Control optional action.thought submission: auto (agent decides), required (force on), off (hide & drop).",
     )
+    default_session = str(Path(tempfile.gettempdir()) / "gamejack-mcp-session.json")
+    parser.add_argument(
+        "--session-file",
+        default=default_session,
+        help=f"Persist reconnect token per URI across MCP restarts (default: {default_session}; pass '' to disable).",
+    )
     args = parser.parse_args(argv)
-    return run_stdio(default_uri=args.uri, thought_mode=args.thought_mode)
+    return run_stdio(
+        default_uri=args.uri,
+        thought_mode=args.thought_mode,
+        session_file=(args.session_file or None),
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

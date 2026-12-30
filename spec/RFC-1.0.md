@@ -65,8 +65,8 @@ A minimal valid frame requires only 4 fields:
 - `state` is an open game-layer object with no protocol-reserved keys other than forbidden `state.seed` and `state.thought`.
 - Each item in `events[]` requires `text`; optional fields are `urgency` (`"interrupt" | "normal" | "background"`, default `"normal"`), `trust` (`"system" | "player"`, default `"system"`; when `"player"`, `from` **MUST** be present), and `data`.
 - Each item in `actions[]` requires `name`; optional fields are `params` (default `{}`; `object` specs **MUST** use `properties`; `enum` specs **MUST** define non-empty unique scalar `values`), `label`, `description`, and `destructive` (default `false`).
-- Live player frames (`role` omitted or `"player"`) **MUST NOT** contain `frame.seed`, `state.seed`, `thought`, `thoughts`, `token`, or top-level `rules`. (Nested business keys such as `state.inventory[0].seed` are permitted.)
-- Spectator frames (`role: "spectator"`) **MAY** carry optional `thoughts` (map of `seat -> string`) when enabled by the server (`capabilities.thoughts: true`).
+- Live player frames (`role` omitted or `"player"`) **MUST NOT** contain `frame.seed`, `state.seed`, `thought`, `thoughts`, top-level `intent`, top-level `intents`, `token`, or top-level `rules`. (Nested business keys such as `state.inventory[0].seed` or `state.enemy.intent` are permitted.)
+- Spectator frames (`role: "spectator"`) **MAY** carry optional `thoughts` and `intents` (maps of `seat -> string`) when enabled by the server (`capabilities.thoughts: true`).
 
 ### 1.3 `action` / `ack` / `error`
 
@@ -78,7 +78,7 @@ A minimal valid frame requires only 4 fields:
 ```
 
 - `action` **MUST NOT** contain unknown fields; an authenticated WebSocket connection **MAY** omit `token` (an explicitly mismatched `token` **MUST** fail with `seat_invalid`).
-- `action` **MAY** carry optional `thought` (`string`, `maxLength: 2000`) as reasoning for spectators/replays. Servers decide exposure via policy (default off; exposed servers **SHOULD** set `capabilities.thoughts: true` in `joined`) and **MUST NOT** deliver `thought` or `thoughts` in any player frame.
+- `action` **MAY** carry optional `thought` (`string`, `maxLength: 2000`) and optional `intent` (`string`, `maxLength: 120`) as reasoning/short labels for spectators/replays. Servers decide exposure via policy (default off; exposed servers **SHOULD** set `capabilities.thoughts: true` in `joined`) and **MUST NOT** deliver `thought`, `thoughts`, top-level `intent`, or `intents` in any player frame.
 - Servers **SHOULD** send `ack` before broadcasting the resulting `frame`.
 - **Idempotency**: Within a bounded per-seat retention window in the current match (cleared on `reset`), servers **MUST** cache successful (`ok: true`) acks bound to `(seq, name, params)`. Retrying an identical `(id, seq, name, params)` within that window **MUST** return `duplicate: true` without re-executing or pushing a new frame; reusing an `id` with a different payload **MUST** fail with `invalid_params`. Failed acks **SHOULD NOT** be cached so transient errors (e.g., `stale_frame`) remain retryable.
 - In-game `ack.code` values **MUST** be one of the 5 codes: `stale_frame`, `illegal_action`, `invalid_params`, `not_your_turn`, `seat_invalid`.
@@ -89,7 +89,7 @@ A minimal valid frame requires only 4 fields:
 
 ## 2. Optional Control Messages (2 Messages, MAY)
 
-- **`sync`**: `{ "type": "sync" }` — fetches the latest snapshot frame without advancing `seq` (optional `token`).
+- **`sync`**: `{ "type": "sync" }` — fetches the latest snapshot frame without advancing `seq` (optional `token`; read-only spectators **MAY** also send `sync` to fetch their current view snapshot).
 - **`reset`**: `{ "type": "reset", "seed": 42 }` — restarts or reloads the match while keeping `seq` monotonically increasing; disabled by default (optional `token` and `int | string` `seed`).
 
 ---

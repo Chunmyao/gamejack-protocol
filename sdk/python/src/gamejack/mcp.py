@@ -7,7 +7,9 @@ import copy
 import json
 import logging
 import math
+import os
 import sys
+from pathlib import Path
 from typing import Any
 
 from gamejack.client import GameJackClient
@@ -97,13 +99,60 @@ def _tool_result(payload: Any, *, is_error: bool = False) -> dict[str, Any]:
 class GameJackMCPServer:
     """In-process JSON-RPC 2.0 handler for the 6-tool GameJack v1.0 MCP bridge."""
 
-    def __init__(self, default_uri: str = "ws://127.0.0.1:8765", thought_mode: str = "auto") -> None:
+    def __init__(
+        self,
+        default_uri: str = "ws://127.0.0.1:8765",
+        thought_mode: str = "auto",
+        session_file: str | None = None,
+    ) -> None:
         if thought_mode not in ALLOWED_THOUGHT_MODES:
             raise ValueError(f"Invalid thought_mode {thought_mode!r}; expected one of {ALLOWED_THOUGHT_MODES}.")
         self.default_uri = default_uri
         self.thought_mode = thought_mode
+        self.session_file = session_file
         self.client: GameJackClient | None = None
-        self._last_token: str | None = None
+        self._last_token: str | None = self._load_session_token()
+
+    def _load_session_token(self) -> str | None:
+        if not self.session_file:
+            return None
+        try:
+            path = Path(self.session_file)
+            if not path.is_file():
+                return None
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                tok = data.get(self.default_uri)
+                if isinstance(tok, str) and tok:
+                    return tok
+        except Exception:
+            return None
+        return None
+
+    def _save_session_token(self, token: str | None) -> None:
+        if not self.session_file:
+            return
+        try:
+            path = Path(self.session_file)
+            data: dict[str, str] = {}
+            if path.is_file():
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    data = {str(k): v for k, v in raw.items() if isinstance(v, str) and v}
+            if token:
+                data[self.default_uri] = token
+            else:
+                data.pop(self.default_uri, None)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            if os.name == "posix":
+                os.chmod(path, 0o600)
+        except Exception:
+            pass
+
+    def _set_last_token(self, token: str | None) -> None:
+        self._last_token = token
+        self._save_session_token(token)
 
     def _tools_list(self) -> list[dict[str, Any]]:
         tools = copy.deepcopy(TOOLS)
@@ -115,10 +164,18 @@ class GameJackMCPServer:
                         "type": "string",
                         "description": "Optional brief reasoning for spectators/replays (never sent to players).",
                     }
+                    schema["properties"]["intent"] = {
+                        "type": "string",
+                        "description": "Optional short intent label (<= 120 chars) for spectators/replays (never sent to players).",
+                    }
                 elif self.thought_mode == "required":
                     schema["properties"]["thought"] = {
                         "type": "string",
                         "description": "Required brief reasoning for spectators/replays (never sent to players).",
+                    }
+                    schema["properties"]["intent"] = {
+                        "type": "string",
+                        "description": "Optional short intent label (<= 120 chars) for spectators/replays (never sent to players).",
                     }
                     schema["required"] = ["name", "thought"]
                 break
@@ -127,7 +184,7 @@ class GameJackMCPServer:
     async def close(self) -> None:
         if self.client is not None:
             if isinstance(self.client.last_frame, dict) and self.client.last_frame.get("phase") == "finished":
-                self._last_token = None
+                self._set_last_token(None)
             await self.client.close()
             self.client = None
 
@@ -154,7 +211,7 @@ class GameJackMCPServer:
             )
             if use_cached and joined.get("type") != "joined" and joined.get("code") == "seat_invalid":
                 await client.close()
-                self._last_token = None
+                self._set_last_token(None)
                 client = GameJackClient(self.default_uri)
                 joined = await client.connect(
                     name=name_arg,
@@ -168,7 +225,7 @@ class GameJackMCPServer:
                 await client.close()
                 return _tool_result({"error": joined}, is_error=True)
             if role == "player" and isinstance(client.token, str) and client.token:
-                self._last_token = client.token
+                self._set_last_token(client.token)
             self.client = client
             frame: dict[str, Any] | None = None
             try:
@@ -217,6 +274,7 @@ class GameJackMCPServer:
             if seq is not None and (not isinstance(seq, int) or isinstance(seq, bool)):
                 return _tool_result({"error": "Parameter 'seq' must be an integer."}, is_error=True)
             thought: str | None = None
+            intent: str | None = None
             if self.thought_mode != "off":
                 raw_thought = args.get("thought")
                 if raw_thought is not None and not isinstance(raw_thought, str):
@@ -228,7 +286,12 @@ class GameJackMCPServer:
                     )
                 if isinstance(raw_thought, str) and raw_thought:
                     thought = raw_thought
-            ack = await self.client.act(act_name, params, seq=seq, thought=thought, timeout=5.0)
+                raw_intent = args.get("intent")
+                if raw_intent is not None and not isinstance(raw_intent, str):
+                    return _tool_result({"error": "Parameter 'intent' must be a string."}, is_error=True)
+                if isinstance(raw_intent, str) and raw_intent:
+                    intent = raw_intent
+            ack = await self.client.act(act_name, params, seq=seq, thought=thought, intent=intent, timeout=5.0)
             next_frame: dict[str, Any] | None = self.client.last_frame
             if ack.get("ok") is True and not ack.get("duplicate"):
                 try:
@@ -323,13 +386,17 @@ class GameJackMCPServer:
         }
 
 
-async def _serve_stdio(default_uri: str, thought_mode: str = "auto") -> int:
+async def _serve_stdio(
+    default_uri: str,
+    thought_mode: str = "auto",
+    session_file: str | None = None,
+) -> int:
     if hasattr(sys.stdin, "reconfigure"):
         sys.stdin.reconfigure(encoding="utf-8")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="[gj-mcp] %(levelname)s %(message)s")
-    server = GameJackMCPServer(default_uri=default_uri, thought_mode=thought_mode)
+    server = GameJackMCPServer(default_uri=default_uri, thought_mode=thought_mode, session_file=session_file)
     try:
         while True:
             line = await asyncio.to_thread(sys.stdin.readline)
@@ -361,6 +428,10 @@ async def _serve_stdio(default_uri: str, thought_mode: str = "auto") -> int:
     return 0
 
 
-def run_stdio(default_uri: str = "ws://127.0.0.1:8765", thought_mode: str = "auto") -> int:
+def run_stdio(
+    default_uri: str = "ws://127.0.0.1:8765",
+    thought_mode: str = "auto",
+    session_file: str | None = None,
+) -> int:
     """Blocking entry point for the stdio MCP bridge."""
-    return asyncio.run(_serve_stdio(default_uri, thought_mode=thought_mode))
+    return asyncio.run(_serve_stdio(default_uri, thought_mode=thought_mode, session_file=session_file))

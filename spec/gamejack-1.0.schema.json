@@ -253,6 +253,10 @@
         "thoughts": {
           "type": "object",
           "additionalProperties": { "type": "string", "maxLength": 2000 }
+        },
+        "intents": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "maxLength": 120 }
         }
       },
       "allOf": [
@@ -264,7 +268,12 @@
             }
           },
           "then": {
-            "not": { "required": ["thoughts"] }
+            "not": {
+              "anyOf": [
+                { "required": ["thoughts"] },
+                { "required": ["intents"] }
+              ]
+            }
           }
         }
       ],
@@ -272,6 +281,7 @@
         "anyOf": [
           { "required": ["seed"] },
           { "required": ["thought"] },
+          { "required": ["intent"] },
           { "required": ["rules"] },
           { "required": ["token"] }
         ]
@@ -288,7 +298,8 @@
         "seq": { "type": "integer", "minimum": 0 },
         "name": { "type": "string", "minLength": 1 },
         "params": { "type": "object", "default": {} },
-        "thought": { "type": "string", "maxLength": 2000 }
+        "thought": { "type": "string", "maxLength": 2000 },
+        "intent": { "type": "string", "maxLength": 120 }
       }
     },
     "ack": {

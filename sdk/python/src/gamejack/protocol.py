@@ -12,6 +12,7 @@ PROTOCOL_MAJOR = 1
 DEFAULT_MAX_ITEMS = 4096
 MAX_ACTION_ID_LEN = 128
 MAX_THOUGHT_LEN = 2000
+MAX_INTENT_LEN = 120
 
 ALLOWED_ROLES = frozenset({"player", "spectator"})
 ALLOWED_VIEWS = frozenset({"public", "seat", "omniscient"})

@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import http
 import json
+import math
 import secrets
 import urllib.parse
 from collections import OrderedDict
@@ -34,6 +35,7 @@ from gamejack.protocol import (
     ALLOWED_THOUGHT_EXPOSURE,
     ALLOWED_VIEWS,
     MAX_ACTION_ID_LEN,
+    MAX_INTENT_LEN,
     MAX_THOUGHT_LEN,
     PROTOCOL_MAJOR,
     PROTOCOL_VERSION,
@@ -59,10 +61,13 @@ def _strip_thought_keys(obj: Any) -> Any:
 
 
 def _sanitize_player_frame(frame: dict[str, Any]) -> dict[str, Any]:
-    """Fail-closed outbound guard guaranteeing player frames never carry thought/thoughts."""
+    """Fail-closed outbound guard guaranteeing player frames never carry thought/thoughts or top-level intent/intents."""
     if frame.get("role") == "spectator":
         return frame
-    return _strip_thought_keys(frame)
+    cleaned = _strip_thought_keys(frame)
+    cleaned.pop("intent", None)
+    cleaned.pop("intents", None)
+    return cleaned
 
 
 def _http_resp(
@@ -225,6 +230,7 @@ class GameJackServer:
         allow_debug: bool | None = None,
         debug_token: str | None = None,
         expose_thoughts: str | None = None,
+        disconnect_timeout: float | None = 60.0,
         max_spectators: int = 32,
         send_timeout: float = 2.0,
         max_asset_bytes: int = 2 * 1024 * 1024,
@@ -239,6 +245,13 @@ class GameJackServer:
             raise ValueError(
                 f"Invalid expose_thoughts {thought_mode!r}; expected one of {sorted(ALLOWED_THOUGHT_EXPOSURE)}."
             )
+        if disconnect_timeout is not None and (
+            isinstance(disconnect_timeout, bool)
+            or not isinstance(disconnect_timeout, (int, float))
+            or not math.isfinite(float(disconnect_timeout))
+            or float(disconnect_timeout) < 0.0
+        ):
+            raise ValueError("disconnect_timeout must be None or a non-negative finite number.")
 
         self._game_cls = game_cls
         self.game: GameAdapter = game_cls()
@@ -255,6 +268,7 @@ class GameJackServer:
         self.allow_debug = bool(game_cls.allow_debug) if allow_debug is None else allow_debug
         self.debug_token = debug_token
         self.expose_thoughts = thought_mode
+        self.disconnect_timeout = float(disconnect_timeout) if disconnect_timeout is not None else None
         self.max_spectators = max_spectators
         self.send_timeout = send_timeout
         self.max_asset_bytes = max_asset_bytes
@@ -270,6 +284,8 @@ class GameJackServer:
         self._ack_cache: dict[str, OrderedDict[str, tuple[str, dict[str, Any]]]] = {}
         self._last_frames: dict[str, dict[str, Any]] = {}
         self._last_thoughts: dict[str, str] = {}
+        self._last_intents: dict[str, str] = {}
+        self._empty_since: float | None = None
 
     @property
     def bound_port(self) -> int:
@@ -295,20 +311,29 @@ class GameJackServer:
         view: str,
         target_seat: str | None = None,
     ) -> dict[str, Any]:
-        """Attach spectator-only `thoughts` per `expose_thoughts` policy; never mutates player frames."""
-        if frame.get("role") != "spectator" or self.expose_thoughts == "off" or not self._last_thoughts:
+        """Attach spectator-only `thoughts` and `intents` per `expose_thoughts` policy; never mutates player frames."""
+        if frame.get("role") != "spectator" or self.expose_thoughts == "off":
+            return frame
+        if not self._last_thoughts and not self._last_intents:
             return frame
         if view == "omniscient":
             thoughts = dict(self._last_thoughts)
+            intents = dict(self._last_intents)
         elif view == "seat":
             thoughts = {target_seat: self._last_thoughts[target_seat]} if target_seat in self._last_thoughts else {}
+            intents = {target_seat: self._last_intents[target_seat]} if target_seat in self._last_intents else {}
         elif view == "public" and self.expose_thoughts == "public":
             thoughts = dict(self._last_thoughts)
+            intents = dict(self._last_intents)
         else:
             thoughts = {}
-        if thoughts:
+            intents = {}
+        if thoughts or intents:
             out = dict(frame)
-            out["thoughts"] = thoughts
+            if thoughts:
+                out["thoughts"] = thoughts
+            if intents:
+                out["intents"] = intents
             return out
         return frame
 
@@ -720,9 +745,51 @@ class GameJackServer:
                 if init_spec_frame is not None:
                     await self._send_json(ws, init_spec_frame)
 
-                # Spectators are strictly read-only.
-                async for _raw in ws:
-                    await self._send_json(ws, {"type": "error", "code": "seat_invalid", "message": "Spectators are read-only."})
+                # Spectators are read-only, except for `sync` snapshots of their authorized view.
+                async for raw in ws:
+                    try:
+                        smsg = loads_strict(raw)
+                    except (TypeError, ValueError, RecursionError, json.JSONDecodeError):
+                        await self._send_json(ws, {"type": "error", "code": "seat_invalid", "message": "Spectators are read-only."})
+                        continue
+                    if not isinstance(smsg, dict) or smsg.get("type") != "sync":
+                        await self._send_json(ws, {"type": "error", "code": "seat_invalid", "message": "Spectators are read-only."})
+                        continue
+                    extra_s = set(smsg.keys()) - {"type", "token"}
+                    if extra_s:
+                        await self._send_json(
+                            ws,
+                            {"type": "error", "code": "invalid_message", "message": f"Unexpected sync field(s): {sorted(extra_s)}"},
+                        )
+                        continue
+                    if "token" in smsg and req_view in ("seat", "omniscient") and not _const_eq(smsg["token"], self.spectator_token):
+                        await self._send_json(ws, {"type": "error", "code": "seat_invalid", "message": "Invalid token on sync."})
+                        continue
+                    spec_snap: dict[str, Any] | None = None
+                    spec_err: dict[str, Any] | None = None
+                    async with self._lock:
+                        if self.game.phase == "waiting":
+                            spec_snap = {
+                                "type": "frame",
+                                "seq": 0,
+                                "phase": "waiting",
+                                "role": "spectator",
+                                "view": req_view,
+                                "state": {},
+                                "actions": [],
+                            }
+                            if target_seat:
+                                spec_snap["seat"] = target_seat
+                        else:
+                            try:
+                                spec_snap = self._attach_spectator_thoughts(
+                                    self.game.build_spectator_frame(view=req_view, target_seat=target_seat),
+                                    view=req_view,
+                                    target_seat=target_seat,
+                                )
+                            except Exception:
+                                spec_err = {"type": "error", "code": "internal_error", "message": "Failed to build spectator frame."}
+                    await self._send_json(ws, spec_err if spec_err is not None else spec_snap)  # type: ignore[arg-type]
                 return
 
             # Player join / reconnect
@@ -751,14 +818,22 @@ class GameJackServer:
                             seat_token = provided_tok
                             old_ws = self._connections.get(seat)
                             self._connections[seat] = ws
+                            self._empty_since = None
                 else:
-                    if self.game.is_full and self.game.phase == "finished" and not self._connections:
+                    abandoned = (
+                        self.disconnect_timeout is not None
+                        and self._empty_since is not None
+                        and (asyncio.get_running_loop().time() - self._empty_since) >= self.disconnect_timeout
+                    )
+                    if self.game.is_full and not self._connections and (self.game.phase == "finished" or abandoned):
                         self.game = self._game_cls()
                         self._token_to_seat.clear()
                         self._seat_to_token.clear()
                         self._ack_cache.clear()
                         self._last_frames.clear()
                         self._last_thoughts.clear()
+                        self._last_intents.clear()
+                        self._empty_since = None
                     if self.game.is_full:
                         join_err = {"type": "error", "code": "seat_taken", "message": "All seats are currently occupied."}
                     else:
@@ -767,6 +842,7 @@ class GameJackServer:
                         self._token_to_seat[seat_token] = seat
                         self._seat_to_token[seat] = seat_token
                         self._connections[seat] = ws
+                        self._empty_since = None
                         if self.game.is_full:
                             try:
                                 start_frames = self.game.start_game()
@@ -877,6 +953,7 @@ class GameJackServer:
                                 reset_frames = self.game.reset_game(seed=msg.get("seed"))
                                 self._ack_cache.clear()
                                 self._last_thoughts.clear()
+                                self._last_intents.clear()
                                 r_players, r_specs = self._build_push_batch(reset_frames)
                             except Exception:
                                 reset_err = {"type": "error", "code": "internal_error", "message": "Failed to reset game."}
@@ -887,7 +964,7 @@ class GameJackServer:
                     continue
 
                 if mtype == "action":
-                    extra = set(msg.keys()) - {"type", "token", "id", "seq", "name", "params", "thought"}
+                    extra = set(msg.keys()) - {"type", "token", "id", "seq", "name", "params", "thought", "intent"}
                     aid = msg.get("id")
                     if extra:
                         await self._send_json(
@@ -940,6 +1017,20 @@ class GameJackServer:
                                 },
                             )
                             continue
+                    if "intent" in msg:
+                        raw_intent = msg["intent"]
+                        if not isinstance(raw_intent, str) or len(raw_intent) > MAX_INTENT_LEN:
+                            await self._send_json(
+                                ws,
+                                {
+                                    "type": "ack",
+                                    "id": aid,
+                                    "ok": False,
+                                    "code": "invalid_params",
+                                    "message": f"Field 'intent' must be a string (<= {MAX_INTENT_LEN} chars).",
+                                },
+                            )
+                            continue
                     try:
                         digest = _action_digest(msg.get("seq"), msg.get("name"), msg.get("params", {}))
                     except (TypeError, ValueError):
@@ -989,6 +1080,11 @@ class GameJackServer:
                                             self._last_thoughts[seat] = raw_t
                                         else:
                                             self._last_thoughts.pop(seat, None)
+                                        raw_i = msg.get("intent")
+                                        if isinstance(raw_i, str) and raw_i.strip():
+                                            self._last_intents[seat] = raw_i
+                                        else:
+                                            self._last_intents.pop(seat, None)
                                     ack_to_send = {
                                         "type": "ack",
                                         "id": aid,
@@ -1039,3 +1135,5 @@ class GameJackServer:
                             if seat_token is not None:
                                 self._token_to_seat.pop(seat_token, None)
                             self._seat_to_token.pop(seat, None)
+                        elif self.game.is_full and self.game.phase != "waiting" and not self._connections:
+                            self._empty_since = asyncio.get_running_loop().time()

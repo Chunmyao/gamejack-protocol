@@ -1371,6 +1371,158 @@ async def test_thought_controls() -> None:
         await srv_pub.stop()
 
 
+async def test_crash_recovery_intent_and_spectator_sync() -> None:
+    import tempfile
+
+    examples_dir = _REPO_ROOT / "examples"
+    if str(examples_dir) not in sys.path:
+        sys.path.insert(0, str(examples_dir))
+    from game_2048 import Game2048  # noqa: E402
+
+    # 1. Cross-process MCP crash recovery via session_file + disconnect_timeout room recycling
+    with tempfile.TemporaryDirectory() as td:
+        sess_path = str(Path(td) / "gj_session.json")
+        srv = create_server(Game2048, port=0, disconnect_timeout=0.25)
+        await srv.start()
+        uri = f"ws://127.0.0.1:{srv.bound_port}"
+        mcp1 = GameJackMCPServer(default_uri=uri, session_file=sess_path)
+        mcp2 = None
+        spec_mcp = GameJackMCPServer(default_uri=uri)
+        intruder = GameJackClient(uri)
+        fresh = GameJackClient(uri)
+        try:
+            j1 = await mcp1.handle_request(
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "gamejack_join", "arguments": {"name": "CrashBot"}}}
+            )
+            assert j1 is not None and j1["result"]["isError"] is False
+            f0 = mcp1.client.last_frame
+            assert f0 is not None and f0["actions"]
+            d0 = f0["actions"][0]["name"]
+
+            # Spectator joins via MCP and calls gamejack_state (read-only sync MUST work!)
+            sj = await spec_mcp.handle_request(
+                {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "gamejack_join", "arguments": {"role": "spectator", "view": "public"}}}
+            )
+            assert sj is not None and sj["result"]["isError"] is False
+
+            # Submit action with optional intent + thought
+            a1 = await mcp1.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": "gamejack_act", "arguments": {"name": d0, "intent": "corner_chain", "thought": "Keep big tile low."}},
+                }
+            )
+            assert a1 is not None and a1["result"]["isError"] is False
+            a1_payload = json.loads(a1["result"]["content"][0]["text"])
+            assert "intent" not in a1_payload["frame"] and "intents" not in a1_payload["frame"]
+            seq_after = a1_payload["frame"]["seq"]
+
+            # Spectator gamejack_state sync returns latest frame WITH intents and thoughts
+            st_spec = await spec_mcp.handle_request(
+                {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "gamejack_state", "arguments": {}}}
+            )
+            assert st_spec is not None and st_spec["result"]["isError"] is False
+            spec_frame = json.loads(st_spec["result"]["content"][0]["text"])
+            _assert_schema_valid(spec_frame, "spec_sync_intent_thought")
+            assert spec_frame["seq"] == seq_after
+            assert spec_frame.get("intents") == {"player_1": "corner_chain"}
+            assert spec_frame.get("thoughts") == {"player_1": "Keep big tile low."}
+
+            # Spectator write action MUST still be rejected with seat_invalid
+            await spec_mcp.client._ws.send(json.dumps({"type": "action", "id": "sbad", "seq": seq_after, "name": "left"}))
+            s_err = await spec_mcp.client.recv()
+            assert s_err["type"] == "error" and s_err["code"] == "seat_invalid"
+
+            # Intent > 120 chars rejected with invalid_params
+            d1 = a1_payload["frame"]["actions"][0]["name"]
+            bad_i = await mcp1.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {"name": "gamejack_act", "arguments": {"name": d1, "intent": "x" * 121}},
+                }
+            )
+            assert bad_i is not None and bad_i["result"]["isError"] is True
+
+            # Simulate MCP process crash (drop WS without clearing session_file)
+            await mcp1.client._ws.close()
+            await asyncio.sleep(0.05)
+
+            # New MCP process reads session_file and seamlessly reclaims player_1 at same seq
+            mcp2 = GameJackMCPServer(default_uri=uri, session_file=sess_path)
+            j2 = await mcp2.handle_request(
+                {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "gamejack_join", "arguments": {"name": "CrashBot2"}}}
+            )
+            assert j2 is not None and j2["result"]["isError"] is False
+            j2_payload = json.loads(j2["result"]["content"][0]["text"])
+            assert "token" not in j2_payload["joined"]
+            assert j2_payload["joined"]["seat"] == "player_1"
+            assert j2_payload["frame"]["seq"] == seq_after
+
+            # Drop player completely, wait past disconnect_timeout=0.25s -> new tokenless player recycles room
+            await mcp2.client._ws.close()
+            await asyncio.sleep(0.05)
+            int_early = await intruder.connect(name="TooEarly")
+            assert int_early.get("type") == "error" and int_early.get("code") == "seat_taken"
+            await intruder.close()
+
+            await asyncio.sleep(0.3)
+            f_join = await fresh.connect(name="AfterTimeout")
+            assert f_join.get("type") == "joined" and f_join.get("seat") == "player_1"
+            f_start = await fresh.recv_frame()
+            assert f_start["phase"] == "playing" and f_start["seq"] == 1
+        finally:
+            await mcp1.close()
+            if mcp2 is not None:
+                await mcp2.close()
+            await spec_mcp.close()
+            await intruder.close()
+            await fresh.close()
+            await srv.stop()
+
+    # 2. Nested state.enemy.intent MUST remain untouched on player frames, and MCP off mode strips intent
+    class EnemyIntentGame(GameAdapter):
+        game_name = "enemy-intent"
+        max_players = 1
+        expose_thoughts = "public"
+
+        def get_state(self, seat: str) -> dict[str, Any]:
+            return {"enemy": {"intent": "attack_12"}}
+
+        def get_actions(self, seat: str) -> list[dict[str, Any]]:
+            return [{"name": "block"}]
+
+        def on_action(self, seat: str, name: str, params: dict[str, Any]) -> str:
+            return "blocked"
+
+    srv_ei = create_server(EnemyIntentGame, port=0)
+    await srv_ei.start()
+    uri_ei = f"ws://127.0.0.1:{srv_ei.bound_port}"
+    mcp_off = GameJackMCPServer(default_uri=uri_ei, thought_mode="off")
+    sp_ei = GameJackClient(uri_ei)
+    try:
+        assert "intent" not in next(t["inputSchema"] for t in mcp_off._tools_list() if t["name"] == "gamejack_act")["properties"]
+        await mcp_off.handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "gamejack_join", "arguments": {"name": "Hero"}}})
+        await sp_ei.connect(role="spectator", view="public")
+        await sp_ei.recv_frame()
+        res_ei = await mcp_off.handle_request(
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "gamejack_act", "arguments": {"name": "block", "intent": "STRIP_ME"}}}
+        )
+        assert res_ei is not None and res_ei["result"]["isError"] is False
+        ei_frame = json.loads(res_ei["result"]["content"][0]["text"])["frame"]
+        assert ei_frame["state"]["enemy"]["intent"] == "attack_12"
+        sp_ei_f = await sp_ei.recv_frame()
+        assert "intents" not in sp_ei_f and "thoughts" not in sp_ei_f
+        print("[PASS] Cross-process MCP session recovery, disconnect_timeout recycle, optional intent, spectator sync")
+    finally:
+        await mcp_off.close()
+        await sp_ei.close()
+        await srv_ei.stop()
+
+
 async def main() -> int:
     test_validate_params_v10()
     await test_single_player_and_client()
@@ -1382,6 +1534,7 @@ async def main() -> int:
     await test_game_2048_example()
     await test_mcp_reconnect_and_finished_room_recycle()
     await test_thought_controls()
+    await test_crash_recovery_intent_and_spectator_sync()
     print("ALL v1.0 CORE TESTS PASSED")
     return 0
 
