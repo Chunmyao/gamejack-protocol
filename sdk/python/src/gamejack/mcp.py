@@ -168,7 +168,7 @@ class GameJackMCPServer:
                 return _tool_result({"error": "Parameter 'seq' must be an integer."}, is_error=True)
             ack = await self.client.act(act_name, params, seq=seq, timeout=5.0)
             next_frame: dict[str, Any] | None = self.client.last_frame
-            if ack.get("ok") is True:
+            if ack.get("ok") is True and not ack.get("duplicate"):
                 try:
                     next_frame = await self.client.recv_frame(timeout=1.5)
                 except asyncio.TimeoutError:
@@ -177,7 +177,15 @@ class GameJackMCPServer:
 
         if name == "gamejack_query":
             topic = args.get("topic")
-            if not isinstance(topic, str) or not topic or "/" in topic or "\\" in topic or ".." in topic:
+            if (
+                not isinstance(topic, str)
+                or not topic
+                or "/" in topic
+                or "\\" in topic
+                or ".." in topic
+                or "?" in topic
+                or "#" in topic
+            ):
                 return _tool_result({"error": "Invalid query topic."}, is_error=True)
             status, _hdrs, body = await self.client.http_get(f"/query/{topic}")
             text = body.decode("utf-8", errors="replace")
@@ -250,6 +258,10 @@ class GameJackMCPServer:
 
 
 async def _serve_stdio(default_uri: str) -> int:
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8")
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="[gj-mcp] %(levelname)s %(message)s")
     server = GameJackMCPServer(default_uri=default_uri)
     try:

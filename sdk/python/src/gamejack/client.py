@@ -15,6 +15,11 @@ import websockets
 from gamejack.protocol import PROTOCOL_VERSION, normalize_frame
 
 
+def _is_loopback_uri(uri: str) -> bool:
+    host = (urlparse(uri).hostname or "").lower()
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
 class GameJackClient:
     """Async client for GameJack v1.0 WS control plane + same-port HTTP data plane."""
 
@@ -61,7 +66,10 @@ class GameJackClient:
         max_size: int | None = 8 * 1024 * 1024,
     ) -> dict[str, Any]:
         await self.close()
-        self._ws = await asyncio.wait_for(websockets.connect(self.uri, max_size=max_size), timeout=timeout)
+        ws_kwargs: dict[str, Any] = {"max_size": max_size}
+        if _is_loopback_uri(self.uri):
+            ws_kwargs["proxy"] = None
+        self._ws = await asyncio.wait_for(websockets.connect(self.uri, **ws_kwargs), timeout=timeout)
         join_msg: dict[str, Any] = {"type": "join", "v": v}
         if name:
             join_msg["name"] = name
@@ -168,10 +176,17 @@ class GameJackClient:
         if auth_tok:
             headers["Authorization"] = f"Bearer {auth_tok}"
 
+        bypass_proxy = _is_loopback_uri(self.uri)
+
         def _do_request() -> tuple[int, dict[str, str], bytes]:
             req = urllib.request.Request(url, headers=headers, method="GET")
+            opener = (
+                urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                if bypass_proxy
+                else urllib.request.build_opener()
+            )
             try:
-                with urllib.request.urlopen(req, timeout=5.0) as resp:
+                with opener.open(req, timeout=5.0) as resp:
                     return resp.status, dict(resp.headers.items()), resp.read()
             except urllib.error.HTTPError as exc:
                 return exc.code, dict(exc.headers.items()), exc.read()
@@ -193,10 +208,17 @@ class GameJackClient:
         if auth_tok:
             headers["Authorization"] = f"Bearer {auth_tok}"
 
+        bypass_proxy = _is_loopback_uri(self.uri)
+
         def _do_request() -> tuple[int, dict[str, str], bytes]:
             req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+            opener = (
+                urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                if bypass_proxy
+                else urllib.request.build_opener()
+            )
             try:
-                with urllib.request.urlopen(req, timeout=5.0) as resp:
+                with opener.open(req, timeout=5.0) as resp:
                     return resp.status, dict(resp.headers.items()), resp.read()
             except urllib.error.HTTPError as exc:
                 return exc.code, dict(exc.headers.items()), exc.read()

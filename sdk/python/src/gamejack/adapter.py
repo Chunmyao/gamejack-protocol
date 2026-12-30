@@ -207,7 +207,7 @@ class GameAdapter:
             self._seqs[seat] = self._seqs.get(seat, 0) + 1
 
         priv, pub, state = self._unpack_state(seat)
-        may_act = self.phase == "playing" and (self.active_seat is None or self.active_seat == seat)
+        may_act = self.phase not in ("waiting", "finished") and (self.active_seat is None or self.active_seat == seat)
         actions = [_compact_action_spec(a) for a in self.get_actions(seat)] if may_act else []
         self._last_actions[seat] = actions
 
@@ -232,6 +232,14 @@ class GameAdapter:
 
     def build_snapshot_frame(self, seat: str) -> dict[str, Any]:
         """Reconnect / sync snapshot — preserves current `seq`."""
+        if self.phase == "waiting":
+            return {
+                "type": "frame",
+                "seq": self._seqs.get(seat, 0),
+                "phase": "waiting",
+                "state": {},
+                "actions": [],
+            }
         return self.build_frame(seat, events=None, increment_seq=False)
 
     def build_spectator_frame(self, view: str = "public", target_seat: str | None = None) -> dict[str, Any]:
@@ -292,7 +300,7 @@ class GameAdapter:
     ) -> tuple[bool, str | None, str, dict[str, dict[str, Any]]]:
         if seat not in self.players:
             return False, "seat_invalid", f"Unknown seat: {seat!r}", {}
-        if self.phase != "playing" or (self.active_seat is not None and self.active_seat != seat):
+        if self.phase in ("waiting", "finished") or (self.active_seat is not None and self.active_seat != seat):
             return False, "not_your_turn", "Not your turn.", {}
         if not is_strict_int(seq):
             return False, "invalid_params", "Field 'seq' must be an integer.", {}

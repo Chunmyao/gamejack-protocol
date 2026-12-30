@@ -61,7 +61,19 @@ def _http_resp(
     return Response(status, reason, Headers(hdrs), body)
 
 
-def _is_loopback_host(host_header: str) -> bool:
+def _single_header(headers: Any, name: str) -> str | None:
+    """Return single header value, '' if absent, or None if duplicated."""
+    vals = headers.get_all(name)
+    if not vals:
+        return ""
+    if len(vals) != 1:
+        return None
+    return vals[0]
+
+
+def _is_loopback_host(host_header: str | None) -> bool:
+    if not host_header:
+        return False
     raw = host_header.strip().lower()
     if not raw:
         return False
@@ -136,9 +148,10 @@ def _make_http_connection_cls(max_post_bytes: int) -> type[ServerConnection]:
                         unique_cl = set(cl_values)
                         if len(unique_cl) != 1:
                             raise ValueError("conflicting Content-Length headers")
-                        content_length = int(next(iter(unique_cl)))
-                        if content_length < 0:
-                            raise ValueError("negative Content-Length")
+                        raw_cl = next(iter(unique_cl)).strip()
+                        if not raw_cl or not (raw_cl.isascii() and raw_cl.isdigit()):
+                            raise ValueError("invalid Content-Length header")
+                        content_length = int(raw_cl)
                         if content_length > 0:
                             route_path = urllib.parse.urlsplit(path).path
                             if content_length > max_post_bytes:
@@ -331,7 +344,7 @@ class GameJackServer:
 
     def _resolve_http_auth(self, request: Any) -> tuple[str | None, str] | Response:
         """Validate loopback Host, reject query tokens, and resolve Bearer token -> (seat, view)."""
-        host_hdr = request.headers.get("Host", "")
+        host_hdr = _single_header(request.headers, "Host")
         if not _is_loopback_host(host_hdr):
             return _http_resp(403, "Forbidden", b"Forbidden Host")
 
@@ -340,7 +353,7 @@ class GameJackServer:
         if "token" in query or "seat_token" in query:
             return _http_resp(403, "Forbidden", b"Token MUST NOT appear in URL query; use Authorization: Bearer")
 
-        auth = (request.headers.get("Authorization") or "").strip()
+        auth = (_single_header(request.headers, "Authorization") or "").strip()
         if not auth.lower().startswith("bearer "):
             return _http_resp(401, "Unauthorized", b"Missing Authorization: Bearer token")
         token = auth[7:].strip()
@@ -356,7 +369,7 @@ class GameJackServer:
 
     async def _handle_debug_state(self, connection: ServerConnection, request: Any) -> Response:
         """Handle optional `POST /debug/state` (default-off, independent `debug_token`)."""
-        host_hdr = request.headers.get("Host", "")
+        host_hdr = _single_header(request.headers, "Host")
         if not _is_loopback_host(host_hdr):
             return _http_resp(403, "Forbidden", b"Forbidden Host")
 
@@ -371,7 +384,7 @@ class GameJackServer:
         if getattr(request, "method", "GET") != "POST":
             return _http_resp(405, "Method Not Allowed", b"Use POST /debug/state")
 
-        auth = (request.headers.get("Authorization") or "").strip()
+        auth = (_single_header(request.headers, "Authorization") or "").strip()
         if not auth.lower().startswith("bearer "):
             return _http_resp(401, "Unauthorized", b"Missing Authorization: Bearer debug_token")
         token = auth[7:].strip()
@@ -419,7 +432,10 @@ class GameJackServer:
     async def _process_request(self, connection: ServerConnection, request: Any) -> Response | None:
         """Guard WS Origin and serve optional same-port HTTP data-plane routes."""
         if request.headers.get("Upgrade", "").lower() == "websocket":
-            origin = (request.headers.get("Origin") or "").strip()
+            host_hdr = _single_header(request.headers, "Host")
+            if not _is_loopback_host(host_hdr):
+                return _http_resp(403, "Forbidden", b"Forbidden Host")
+            origin = (_single_header(request.headers, "Origin") or "").strip()
             if origin:
                 parsed_origin = urllib.parse.urlparse(origin)
                 if parsed_origin.scheme != "http" or (parsed_origin.hostname or "").lower() not in (
@@ -430,7 +446,7 @@ class GameJackServer:
                     return _http_resp(403, "Forbidden", b"Forbidden Origin")
             return None
 
-        host_hdr = request.headers.get("Host", "")
+        host_hdr = _single_header(request.headers, "Host")
         if not _is_loopback_host(host_hdr):
             return _http_resp(403, "Forbidden", b"Forbidden Host")
 
@@ -466,12 +482,13 @@ class GameJackServer:
             asset_id = _is_safe_http_segment(path[len("/assets/") :])
             if asset_id is None:
                 return _http_resp(400, "Bad Request", b"Invalid asset id")
-            try:
-                res = self.game.get_http_asset(seat, view, asset_id)
-            except PermissionError:
-                return _http_resp(403, "Forbidden", b"Asset not visible to this seat")
-            except Exception:
-                return _http_resp(500, "Internal Server Error", b"Internal server error")
+            async with self._lock:
+                try:
+                    res = self.game.get_http_asset(seat, view, asset_id)
+                except PermissionError:
+                    return _http_resp(403, "Forbidden", b"Asset not visible to this seat")
+                except Exception:
+                    return _http_resp(500, "Internal Server Error", b"Internal server error")
             if res is None:
                 return _http_resp(404, "Not Found", b"Asset not found")
             data, content_type = res
@@ -483,38 +500,34 @@ class GameJackServer:
             topic = _is_safe_http_segment(path[len("/query/") :])
             if topic is None:
                 return _http_resp(400, "Bad Request", b"Invalid query topic")
-            try:
-                data_obj = self.game.get_http_query(seat, view, topic)
-            except PermissionError:
-                return _http_resp(403, "Forbidden", b"Query not permitted for this seat")
-            except Exception:
-                return _http_resp(500, "Internal Server Error", b"Internal server error")
+            async with self._lock:
+                try:
+                    data_obj = self.game.get_http_query(seat, view, topic)
+                except PermissionError:
+                    return _http_resp(403, "Forbidden", b"Query not permitted for this seat")
+                except Exception:
+                    return _http_resp(500, "Internal Server Error", b"Internal server error")
             if data_obj is None:
                 return _http_resp(404, "Not Found", b"Query topic not found")
-            return _http_resp(
-                200,
-                "OK",
-                json.dumps(data_obj, ensure_ascii=False).encode("utf-8"),
-                "application/json",
-                private=True,
-            )
+            body = json.dumps(data_obj, ensure_ascii=False).encode("utf-8")
+            if len(body) > self.max_asset_bytes:
+                return _http_resp(413, "Payload Too Large", b"Query response exceeds size limit")
+            return _http_resp(200, "OK", body, "application/json", private=True)
 
         if path == "/replay":
-            if not self.allow_replay or self.game.phase != "finished":
-                return _http_resp(403, "Forbidden", b"Replay is only available after match finishes")
-            try:
-                rep = self.game.get_replay()
-            except Exception:
-                return _http_resp(500, "Internal Server Error", b"Internal server error")
+            async with self._lock:
+                if not self.allow_replay or self.game.phase != "finished":
+                    return _http_resp(403, "Forbidden", b"Replay is only available after match finishes")
+                try:
+                    rep = self.game.get_replay()
+                except Exception:
+                    return _http_resp(500, "Internal Server Error", b"Internal server error")
             if rep is None:
                 return _http_resp(404, "Not Found", b"Replay not available")
-            return _http_resp(
-                200,
-                "OK",
-                json.dumps(rep, ensure_ascii=False).encode("utf-8"),
-                "application/json",
-                private=True,
-            )
+            body = json.dumps(rep, ensure_ascii=False).encode("utf-8")
+            if len(body) > self.max_asset_bytes:
+                return _http_resp(413, "Payload Too Large", b"Replay exceeds size limit")
+            return _http_resp(200, "OK", body, "application/json", private=True)
 
         return _http_resp(404, "Not Found", b"Not Found")
 
@@ -786,12 +799,15 @@ class GameJackServer:
                     async with self._lock:
                         if self._connections.get(seat) is not ws:
                             return
-                        try:
-                            reset_frames = self.game.reset_game(seed=msg.get("seed"))
-                            self._ack_cache.clear()
-                            r_players, r_specs = self._build_push_batch(reset_frames)
-                        except Exception:
-                            reset_err = {"type": "error", "code": "internal_error", "message": "Failed to reset game."}
+                        if self.game.phase == "waiting":
+                            reset_err = {"type": "error", "code": "invalid_message", "message": "Cannot reset before match starts."}
+                        else:
+                            try:
+                                reset_frames = self.game.reset_game(seed=msg.get("seed"))
+                                self._ack_cache.clear()
+                                r_players, r_specs = self._build_push_batch(reset_frames)
+                            except Exception:
+                                reset_err = {"type": "error", "code": "internal_error", "message": "Failed to reset game."}
                     if reset_err is not None:
                         await self._send_json(ws, reset_err)
                     else:
@@ -832,6 +848,12 @@ class GameJackServer:
                         )
                         continue
 
+                    if "params" in msg and msg["params"] is None:
+                        await self._send_json(
+                            ws,
+                            {"type": "ack", "id": aid, "ok": False, "code": "invalid_params", "message": "Field 'params' must be a JSON object, not null."},
+                        )
+                        continue
                     try:
                         digest = _action_digest(msg.get("seq"), msg.get("name"), msg.get("params", {}))
                     except (TypeError, ValueError):

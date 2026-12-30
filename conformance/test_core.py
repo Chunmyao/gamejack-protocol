@@ -854,6 +854,119 @@ async def test_adversarial_regressions() -> None:
     assert validate_params({"a": {"type": "int[]", "min_items": "bad"}}, {"a": [1]}) is None
     print("[PASS] R10 malformed array specs handled safely")
 
+    # 12. Final surgical hardening: custom phase, waiting sync/reset, strict ASCII version, null params, WS Host, Content-Length, query 413, MCP query/? & duplicate fast-path
+    from gamejack.protocol import parse_major
+
+    assert parse_major("١.٠") is None
+    assert parse_major("1.0") == 1
+    assert validate_params({"n": {"type": "int", "optional": True}}, {"n": None}) is not None
+
+    class CustomPhaseGame(GameAdapter):
+        game_name = "custom-phase"
+        max_players = 2
+        allow_reset = True
+        http_data = True
+
+        def __init__(self) -> None:
+            super().__init__()
+            self._dealt = False
+
+        def on_start(self) -> str:
+            self._dealt = True
+            self.phase = "boss_intro"
+            self.active_seat = "player_1"
+            return "Boss approaches!"
+
+        def get_state(self, seat: str) -> dict[str, Any]:
+            if not self._dealt:
+                raise KeyError("not dealt yet")
+            return {"dealt": True}
+
+        def get_actions(self, seat: str) -> list[dict[str, Any]]:
+            return [{"name": "skip_intro"}]
+
+        def on_action(self, seat: str, name: str, params: dict[str, Any]) -> str:
+            self.phase = "playing"
+            return "Intro skipped."
+
+        def get_http_query(self, seat: str | None, view: str, topic: str) -> Any:
+            if topic == "huge":
+                return {"blob": "X" * 2048}
+            return {"ok": True}
+
+    srv_f = create_server(CustomPhaseGame, port=0, max_asset_bytes=512)
+    await srv_f.start()
+    uri_f = f"ws://127.0.0.1:{srv_f.bound_port}"
+    port_f = srv_f.bound_port
+    c1, c2 = GameJackClient(uri_f), GameJackClient(uri_f)
+    try:
+        # Waiting phase: sync returns empty waiting frame (no KeyError), reset is rejected
+        await c1.connect(name="P1")
+        snap_w = await c1.sync()
+        assert snap_w["phase"] == "waiting" and snap_w["actions"] == []
+        await c1._ws.send(json.dumps({"type": "reset"}))
+        err_w = await c1.recv()
+        assert err_w["type"] == "error" and err_w["code"] == "invalid_message"
+
+        # WS Upgrade with non-loopback Host MUST be rejected (403)
+        ws_host_rejected = False
+        try:
+            async with websockets.connect(uri_f, additional_headers={"Host": "evil.example"}):
+                pass
+        except Exception:
+            ws_host_rejected = True
+        assert ws_host_rejected, "WS Upgrade with non-loopback Host MUST be rejected"
+
+        # Malformed Content-Length: 1_0 MUST be rejected (socket closed / non-200)
+        def _send_bad_cl() -> bytes:
+            import socket
+
+            with socket.create_connection(("127.0.0.1", port_f), timeout=2.0) as s:
+                s.sendall(b"POST /debug/state HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 1_0\r\n\r\n")
+                return s.recv(1024)
+
+        raw_cl_resp = await asyncio.to_thread(_send_bad_cl)
+        assert b"200 OK" not in raw_cl_resp
+
+        # Custom phase 'boss_intro' MUST stay actionable (no soft-lock)
+        await c2.connect(name="P2")
+        f_p1 = await c1.recv_frame()
+        await c2.recv_frame()
+        assert f_p1["phase"] == "boss_intro" and f_p1["actions"]
+
+        # Explicit "params": null MUST return invalid_params
+        await c1._ws.send(json.dumps({"type": "action", "id": "nullp", "seq": f_p1["seq"], "name": "skip_intro", "params": None}))
+        ack_np = await c1.recv()
+        assert ack_np["type"] == "ack" and ack_np["ok"] is False and ack_np["code"] == "invalid_params"
+
+        # Valid action in custom phase succeeds
+        ack_cp = await c1.act("skip_intro", action_id="cp_ok", seq=f_p1["seq"])
+        assert ack_cp["ok"] is True
+        await c1.recv_frame()
+
+        # Oversized /query/ returns 413
+        st_q, _, _ = await c1.http_get("/query/huge")
+        assert st_q == 413, f"Expected 413 on oversized /query/huge, got {st_q}"
+
+        # MCP rejects query injection topic and fast-returns duplicate ack (<0.3s)
+        mcp_f = GameJackMCPServer(default_uri=uri_f)
+        mcp_f.client = c1
+        q_bad = await mcp_f.handle_request(
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "gamejack_query", "arguments": {"topic": "ok?x=1"}}}
+        )
+        assert q_bad["result"]["isError"] is True
+        t_dup = time.perf_counter()
+        # Use client.act directly via MCP by checking duplicate skips 1.5s wait
+        dup_resp = await mcp_f.handle_request(
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "gamejack_act", "arguments": {"name": "skip_intro", "seq": 1}}}
+        )
+        assert dup_resp is not None and (time.perf_counter() - t_dup) < 0.5
+        print("[PASS] Final 9 hardening checks (phase, waiting, ASCII v, null, WS Host, CL, query 413, MCP)")
+    finally:
+        await c1.close()
+        await c2.close()
+        await srv_f.stop()
+
 
 async def main() -> int:
     test_validate_params_v10()

@@ -24,11 +24,11 @@ FORBIDDEN_KEY_PREFIXES = ("omniscient_", "debug_", "_internal_")
 
 
 def parse_major(version: Any) -> int | None:
-    """Return integer major version for 'major.minor' strings, else None."""
+    """Return integer major version for ASCII 'major.minor' strings, else None."""
     if not isinstance(version, str):
         return None
     parts = version.split(".")
-    if len(parts) != 2 or not all(p.isdigit() for p in parts):
+    if len(parts) != 2 or not all(p.isascii() and p.isdigit() for p in parts):
         return None
     return int(parts[0])
 
@@ -168,10 +168,12 @@ def validate_params(schema: dict[str, Any], provided: Any, *, prefix: str = "") 
         if not isinstance(raw_spec, dict):
             continue
         optional = bool(raw_spec.get("optional", False))
-        if pname not in provided or provided[pname] is None:
+        if pname not in provided:
             if not optional:
                 return f"Missing required parameter '{prefix}{pname}'."
             continue
+        if provided[pname] is None:
+            return f"Parameter '{prefix}{pname}' MUST NOT be null."
         err = validate_param_value(f"{prefix}{pname}", raw_spec, provided[pname])
         if err is not None:
             return err

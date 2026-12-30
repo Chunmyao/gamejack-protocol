@@ -10,7 +10,7 @@ readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
 dependencies = [
-    "websockets>=14.0",
+    "websockets>=17.0,<18",
 ]
 
 [project.optional-dependencies]

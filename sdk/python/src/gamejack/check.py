@@ -160,6 +160,11 @@ async def run_v10_conformance(uri: str, *, players: int = 1, skip_origin_check: 
         rep = json.loads(await asyncio.wait_for(ws.recv(), timeout=3.0))
         _validate_schema(rep, "version_mismatch")
         assert rep.get("type") == "error" and rep.get("code") == "version_mismatch", f"Expected version_mismatch, got {rep}"
+    async with websockets.connect(uri) as ws:
+        await ws.send(json.dumps({"type": "join", "name": "NoVer"}))
+        rep = json.loads(await asyncio.wait_for(ws.recv(), timeout=3.0))
+        _validate_schema(rep, "missing_version")
+        assert rep.get("type") == "error", f"Expected error for missing v, got {rep}"
     passed.append("1. version_mismatch")
 
     # 2. Join players & validate initial frames
