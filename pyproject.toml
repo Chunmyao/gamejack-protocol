@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gamejack"
-version = "0.4.0"
-description = "Non-visual, semantic-native game peripheral protocol (GJ v0.4) with adapter SDK, conformance checker, and CLI."
+version = "1.0.0a1"
+description = "Non-visual, semantic-native game peripheral protocol (GJ v1.0 draft) with adapter SDK, client, conformance checker, and CLI."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"

@@ -1,0 +1,152 @@
+"""Shared async GameJack v1.0 WebSocket + HTTP client."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import urllib.error
+import urllib.request
+import uuid
+from typing import Any
+from urllib.parse import urlparse
+
+import websockets
+
+from gamejack.protocol import PROTOCOL_VERSION, normalize_frame
+
+
+class GameJackClient:
+    """Async client for GameJack v1.0 WS control plane + same-port HTTP data plane."""
+
+    def __init__(self, uri: str) -> None:
+        self.uri = uri
+        self._ws: Any = None
+        self.seat: str | None = None
+        self.token: str | None = None
+        self.role: str = "player"
+        self.view: str | None = None
+        self.game: str | None = None
+        self.rules: str = ""
+        self.capabilities: dict[str, Any] = {}
+        self.last_frame: dict[str, Any] | None = None
+        self.last_seq: int = 0
+
+    @property
+    def http_base_url(self) -> str:
+        parsed = urlparse(self.uri)
+        scheme = "https" if parsed.scheme == "wss" else "http"
+        return f"{scheme}://{parsed.netloc}"
+
+    async def connect(
+        self,
+        *,
+        name: str = "GJ-Client",
+        token: str | None = None,
+        role: str = "player",
+        view: str | None = None,
+        seat: str | None = None,
+        v: str = PROTOCOL_VERSION,
+    ) -> dict[str, Any]:
+        self._ws = await websockets.connect(self.uri)
+        join_msg: dict[str, Any] = {"type": "join", "v": v}
+        if name:
+            join_msg["name"] = name
+        if token:
+            join_msg["token"] = token
+        if role != "player":
+            join_msg["role"] = role
+        if view is not None:
+            join_msg["view"] = view
+        if seat is not None:
+            join_msg["seat"] = seat
+        await self._ws.send(json.dumps(join_msg))
+        reply = json.loads(await self._ws.recv())
+        if reply.get("type") == "joined":
+            self.seat = reply.get("seat")
+            self.token = reply.get("token") or token
+            self.role = reply.get("role", "player")
+            self.view = reply.get("view")
+            self.game = reply.get("game")
+            self.rules = reply.get("rules", "")
+            self.capabilities = reply.get("capabilities") or {}
+        return reply
+
+    async def recv(self, timeout: float = 5.0) -> dict[str, Any]:
+        raw = await asyncio.wait_for(self._ws.recv(), timeout=timeout)
+        msg = json.loads(raw)
+        if msg.get("type") == "frame":
+            norm = normalize_frame(msg, default_seat=self.seat)
+            self.last_frame = norm
+            self.last_seq = norm["seq"]
+            return norm
+        return msg
+
+    async def recv_frame(self, timeout: float = 5.0) -> dict[str, Any]:
+        while True:
+            msg = await self.recv(timeout=timeout)
+            if msg.get("type") == "frame":
+                return msg
+
+    async def act(
+        self,
+        name: str,
+        params: dict[str, Any] | None = None,
+        *,
+        action_id: str | None = None,
+        seq: int | None = None,
+        include_token: bool = False,
+        timeout: float = 5.0,
+    ) -> dict[str, Any]:
+        aid = action_id or f"act_{uuid.uuid4().hex[:8]}"
+        payload: dict[str, Any] = {
+            "type": "action",
+            "id": aid,
+            "seq": self.last_seq if seq is None else seq,
+            "name": name,
+        }
+        if params:
+            payload["params"] = params
+        if include_token and self.token:
+            payload["token"] = self.token
+        await self._ws.send(json.dumps(payload))
+        while True:
+            msg = await self.recv(timeout=timeout)
+            if msg.get("type") == "ack" and msg.get("id") == aid:
+                return msg
+
+    async def sync(self, *, full_grid: bool = False, timeout: float = 5.0) -> dict[str, Any]:
+        payload: dict[str, Any] = {"type": "sync"}
+        if full_grid:
+            payload["full_grid"] = True
+        await self._ws.send(json.dumps(payload))
+        return await self.recv_frame(timeout=timeout)
+
+    async def reset(self, *, seed: int | str | None = None, timeout: float = 5.0) -> dict[str, Any]:
+        payload: dict[str, Any] = {"type": "reset"}
+        if seed is not None:
+            payload["seed"] = seed
+        await self._ws.send(json.dumps(payload))
+        return await self.recv(timeout=timeout)
+
+    async def http_get(self, path: str, *, token: str | None = None) -> tuple[int, dict[str, str], bytes]:
+        """Fetch from same-port HTTP data plane using `Authorization: Bearer <token>`."""
+        url = f"{self.http_base_url}{path}"
+        headers: dict[str, str] = {}
+        auth_tok = token if token is not None else self.token
+        if auth_tok:
+            headers["Authorization"] = f"Bearer {auth_tok}"
+
+        def _do_request() -> tuple[int, dict[str, str], bytes]:
+            req = urllib.request.Request(url, headers=headers, method="GET")
+            try:
+                with urllib.request.urlopen(req, timeout=5.0) as resp:
+                    return resp.status, dict(resp.headers.items()), resp.read()
+            except urllib.error.HTTPError as exc:
+                return exc.code, dict(exc.headers.items()), exc.read()
+
+        return await asyncio.to_thread(_do_request)
+
+    async def close(self) -> None:
+        if self._ws is not None:
+            await self._ws.close()
+            self._ws = None
