@@ -1,10 +1,8 @@
 {
-  "type": "semantic_frame",
-  "protocol": "0.4",
-  "frame_id": 1,
-  "thought": "I will bluff.",
-  "self": { "id": "player_1", "private": {}, "public": {} },
-  "world": { "status": "playing" },
-  "events": [],
-  "available_actions": []
+  "type": "frame",
+  "seq": 1,
+  "phase": "playing",
+  "thought": "hidden reasoning",
+  "state": {},
+  "actions": []
 }

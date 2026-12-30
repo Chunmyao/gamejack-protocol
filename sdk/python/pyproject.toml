@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gamejack"
+version = "1.0.0a1"
+description = "Non-visual, semantic-native game peripheral protocol (GJ v1.0 draft) with adapter SDK, client, conformance checker, MCP bridge, and CLI."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = [
+    "websockets>=14.0",
+]
+
+[project.optional-dependencies]
+dev = ["jsonschema>=4.0"]
+
+[project.scripts]
+gj = "gamejack.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+gamejack = ["schemas/*.json"]

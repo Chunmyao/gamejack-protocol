@@ -1,7 +1,0 @@
-{
-  "type": "semantic_action",
-  "seat_token": "tok_a1b2c3d4",
-  "action_id": "act_min_001",
-  "frame_id": 1,
-  "action": "pass"
-}

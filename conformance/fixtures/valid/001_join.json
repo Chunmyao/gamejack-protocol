@@ -1,5 +1,5 @@
 {
   "type": "join",
-  "protocol": "0.4",
+  "v": "1.0",
   "name": "Agent-Alpha"
 }

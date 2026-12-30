@@ -1,0 +1,531 @@
+"""End-to-end tests for pure GameJack v1.0 core (protocol, adapter, server, HTTP data plane, client, checker)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+from jsonschema import Draft202012Validator
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_SDK_SRC = _REPO_ROOT / "sdk" / "python" / "src"
+if str(_SDK_SRC) not in sys.path:
+    sys.path.insert(0, str(_SDK_SRC))
+
+from gamejack import (  # noqa: E402
+    GameAdapter,
+    GameJackClient,
+    GameJackMCPServer,
+    create_server,
+    run_v10_conformance,
+    validate_params,
+)
+
+_SCHEMA = json.loads((_REPO_ROOT / "spec" / "gamejack-1.0.schema.json").read_text(encoding="utf-8"))
+_VALIDATOR = Draft202012Validator(_SCHEMA)
+
+
+def _assert_schema_valid(msg: dict[str, Any], label: str) -> None:
+    errors = list(_VALIDATOR.iter_errors(msg))
+    assert not errors, f"{label} failed v1.0 JSON Schema: {errors[0].message} | payload={msg}"
+
+
+class GuessGameV1(GameAdapter):
+    game_name = "guess-number"
+    max_players = 1
+    rules = "Guess an integer from 1 to 10."
+    allow_reset = True
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._target = 7
+        self.steps = 0
+
+    def on_start(self) -> str:
+        self.active_seat = "player_1"
+        return "Game started."
+
+    def on_reset(self, seed: int | str | None = None) -> str:
+        self._target = 3 if seed == 42 else 7
+        self.steps = 0
+        self.winner = None
+        self.active_seat = "player_1"
+        return f"Reset done."
+
+    def get_state(self, seat: str) -> dict[str, Any]:
+        # Single-player ergonomic form: plain dict (no self.private/public needed)
+        return {"steps": self.steps}
+
+    def get_actions(self, seat: str) -> list[dict[str, Any]]:
+        return [
+            {
+                "name": "guess",
+                "description": "Guess 1..10",
+                "params": {"n": {"type": "int", "min": 1, "max": 10}},
+            }
+        ]
+
+    def on_action(self, seat: str, name: str, params: dict[str, Any]) -> str:
+        self.steps += 1
+        n = params["n"]
+        if n == self._target:
+            self.finish(winner=seat)
+            return "Correct!"
+        return "Too low." if n < self._target else "Too high."
+
+
+class MiniPokerV1(GameAdapter):
+    game_name = "mini-poker"
+    max_players = 2
+    rules = "2-player hidden-card test game."
+    http_data = True
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._hands = {"player_1": ["AS", "KH"], "player_2": ["2C", "7D"]}
+        self.pot = 10
+
+    def on_start(self) -> str:
+        self.active_seat = "player_1"
+        return "Dealt hole cards."
+
+    def get_state(self, seat: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        return (
+            {"hand": list(self._hands[seat])},
+            {"card_count": len(self._hands[seat])},
+            {"pot": self.pot, "active_seat": self.active_seat},
+        )
+
+    def get_public_state(self) -> dict[str, Any]:
+        return {"pot": self.pot, "active_seat": self.active_seat}
+
+    def get_actions(self, seat: str) -> list[dict[str, Any]]:
+        return [{"name": "check"}, {"name": "fold", "destructive": True}]
+
+    def on_action(self, seat: str, name: str, params: dict[str, Any]) -> str:
+        if name == "fold":
+            winner = "player_2" if seat == "player_1" else "player_1"
+            self.finish(winner=winner)
+            return f"{seat} folded."
+        self.active_seat = "player_2" if seat == "player_1" else "player_1"
+        return f"{seat} checked."
+
+    def get_http_asset(self, seat: str | None, view: str, asset_id: str) -> tuple[bytes, str] | None:
+        if asset_id == "oversized":
+            return b"x" * 2048, "application/octet-stream"
+        if asset_id == "p1_card":
+            if view == "omniscient" or seat == "player_1":
+                return b"PNG_P1_SECRET", "image/png"
+            raise PermissionError("Not your card")
+        return None
+
+    def get_http_query(self, seat: str | None, view: str, topic: str) -> Any:
+        if topic == "table":
+            return {"pot": self.pot, "seat": seat, "view": view}
+        if topic == "p1_secret":
+            if view == "omniscient" or seat == "player_1":
+                return {"hand": self._hands["player_1"]}
+            raise PermissionError("Forbidden")
+        return None
+
+    def get_replay(self) -> dict[str, Any]:
+        return {"v": "1.0", "game": self.game_name, "seed": 999, "winner": self.winner, "history": []}
+
+    def on_debug_state(self, patch: dict[str, Any]) -> dict[str, Any]:
+        if "pot" in patch:
+            if not isinstance(patch["pot"], int) or isinstance(patch["pot"], bool):
+                raise ValueError("pot must be an integer")
+            self.pot = patch["pot"]
+        return {"pot": self.pot}
+
+
+def test_validate_params_v10() -> None:
+    assert validate_params({"n": {"type": "int", "min": 1, "max": 10}}, {"n": 5}) is None
+    assert validate_params({"n": {"type": "int"}}, {"n": True}) is not None
+    assert (
+        validate_params(
+            {"pos": {"type": "object", "properties": {"x": {"type": "int"}}}},
+            {"pos": {"x": 3}},
+        )
+        is None
+    )
+    # Deprecated 'fields' alias must be rejected in v1.0
+    assert (
+        validate_params(
+            {"pos": {"type": "object", "fields": {"x": {"type": "int"}}}},
+            {"pos": {"x": 3}},
+        )
+        is not None
+    )
+    print("[PASS] validate_params v1.0 strict checks")
+
+
+async def test_single_player_and_client() -> None:
+    srv = create_server(GuessGameV1, port=0)
+    await srv.start()
+    uri = f"ws://127.0.0.1:{srv.bound_port}"
+    try:
+        res = await run_v10_conformance(uri, players=1)
+        assert len(res["passed"]) == 6, res
+        print(f"[PASS] GuessGameV1 black-box conformance ({len(res['passed'])}/6)")
+    finally:
+        await srv.stop()
+
+    # Fresh server for GameJackClient + sync + reset + minimal frame schema check
+    srv2 = create_server(GuessGameV1, port=0)
+    await srv2.start()
+    uri2 = f"ws://127.0.0.1:{srv2.bound_port}"
+    client = GameJackClient(uri2)
+    try:
+        joined = await client.connect(name="Tester")
+        _assert_schema_valid(joined, "joined")
+        assert joined.get("game") == "guess-number"
+        assert joined.get("capabilities", {}).get("reset") is True
+
+        f1 = await client.recv_frame()
+        # Single-player playing frame omits phase & self on wire, normalized by client
+        assert f1["seq"] == 1 and f1["phase"] == "playing" and f1["state"] == {"steps": 0}
+
+        # Sync returns same seq
+        snap = await client.sync()
+        assert snap["seq"] == 1
+
+        # Win by guessing 7 (without sending token!)
+        ack = await client.act("guess", {"n": 7})
+        _assert_schema_valid(ack, "ack_win")
+        assert ack["ok"] is True and ack["seq"] == 2
+        f2 = await client.recv_frame()
+        assert f2["phase"] == "finished" and f2["actions"] == []
+
+        # Reset with seed=42 -> target becomes 3, seq restarts at 1
+        f_reset = await client.reset(seed=42)
+        assert f_reset["type"] == "frame" and f_reset["seq"] == 1 and f_reset["phase"] == "playing"
+        ack_r = await client.act("guess", {"n": 3})
+        assert ack_r["ok"] is True
+        f_win2 = await client.recv_frame()
+        assert f_win2["phase"] == "finished"
+        print("[PASS] GameJackClient + sync + reset + schema checks")
+    finally:
+        await client.close()
+        await srv2.stop()
+
+
+async def test_multiplayer_spectators_and_http_data() -> None:
+    admin_tok = "spec_admin_secret_12345"
+    srv = create_server(
+        MiniPokerV1,
+        port=0,
+        allow_omniscient=True,
+        spectator_token=admin_tok,
+        allow_replay=True,
+        max_asset_bytes=1024,
+    )
+    await srv.start()
+    uri = f"ws://127.0.0.1:{srv.bound_port}"
+
+    p1 = GameJackClient(uri)
+    p2 = GameJackClient(uri)
+    spec_pub = GameJackClient(uri)
+    spec_seat = GameJackClient(uri)
+    spec_omni = GameJackClient(uri)
+    try:
+        j1 = await p1.connect(name="Alice")
+        j2 = await p2.connect(name="Bob")
+        _assert_schema_valid(j1, "p1_joined")
+        _assert_schema_valid(j2, "p2_joined")
+
+        f1 = await p1.recv_frame()
+        f2 = await p2.recv_frame()
+        assert f1["self"]["private"]["hand"] == ["AS", "KH"]
+        assert f2["self"]["private"]["hand"] == ["2C", "7D"]
+        assert "AS" not in json.dumps(f2) and "2C" not in json.dumps(f1)
+
+        # Public spectator sees NO hole cards and is read-only
+        jp = await spec_pub.connect(role="spectator", view="public")
+        _assert_schema_valid(jp, "spec_pub_joined")
+        fp = await spec_pub.recv_frame()
+        assert fp["actions"] == [] and "AS" not in json.dumps(fp) and "2C" not in json.dumps(fp)
+
+        # Seat spectator follows player_1 WITHOUT kicking player_1!
+        js = await spec_seat.connect(role="spectator", view="seat", seat="player_1", token=p1.token)
+        _assert_schema_valid(js, "spec_seat_joined")
+        fs = await spec_seat.recv_frame()
+        assert fs["self"]["private"]["hand"] == ["AS", "KH"]
+        assert fs["actions"] == [] and "2C" not in json.dumps(fs)
+
+        # Omniscient spectator with valid admin token sees both hands, still read-only
+        jo = await spec_omni.connect(role="spectator", view="omniscient", token=admin_tok)
+        _assert_schema_valid(jo, "spec_omni_joined")
+        fo = await spec_omni.recv_frame()
+        assert fo["actions"] == []
+        assert fo["state"]["players"]["player_1"]["private"]["hand"] == ["AS", "KH"]
+        assert fo["state"]["players"]["player_2"]["private"]["hand"] == ["2C", "7D"]
+
+        # Same-port HTTP data plane security checks
+        # 1. Missing Bearer -> 401
+        st, hdrs, _ = await p1.http_get("/query/table", token="")
+        assert st == 401 and "Access-Control-Allow-Origin" not in hdrs
+        # 2. Query token -> 403
+        st, _, _ = await p1.http_get(f"/query/table?token={p1.token}")
+        assert st == 403
+        # 3. Authorized Bearer on own asset -> 200; other player -> 403
+        st, hdrs, body = await p1.http_get("/assets/p1_card")
+        assert st == 200 and body == b"PNG_P1_SECRET" and "Access-Control-Allow-Origin" not in hdrs
+        st, _, _ = await p2.http_get("/assets/p1_card")
+        assert st == 403
+        # 4. Oversized asset -> 413
+        st, _, _ = await p1.http_get("/assets/oversized")
+        assert st == 413
+        # 5. Replay locked during playing -> 403
+        st, _, _ = await p1.http_get("/replay")
+        assert st == 403
+
+        # Verify player_1 was NOT kicked by seat spectator: p1 can still act and fold!
+        ack_fold = await p1.act("fold")
+        assert ack_fold["ok"] is True
+        f1_end = await p1.recv_frame()
+        assert f1_end["phase"] == "finished"
+
+        # Now replay unlocks -> 200 and validates against v1.0 replay schema!
+        st, _, rep_bytes = await p1.http_get("/replay")
+        assert st == 200
+        rep_obj = json.loads(rep_bytes.decode("utf-8"))
+        _assert_schema_valid(rep_obj, "replay")
+        assert rep_obj["winner"] == "player_2"
+
+        print("[PASS] Multiplayer isolation + 3-view spectators + HTTP data plane security")
+    finally:
+        for c in (p1, p2, spec_pub, spec_seat, spec_omni):
+            await c.close()
+        await srv.stop()
+
+
+async def test_multiplayer_conformance() -> None:
+    srv = create_server(MiniPokerV1, port=0)
+    await srv.start()
+    uri = f"ws://127.0.0.1:{srv.bound_port}"
+    try:
+        res = await run_v10_conformance(uri, players=2)
+        assert len(res["passed"]) == 7, res  # includes HTTP data security check!
+        print(f"[PASS] MiniPokerV1 2-player + HTTP black-box conformance ({len(res['passed'])}/7)")
+    finally:
+        await srv.stop()
+
+
+async def test_debug_state_endpoint() -> None:
+    # 1. Default server (allow_debug=False) rejects POST /debug/state with 403
+    srv_off = create_server(MiniPokerV1, port=0)
+    await srv_off.start()
+    c_off = GameJackClient(f"ws://127.0.0.1:{srv_off.bound_port}")
+    try:
+        st, hdrs, _ = await c_off.http_post("/debug/state", {"pot": 500}, token="any")
+        assert st == 403 and "Access-Control-Allow-Origin" not in hdrs
+    finally:
+        await srv_off.stop()
+
+    # 2. allow_debug=True without debug_token fails closed (403)
+    srv_notok = create_server(MiniPokerV1, port=0, allow_debug=True)
+    await srv_notok.start()
+    c_notok = GameJackClient(f"ws://127.0.0.1:{srv_notok.bound_port}")
+    try:
+        st, _, _ = await c_notok.http_post("/debug/state", {"pot": 500}, token="any")
+        assert st == 403
+    finally:
+        await srv_notok.stop()
+
+    # 3. allow_debug=True + debug_token: enforces token isolation & broadcasts updated frames
+    dbg_tok = "dbg_secret_only_for_tests_98765"
+    srv = create_server(MiniPokerV1, port=0, allow_debug=True, debug_token=dbg_tok)
+    await srv.start()
+    uri = f"ws://127.0.0.1:{srv.bound_port}"
+    p1 = GameJackClient(uri)
+    p2 = GameJackClient(uri)
+    try:
+        await p1.connect(name="Alice")
+        await p2.connect(name="Bob")
+        f1 = await p1.recv_frame()
+        f2 = await p2.recv_frame()
+        assert f1["seq"] == 1 and f1["state"]["pot"] == 10 and f2["seq"] == 1
+
+        # Missing Bearer -> 401
+        st, _, _ = await p1.http_post("/debug/state", {"pot": 999}, token="")
+        assert st == 401
+        # Query token -> 403
+        st, _, _ = await p1.http_post(f"/debug/state?token={dbg_tok}", {"pot": 999}, token=dbg_tok)
+        assert st == 403
+        # Normal player token -> 403
+        st, _, _ = await p1.http_post("/debug/state", {"pot": 999})
+        assert st == 403
+        # GET method -> 405
+        st, _, _ = await p1.http_get("/debug/state", token=dbg_tok)
+        assert st == 405
+        # Non-object body -> 400
+        st, _, _ = await p1.http_post("/debug/state", [1, 2, 3], token=dbg_tok)
+        assert st == 400
+        # Invalid patch value -> 400
+        st, _, _ = await p1.http_post("/debug/state", {"pot": "bad"}, token=dbg_tok)
+        assert st == 400
+
+        # Valid debug_token -> 200, no CORS, and pushes fresh frame to both players!
+        st, hdrs, body = await p1.http_post("/debug/state", {"pot": 999}, token=dbg_tok)
+        assert st == 200 and "Access-Control-Allow-Origin" not in hdrs
+        resp_obj = json.loads(body.decode("utf-8"))
+        assert resp_obj == {"ok": True, "result": {"pot": 999}}
+
+        f1_new = await p1.recv_frame()
+        f2_new = await p2.recv_frame()
+        assert f1_new["seq"] == 2 and f1_new["state"]["pot"] == 999
+        assert f2_new["seq"] == 2 and f2_new["state"]["pot"] == 999
+        print("[PASS] Optional POST /debug/state isolation & live frame push")
+    finally:
+        await p1.close()
+        await p2.close()
+        await srv.stop()
+
+
+async def test_context_manager_mcp_and_cli() -> None:
+    # 1. async with GameJackClient + gj check CLI
+    srv = create_server(GuessGameV1, port=0)
+    await srv.start()
+    uri = f"ws://127.0.0.1:{srv.bound_port}"
+    try:
+        async with GameJackClient(uri) as client:
+            j = await client.connect(name="CtxUser")
+            _assert_schema_valid(j, "ctx_joined")
+            f1 = await client.recv_frame()
+            assert f1["seq"] == 1
+        assert client._ws is None
+        print("[PASS] GameJackClient async context manager")
+    finally:
+        await srv.stop()
+
+    # Run `gj check --help` and `gj mcp --help` and live `gj check`
+    srv_cli = create_server(GuessGameV1, port=0)
+    await srv_cli.start()
+    uri_cli = f"ws://127.0.0.1:{srv_cli.bound_port}"
+    try:
+        for flag_args in (["-m", "gamejack.cli", "check", "--help"], ["-m", "gamejack.cli", "mcp", "--help"]):
+            proc = await asyncio.to_thread(
+                subprocess.run,
+                [sys.executable, *flag_args],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert proc.returncode == 0, f"CLI {flag_args} failed: {proc.stderr}"
+
+        proc_live = await asyncio.to_thread(
+            subprocess.run,
+            [sys.executable, "-m", "gamejack.cli", "check", uri_cli, "--players", "1"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_live.returncode == 0, f"gj check failed: {proc_live.stdout}\n{proc_live.stderr}"
+        print("[PASS] gj CLI (check --help, mcp --help, live check)")
+    finally:
+        await srv_cli.stop()
+
+    # 2. Thin MCP Bridge end-to-end against MiniPokerV1 (includes gamejack_query!)
+    srv_mcp = create_server(MiniPokerV1, port=0)
+    await srv_mcp.start()
+    uri_mcp = f"ws://127.0.0.1:{srv_mcp.bound_port}"
+    p2 = GameJackClient(uri_mcp)
+    mcp = GameJackMCPServer(default_uri=uri_mcp)
+    try:
+        init = await mcp.handle_request({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        assert init and init["result"]["serverInfo"]["name"] == "gamejack-mcp"
+        assert await mcp.handle_request({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
+
+        tl = await mcp.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        tool_names = {t["name"] for t in tl["result"]["tools"]}
+        assert tool_names == {"gamejack_join", "gamejack_state", "gamejack_act", "gamejack_query", "gamejack_leave"}
+
+        await p2.connect(name="Opponent")
+        jr = await mcp.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "gamejack_join", "arguments": {"name": "MCP-Player"}},
+            }
+        )
+        assert not jr["result"]["isError"]
+        j_payload = json.loads(jr["result"]["content"][0]["text"])
+        assert j_payload["joined"]["type"] == "joined"
+
+        st_resp = await mcp.handle_request(
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "gamejack_state", "arguments": {}}}
+        )
+        assert not st_resp["result"]["isError"]
+        st_payload = json.loads(st_resp["result"]["content"][0]["text"])
+        assert st_payload["seq"] == 1
+
+        q_resp = await mcp.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {"name": "gamejack_query", "arguments": {"topic": "table"}},
+            }
+        )
+        assert not q_resp["result"]["isError"]
+        assert json.loads(q_resp["result"]["content"][0]["text"])["pot"] == 10
+
+        act_name = st_payload["actions"][0]["name"] if st_payload["actions"] else "check"
+        if st_payload["actions"]:
+            ar = await mcp.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 6,
+                    "method": "tools/call",
+                    "params": {"name": "gamejack_act", "arguments": {"name": act_name}},
+                }
+            )
+            assert not ar["result"]["isError"], ar
+        else:
+            # p2 holds turn first; after p2 acts, refresh MCP state to get seq=2
+            f2 = await p2.recv_frame()
+            assert f2["actions"]
+            await p2.act("check")
+            await mcp.handle_request(
+                {"jsonrpc": "2.0", "id": 60, "method": "tools/call", "params": {"name": "gamejack_state", "arguments": {}}}
+            )
+            ar = await mcp.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 6,
+                    "method": "tools/call",
+                    "params": {"name": "gamejack_act", "arguments": {"name": "check"}},
+                }
+            )
+            assert not ar["result"]["isError"], ar
+
+        lr = await mcp.handle_request(
+            {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "gamejack_leave", "arguments": {}}}
+        )
+        assert not lr["result"]["isError"]
+        print("[PASS] GameJackMCPServer 5-tool end-to-end flow")
+    finally:
+        await mcp.close()
+        await p2.close()
+        await srv_mcp.stop()
+
+
+async def main() -> int:
+    test_validate_params_v10()
+    await test_single_player_and_client()
+    await test_multiplayer_spectators_and_http_data()
+    await test_multiplayer_conformance()
+    await test_debug_state_endpoint()
+    await test_context_manager_mcp_and_cli()
+    print("ALL v1.0 CORE TESTS PASSED")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(asyncio.run(main()))

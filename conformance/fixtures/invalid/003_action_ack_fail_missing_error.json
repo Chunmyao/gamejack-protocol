@@ -1,6 +1,0 @@
-{
-  "type": "action_ack",
-  "action_id": "act_003",
-  "ok": false,
-  "detail": "Missing error code."
-}

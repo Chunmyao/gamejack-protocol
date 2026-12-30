@@ -1,0 +1,308 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gamejack-protocol.example/schemas/gamejack-1.0.schema.json",
+  "title": "GameJack (GJ) v1.0 Draft Protocol Messages & Replay",
+  "description": "Minimal one-page JSON Schema for GameJack v1.0 (1.0.0-alpha.1). Uniform short keys, sparse defaults, code+message errors, role-based join, and WS control-plane + same-port HTTP data-plane separation.",
+  "oneOf": [
+    { "$ref": "#/$defs/join" },
+    { "$ref": "#/$defs/joined" },
+    { "$ref": "#/$defs/frame" },
+    { "$ref": "#/$defs/action" },
+    { "$ref": "#/$defs/ack" },
+    { "$ref": "#/$defs/error" },
+    { "$ref": "#/$defs/sync" },
+    { "$ref": "#/$defs/reset" },
+    { "$ref": "#/$defs/replay" }
+  ],
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+$"
+    },
+    "role": {
+      "type": "string",
+      "enum": ["player", "spectator"]
+    },
+    "spectator_view": {
+      "type": "string",
+      "enum": ["public", "seat", "omniscient"]
+    },
+    "urgency": {
+      "type": "string",
+      "enum": ["interrupt", "normal", "background"]
+    },
+    "trust": {
+      "type": "string",
+      "enum": ["system", "player"]
+    },
+    "error_code": {
+      "type": "string",
+      "enum": [
+        "stale_frame",
+        "illegal_action",
+        "invalid_params",
+        "not_your_turn",
+        "seat_invalid"
+      ]
+    },
+    "error_recovery_mode": {
+      "type": "string",
+      "enum": ["legal_list", "stop", "silent"]
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "error_recovery": { "$ref": "#/$defs/error_recovery_mode" },
+        "reset": { "type": "boolean" },
+        "http_data": { "type": "boolean" }
+      }
+    },
+    "join": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "v"],
+      "properties": {
+        "type": { "const": "join" },
+        "v": { "$ref": "#/$defs/version" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "token": { "type": "string", "minLength": 1 },
+        "role": { "$ref": "#/$defs/role", "default": "player" },
+        "view": { "$ref": "#/$defs/spectator_view", "default": "public" },
+        "seat": { "type": "string", "minLength": 1 }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "view": { "const": "seat" } },
+            "required": ["view"]
+          },
+          "then": { "required": ["seat", "token"] }
+        }
+      ]
+    },
+    "joined": {
+      "type": "object",
+      "required": ["type", "v"],
+      "properties": {
+        "type": { "const": "joined" },
+        "v": { "$ref": "#/$defs/version" },
+        "game": { "type": "string", "minLength": 1 },
+        "seat": { "type": "string", "minLength": 1 },
+        "token": { "type": "string", "minLength": 1 },
+        "role": { "$ref": "#/$defs/role", "default": "player" },
+        "view": { "$ref": "#/$defs/spectator_view" },
+        "rules": { "type": "string" },
+        "capabilities": { "$ref": "#/$defs/capabilities" }
+      },
+      "allOf": [
+        {
+          "if": {
+            "not": {
+              "properties": { "role": { "const": "spectator" } },
+              "required": ["role"]
+            }
+          },
+          "then": { "required": ["seat", "token"] }
+        }
+      ]
+    },
+    "event": {
+      "type": "object",
+      "required": ["text"],
+      "properties": {
+        "urgency": { "$ref": "#/$defs/urgency", "default": "normal" },
+        "trust": { "$ref": "#/$defs/trust", "default": "system" },
+        "from": { "type": "string", "minLength": 1 },
+        "text": { "type": "string" },
+        "data": { "type": "object" }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "trust": { "const": "player" } },
+            "required": ["trust"]
+          },
+          "then": { "required": ["from"] }
+        }
+      ]
+    },
+    "primitive_param_spec": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["int", "float", "string", "bool", "enum", "int[]", "string[]"]
+        },
+        "optional": { "type": "boolean" },
+        "min": { "type": "number" },
+        "max": { "type": "number" },
+        "values": { "type": "array" },
+        "min_items": { "type": "integer", "minimum": 0 },
+        "max_items": { "type": "integer", "minimum": 0 },
+        "item_min": { "type": "number" },
+        "item_max": { "type": "number" },
+        "unique_items": { "type": "boolean" }
+      }
+    },
+    "param_spec": {
+      "oneOf": [
+        { "$ref": "#/$defs/primitive_param_spec" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "properties"],
+          "properties": {
+            "type": { "const": "object" },
+            "optional": { "type": "boolean" },
+            "properties": {
+              "type": "object",
+              "additionalProperties": { "$ref": "#/$defs/primitive_param_spec" }
+            }
+          }
+        }
+      ]
+    },
+    "action_spec": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "label": { "type": "string" },
+        "description": { "type": "string" },
+        "destructive": { "type": "boolean", "default": false },
+        "params": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": { "$ref": "#/$defs/param_spec" }
+        }
+      }
+    },
+    "frame": {
+      "type": "object",
+      "required": ["type", "seq", "state", "actions"],
+      "properties": {
+        "type": { "const": "frame" },
+        "v": { "$ref": "#/$defs/version" },
+        "seq": { "type": "integer", "minimum": 0 },
+        "phase": { "type": "string", "minLength": 1, "default": "playing" },
+        "role": { "$ref": "#/$defs/role" },
+        "view": { "$ref": "#/$defs/spectator_view" },
+        "self": {
+          "type": "object",
+          "default": {},
+          "properties": {
+            "seat": { "type": "string", "minLength": 1 },
+            "private": { "type": "object", "default": {} },
+            "public": { "type": "object", "default": {} }
+          }
+        },
+        "state": {
+          "type": "object",
+          "properties": {
+            "seed": false
+          }
+        },
+        "events": {
+          "type": "array",
+          "default": [],
+          "items": { "$ref": "#/$defs/event" }
+        },
+        "actions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/action_spec" }
+        }
+      },
+      "not": {
+        "anyOf": [
+          { "required": ["seed"] },
+          { "required": ["thought"] },
+          { "required": ["rules"] }
+        ]
+      }
+    },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id", "seq", "name"],
+      "properties": {
+        "type": { "const": "action" },
+        "token": { "type": "string", "minLength": 1 },
+        "id": { "type": "string", "minLength": 1 },
+        "seq": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string", "minLength": 1 },
+        "params": { "type": "object", "default": {} }
+      }
+    },
+    "ack": {
+      "type": "object",
+      "required": ["type", "id", "ok"],
+      "properties": {
+        "type": { "const": "ack" },
+        "id": { "type": ["string", "null"] },
+        "ok": { "type": "boolean" },
+        "seq": { "type": "integer", "minimum": 0 },
+        "code": { "$ref": "#/$defs/error_code" },
+        "message": { "type": "string" },
+        "duplicate": { "type": "boolean" },
+        "actions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/action_spec" }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "ok": { "const": false } }, "required": ["ok"] },
+          "then": { "required": ["code"] }
+        }
+      ]
+    },
+    "error": {
+      "type": "object",
+      "required": ["type", "code"],
+      "properties": {
+        "type": { "const": "error" },
+        "code": { "type": "string", "minLength": 1 },
+        "message": { "type": "string" }
+      }
+    },
+    "sync": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "sync" },
+        "token": { "type": "string", "minLength": 1 }
+      }
+    },
+    "reset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "reset" },
+        "token": { "type": "string", "minLength": 1 },
+        "seed": { "type": ["integer", "string"] }
+      }
+    },
+    "replay": {
+      "type": "object",
+      "required": ["v", "seed", "history"],
+      "properties": {
+        "v": { "$ref": "#/$defs/version" },
+        "game": { "type": "string" },
+        "seed": { "type": ["integer", "string"] },
+        "outcome": { "type": ["string", "null"] },
+        "winner": { "type": ["string", "null"] },
+        "steps": { "type": "integer", "minimum": 0 },
+        "turns": { "type": "integer", "minimum": 0 },
+        "scores": { "type": "array" },
+        "history": {
+          "type": "array",
+          "items": { "type": "object" }
+        }
+      }
+    }
+  }
+}
