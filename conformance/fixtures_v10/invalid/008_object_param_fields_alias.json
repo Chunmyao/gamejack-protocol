@@ -1,7 +1,7 @@
 {
   "type": "frame",
   "seq": 1,
-  "status": "playing",
+  "phase": "playing",
   "state": {},
   "actions": [
     {

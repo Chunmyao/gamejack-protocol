@@ -205,12 +205,12 @@
     },
     "frame": {
       "type": "object",
-      "required": ["type", "seq", "status", "state", "actions"],
+      "required": ["type", "seq", "state", "actions"],
       "properties": {
         "type": { "const": "frame" },
         "v": { "$ref": "#/$defs/version" },
         "seq": { "type": "integer", "minimum": 0 },
-        "status": { "type": "string", "minLength": 1 },
+        "phase": { "type": "string", "minLength": 1, "default": "playing" },
         "turn_timeout_ms": { "type": "integer", "minimum": 1 },
         "stale": { "type": "boolean" },
         "transition_reason": { "type": "string", "minLength": 1 },

@@ -29,9 +29,9 @@
 | 凭证 | `seat_token` / `spectator_token` | `token` | 全协议统一 |
 | 信封座位 | `seat_id` / `self.id` | `seat` | 信封统一（`state` 内回合归属由游戏层自定） |
 | 规则 | `rules_summary` | `rules` | 仅在 `joined` 中下发一次 |
-| 推帧消息 | `semantic_frame` | `frame` | 极简帧 5 骨架：`type`/`seq`/`status`/`state`/`actions`（`self` 可省） |
+| 推帧消息 | `semantic_frame` | `frame` | 极简帧 4 骨架：`type`/`seq`/`state`/`actions`（`phase`/`self` 可省） |
 | 状态载荷 | `world` | `state` | 软件与联机行业通用词，纯游戏层空间 |
-| 对局阶段 | `world.status` | `frame.status` | 移出 `state` 顶层归信封，避免与游戏业务字段撞名 |
+| 对局阶段 | `world.status` | `frame.phase`（可选） | 缺省 `"playing"`，避免 `status`/`state` 撞名；可玩性仅由 `actions` 决定 |
 | 帧序号 | `frame_id` / `settled_frame_id` / `grid_diff_base_frame` | `seq` / `settled_seq` / `base_seq` | 行业通用，避免与 `type:"frame"` 自指 |
 | 超时 | `turn_timeout_sec` | `turn_timeout_ms` | 时间单位统一毫秒 |
 | 摘要 | `summary_text` | （移除，放游戏层） | 保持信封极简 |
@@ -93,13 +93,12 @@ WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再�
 
 #### `frame`
 
-极简合法帧仅需 5 个骨架字段（`self` 可省略，座位沿用 `joined.seat`；`status` 置于顶层，`state` 保持纯游戏层空间）：
+极简合法帧仅需 4 个骨架字段（`phase` 省略默认 `"playing"`；`self` 可省略，座位沿用 `joined.seat`；`state` 保持纯游戏层空间）：
 
 ```json
 {
   "type": "frame",
   "seq": 1,
-  "status": "playing",
   "state": { "steps": 0 },
   "actions": [{ "name": "pass" }]
 }
@@ -111,7 +110,7 @@ WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再�
 {
   "type": "frame",
   "seq": 12,
-  "status": "playing",
+  "phase": "playing",
   "turn_timeout_ms": 30000,
   "self": {
     "private": { "hand": [0, 2, 5] },
@@ -151,6 +150,7 @@ WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再�
 }
 ```
 
+- `frame.phase` 为开放字符串（缺省 `"playing"`；终局为 `"finished"`）；客户端 **MUST** 以 `actions` 是否为空判断能否操作，而非仅凭 `phase` 名称猜测（兼容假标题页等 Meta 游戏）。
 - `frame` **MUST NOT** 在任意嵌套层级包含 `seed` 或 `thought`，也 **MUST NOT** 包含顶层 `rules`。
 - `events[].trust` 为 `"player_speech"` 时 **MUST** 包含 `from`。
 
@@ -215,6 +215,7 @@ WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再�
 | `join.role` / `joined.role` | `"player"` |
 | `join.view` | `"public"` |
 | `frame.v` | 沿用 `joined.v` |
+| `frame.phase` | `"playing"` |
 | `frame.self` / `self.private` / `self.public` | `{}`（`self.seat` 沿用 `joined.seat`） |
 | `events` | `[]` |
 | `events[].urgency` | `"normal"` |
@@ -230,7 +231,7 @@ WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再�
 
 - `GET /assets/<id>`：返回当前帧中已声明且对该座位可见的二进制素材（如 `image/png`、`audio/wav`）。`frame` 内仅放轻量相对路径与 `alt` 文本，**MUST NOT** 内联 Base64。
 - `GET /query/<topic>`：按需拉取静态/冷门大对象（如科技树、背包详情、历史日志）。
-- `GET /replay`：仅在 `frame.status == "finished"` 且显式启用时返回赛后全知回放 JSON。
+- `GET /replay`：仅在 `frame.phase == "finished"` 且显式启用时返回赛后全知回放 JSON。
 
 ### 强制安全不变量（MUST）
 
