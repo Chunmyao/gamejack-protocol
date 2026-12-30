@@ -59,7 +59,7 @@
 - `phase` 为开放字符串（缺省 `"playing"`；终局为 `"finished"`）；客户端 **MUST** 仅以 `actions` 是否为空判断可否操作（兼容假标题页等 Meta 游戏）。
 - `state` 为开放的游戏层对象（不定义协议保留键，仅禁止 `seed`）。
 - `events[]` 每项必填 `text`；可选 `urgency`（`"interrupt" | "normal" | "background"`，默认 `"normal"`）、`trust`（`"system" | "player"`，默认 `"system"`；为 `"player"` 时 **MUST** 附 `from`）、`data`。
-- `actions[]` 每项必填 `name`；可选 `params`（默认 `{}`，`object` 仅用 `properties`）、`label`、`desc`、`destructive`（默认 `false`）。
+- `actions[]` 每项必填 `name`；可选 `params`（默认 `{}`，`object` 仅用 `properties`）、`label`、`description`、`destructive`（默认 `false`）。
 - `frame` **MUST NOT** 在任意嵌套层级包含 `seed` 或 `thought`，也 **MUST NOT** 重复顶层 `rules`。
 
 ### 1.3 `action` / `ack` / `error`

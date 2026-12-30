@@ -61,7 +61,7 @@ class GuessGameV1(GameAdapter):
         return [
             {
                 "name": "guess",
-                "desc": "Guess 1..10",
+                "description": "Guess 1..10",
                 "params": {"n": {"type": "int", "min": 1, "max": 10}},
             }
         ]
