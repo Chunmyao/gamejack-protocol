@@ -332,6 +332,7 @@ class _QuietHandler(SimpleHTTPRequestHandler):
     ai_driver: BuiltinAI2048Driver | None = None
     gj_server: Any = None
     gj_loop: asyncio.AbstractEventLoop | None = None
+    stop_event: asyncio.Event | None = None
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         pass
@@ -439,6 +440,17 @@ class _QuietHandler(SimpleHTTPRequestHandler):
                 return
             self._send_json(200, status)
             return
+        if self.path == "/api/server/shutdown":
+            if not self._is_loopback_client():
+                self._send_json(403, {"error": "Loopback only."})
+                return
+            if self.gj_loop is None or self.stop_event is None:
+                self._send_json(503, {"error": "Shutdown unavailable."})
+                return
+            self._send_json(200, {"ok": True, "message": "Shutting down..."})
+            self.wfile.flush()
+            self.gj_loop.call_soon_threadsafe(self.gj_loop.call_later, 0.05, self.stop_event.set)
+            return
         if self.path == "/api/ai/quit":
             if not self._is_loopback_client():
                 self._send_json(403, {"error": "Loopback only."})
@@ -496,6 +508,7 @@ def _start_ui_server(
     api_port: int = 8765,
     srv: Any = None,
     loop: asyncio.AbstractEventLoop | None = None,
+    stop_event: asyncio.Event | None = None,
 ) -> ThreadingHTTPServer:
     examples_dir = Path(__file__).resolve().parent
     driver = BuiltinAI2048Driver(f"ws://{host}:{api_port}")
@@ -508,6 +521,7 @@ def _start_ui_server(
     _BoundHandler.ai_driver = driver
     _BoundHandler.gj_server = srv
     _BoundHandler.gj_loop = loop
+    _BoundHandler.stop_event = stop_event
     handler = functools.partial(_BoundHandler, directory=str(examples_dir))
     httpd = ThreadingHTTPServer((host, ui_port), handler)
     httpd._ai_driver = driver  # type: ignore[attr-defined]
@@ -528,6 +542,7 @@ async def _run(args: argparse.Namespace) -> None:
     )
     await srv.start()
 
+    stop_event = asyncio.Event()
     httpd: ThreadingHTTPServer | None = None
     if not args.no_ui:
         httpd = _start_ui_server(
@@ -536,6 +551,7 @@ async def _run(args: argparse.Namespace) -> None:
             api_port=srv.bound_port,
             srv=srv,
             loop=asyncio.get_running_loop(),
+            stop_event=stop_event,
         )
 
     ws_url = f"ws://{args.host}:{srv.bound_port}"
@@ -546,7 +562,7 @@ async def _run(args: argparse.Namespace) -> None:
     print(f"  Check     : gj check {ws_url} --players 1")
     print(f"  MCP       : gj mcp --uri {ws_url}")
     try:
-        await asyncio.Future()
+        await stop_event.wait()
     finally:
         if httpd is not None:
             drv = getattr(httpd, "_ai_driver", None)

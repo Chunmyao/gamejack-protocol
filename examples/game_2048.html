@@ -90,6 +90,7 @@
     #humanTakebackBtn { min-width: 98px; }
     #aiQuitBtn { min-width: 92px; }
     #aiBtn { min-width: 104px; }
+    #shutdownBtn { min-width: 88px; }
     #langBtn { min-width: 48px; }
     #statusPill { min-width: 112px; text-align: center; }
     #gamepadPill { min-width: 118px; text-align: center; }
@@ -669,6 +670,7 @@
       <button id="resetBtn" disabled>重开</button>
       <button id="restartRoomBtn" title="Force reset room & free seat">重置房间</button>
       <button id="aiBtn" class="ai-btn">接入 AI</button>
+      <button id="shutdownBtn" style="background:var(--err-bg);border-color:rgba(251,113,133,.45);color:var(--err-fg)">关闭服务</button>
       <button id="langBtn" class="sm" aria-label="Toggle language">EN</button>
       <span id="gamepadPill" class="status-pill gamepad">手柄已连接</span>
       <span id="statusPill" class="status-pill">未连接</span>
@@ -1025,6 +1027,9 @@
           restartRoom: "重置房间",
           roomReset: "房间已重置",
           aiBtn: "接入 AI",
+          shutdown: "关闭服务",
+          shutdownConfirm: "确定关闭本机 2048 服务进程？（关闭后需重新运行 start_2048.bat 启动）",
+          serverStopped: "服务已关闭",
           aiTakeover: "AI 接着打",
           humanTakeback: "我来接管",
           aiQuit: "让 AI 退出",
@@ -1131,6 +1136,9 @@
           restartRoom: "Reset Room",
           roomReset: "Room reset",
           aiBtn: "Connect AI",
+          shutdown: "Shutdown",
+          shutdownConfirm: "Stop the local 2048 server process? (Re-run start_2048.bat to restart.)",
+          serverStopped: "Server stopped",
           aiTakeover: "AI Takeover",
           humanTakeback: "Take Back",
           aiQuit: "Stop AI",
@@ -1295,6 +1303,7 @@
         $("humanTakebackBtn").textContent = t.humanTakeback;
         $("aiQuitBtn").textContent = t.aiQuit;
         $("aiBtn").textContent = t.aiBtn;
+        $("shutdownBtn").textContent = t.shutdown;
         $("langBtn").textContent = t.langToggle;
         $("gamepadPill").textContent = t.gamepadOn;
         if (currentStatusKey) setStatus(currentStatusKey, currentStatusCls);
@@ -2241,6 +2250,37 @@ ${JSON.stringify({ type: "join", v: "1.0", role: "spectator", view: "public" })}
             updateButtons();
           }
           setStatus("aiStopped", "");
+        } catch (err) {
+          setStatus(String(err), "error", true);
+        }
+      });
+      $("shutdownBtn").addEventListener("click", async () => {
+        if (!window.confirm(tr().shutdownConfirm)) return;
+        userDisconnected = true;
+        fatalError = true;
+        clearReconnectTimer();
+        if (aiPollTimer !== null) {
+          clearInterval(aiPollTimer);
+          aiPollTimer = null;
+        }
+        try {
+          const resp = await fetch("/api/server/shutdown", { method: "POST" });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) {
+            setStatus(data.error || `HTTP ${resp.status}`, "error", true);
+            return;
+          }
+          if (ws) {
+            try { ws.close(); } catch {}
+            ws = null;
+          }
+          playerToken = null;
+          legalActions.clear();
+          canReset = false;
+          $("connectBtn").textContent = tr().connect;
+          $("seatLabel").textContent = "";
+          updateButtons();
+          setStatus("serverStopped", "");
         } catch (err) {
           setStatus(String(err), "error", true);
         }
