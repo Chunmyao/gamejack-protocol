@@ -58,10 +58,10 @@ class GameJackClient:
         seat: str | None = None,
         v: str = PROTOCOL_VERSION,
         timeout: float = 5.0,
+        max_size: int | None = 8 * 1024 * 1024,
     ) -> dict[str, Any]:
         await self.close()
-        self._reset_state()
-        self._ws = await asyncio.wait_for(websockets.connect(self.uri), timeout=timeout)
+        self._ws = await asyncio.wait_for(websockets.connect(self.uri, max_size=max_size), timeout=timeout)
         join_msg: dict[str, Any] = {"type": "join", "v": v}
         if name:
             join_msg["name"] = name
@@ -217,3 +217,4 @@ class GameJackClient:
                 await asyncio.wait_for(ws.close(), timeout=2.0)
             except Exception:
                 pass
+        self._reset_state()

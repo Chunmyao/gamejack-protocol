@@ -141,12 +141,13 @@ def _make_http_connection_cls(max_post_bytes: int) -> type[ServerConnection]:
                             raise ValueError("negative Content-Length")
                         if content_length > 0:
                             route_path = urllib.parse.urlsplit(path).path
-                            if method != "POST" or route_path != "/debug/state":
-                                raise ValueError("unsupported request body")
                             if content_length > max_post_bytes:
                                 self._http_body_too_large = True
-                            else:
+                            elif method == "POST" and route_path == "/debug/state":
                                 self._http_body = bytes((yield from proto.reader.read_exact(content_length)))
+                            else:
+                                # Consume bounded body on non-debug routes so _process_request can return 405 cleanly.
+                                yield from proto.reader.read_exact(content_length)
                     request = Request(path, headers, method, protocol_str)
                 except RequestLineTooLong as exc:
                     proto.handshake_exc = exc
@@ -277,17 +278,27 @@ class GameJackServer:
 
         spectator_sends: list[tuple[ServerConnection, dict[str, Any]]] = []
         public_frame: dict[str, Any] | None = None
+        public_failed = False
         for spec_ws, meta in list(self._spectators.items()):
             view = meta["view"]
             if view == "public":
+                if public_failed:
+                    continue
                 if public_frame is None:
-                    public_frame = self.game.build_spectator_frame(view="public")
+                    try:
+                        public_frame = self.game.build_spectator_frame(view="public")
+                    except Exception:
+                        public_failed = True
+                        continue
                 spectator_sends.append((spec_ws, public_frame))
             else:
-                spec_frame = self.game.build_spectator_frame(
-                    view=view,
-                    target_seat=meta.get("seat"),
-                )
+                try:
+                    spec_frame = self.game.build_spectator_frame(
+                        view=view,
+                        target_seat=meta.get("seat"),
+                    )
+                except Exception:
+                    continue
                 spectator_sends.append((spec_ws, spec_frame))
 
         return player_sends, spectator_sends
@@ -677,6 +688,16 @@ class GameJackServer:
                                 start_frames = self.game.start_game()
                                 player_sends, spectator_sends = self._build_push_batch(start_frames)
                             except Exception:
+                                # Roll back the seat so a failing on_start does not brick the room.
+                                self.game.players.pop(seat, None)
+                                self.game._seqs.pop(seat, None)
+                                self.game._last_actions.pop(seat, None)
+                                self._token_to_seat.pop(seat_token, None)
+                                self._seat_to_token.pop(seat, None)
+                                self._connections.pop(seat, None)
+                                self.game.phase = "waiting"
+                                seat = None
+                                seat_token = None
                                 join_err = {"type": "error", "code": "internal_error", "message": "Failed to start game."}
 
                 if join_err is None:

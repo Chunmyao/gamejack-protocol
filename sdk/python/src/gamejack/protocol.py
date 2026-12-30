@@ -51,10 +51,12 @@ def is_strict_number(value: Any) -> bool:
 
 
 def _validate_array_bounds(name: str, spec: dict[str, Any], value: list[Any]) -> str | None:
-    if "min_items" in spec and len(value) < spec["min_items"]:
-        return f"Parameter '{name}' requires at least {spec['min_items']} item(s)."
-    max_items = spec.get("max_items", DEFAULT_MAX_ITEMS)
-    if is_strict_int(max_items) and len(value) > max_items:
+    raw_min = spec.get("min_items")
+    if raw_min is not None and is_strict_int(raw_min) and len(value) < raw_min:
+        return f"Parameter '{name}' requires at least {raw_min} item(s)."
+    raw_max = spec.get("max_items", DEFAULT_MAX_ITEMS)
+    max_items = raw_max if (is_strict_int(raw_max) and raw_max >= 0) else DEFAULT_MAX_ITEMS
+    if len(value) > max_items:
         return f"Parameter '{name}' allows at most {max_items} item(s)."
     if spec.get("unique_items"):
         seen: set[tuple[type[Any], Any]] = set()
@@ -134,7 +136,7 @@ def validate_param_value(name: str, spec: dict[str, Any], value: Any) -> str | N
         if err is not None:
             return err
         allowed = spec.get("values")
-        allowed_set = set(allowed) if isinstance(allowed, list) else None
+        allowed_set = {v for v in allowed if isinstance(v, str)} if isinstance(allowed, list) else None
         for idx, item in enumerate(value):
             if not isinstance(item, str):
                 return f"Parameter '{name}[{idx}]' must be a string."

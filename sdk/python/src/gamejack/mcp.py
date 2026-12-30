@@ -146,6 +146,10 @@ class GameJackMCPServer:
             if not isinstance(raw_to, (int, float)) or isinstance(raw_to, bool):
                 return _tool_result({"error": "Parameter 'timeout' must be a number."}, is_error=True)
             wait_s = min(max(float(raw_to), 0.1), 10.0)
+            prev_seq = self.client.last_seq
+            await self.client.drain_frames()
+            if self.client.last_frame is not None and self.client.last_seq > prev_seq:
+                return _tool_result({"frame": self.client.last_frame, "timed_out": False})
             try:
                 frame = await self.client.recv_frame(timeout=wait_s)
                 return _tool_result({"frame": frame, "timed_out": False})
@@ -214,9 +218,19 @@ class GameJackMCPServer:
             return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
 
         if method == "tools/call":
-            params = req.get("params") or {}
+            params = req.get("params")
+            if params is None:
+                params = {}
+            if not isinstance(params, dict):
+                return None if is_notification else {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {"code": -32602, "message": "Field 'params' must be an object."},
+                }
             tool_name = str(params.get("name") or "")
-            tool_args = params.get("arguments") or {}
+            tool_args = params.get("arguments")
+            if tool_args is None:
+                tool_args = {}
             if not isinstance(tool_args, dict):
                 result = _tool_result({"error": "Tool arguments must be an object."}, is_error=True)
             else:
@@ -255,7 +269,12 @@ async def _serve_stdio(default_uri: str) -> int:
                 continue
             if not isinstance(req, dict):
                 continue
-            resp = await server.handle_request(req)
+            try:
+                resp = await server.handle_request(req)
+            except Exception as exc:
+                if "id" not in req:
+                    continue
+                resp = {"jsonrpc": "2.0", "id": req.get("id"), "error": {"code": -32603, "message": str(exc)}}
             if resp is not None:
                 sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
                 sys.stdout.flush()

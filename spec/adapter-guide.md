@@ -156,10 +156,14 @@ def project_frame(
     is_omniscient = is_spectator and view == "omniscient" and allow_omniscient
     is_seat_spectator = is_spectator and view == "seat" and seat in full_state["seats"]
 
+    safe_state = deepcopy(full_state["public_state"])
+    safe_state.pop("seed", None)
+    safe_state.pop("thought", None)
+
     frame: dict[str, Any] = {
         "type": "frame",
         "seq": full_state["seq"],
-        "state": deepcopy(full_state["public_state"]),
+        "state": safe_state,
     }
 
     phase = full_state.get("phase", "playing")
@@ -169,7 +173,9 @@ def project_frame(
     events = [
         _sanitize_event(ev)
         for ev in full_state.get("events", [])
-        if is_omniscient or ev.get("visibility", "public") == "public" or (seat is not None and ev.get("to") == seat)
+        if is_omniscient
+        or ev.get("visibility", "public") == "public"
+        or ((not is_spectator or is_seat_spectator) and seat is not None and ev.get("to") == seat)
     ]
     if events:
         frame["events"] = events

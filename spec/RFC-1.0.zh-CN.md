@@ -43,7 +43,7 @@
 - `role: "player"` **MUST NOT** 携带 `view` 或 `seat`。
 - 旁观（`role: "spectator"`）与视角（`view: "public" | "seat" | "omniscient"`）均为 **MAY**：
   - 不开放观战时，服务端 **MUST** 返回 `error`（`code: "spectator_disabled"`）。
-  - 跟看指定座位（`view: "seat"`）与全知视角（`view: "omniscient"`）**MUST** 使用带外配置的独立只读 `spectator_token` 鉴权，**MUST NOT** 接受玩家写入 `token`。
+  - 跟看指定座位（`view: "seat"`）与全知视角（`view: "omniscient"`）**MUST** 将带外配置的独立只读凭据（`spectator_token`）填入线上字段 **`join.token`** 鉴权，**MUST NOT** 接受玩家写入 `token`。
   - 跟看指定座位还 **MUST** 指定 `seat`，以只读镜像推帧（`actions: []`），且 **MUST NOT** 踢掉原在线玩家。
   - 全知视角（`view: "omniscient"`）**MUST** 默认关闭；未授权请求 **MUST** 返回 `spectator_view_denied` 或降级为 `"public"`。
 
@@ -78,8 +78,9 @@
 
 - `action` **MUST NOT** 包含未知字段；已认证 WS 连接 **MAY** 省略 `token`（显式传错 **MUST** 返回 `seat_invalid`）。
 - 服务端 **SHOULD** 先发 `ack`，再广播新 `frame`。
-- **幂等语义**：服务端 **MUST** 缓存绑定 `(seq, name, params)` 摘要的成功回执（`ok: true`）。同 `(id, seq, name, params)` 重试 **MUST** 返回 `duplicate: true` 且不重复执行、不推新帧；同 `id` 换载荷 **MUST** 返回 `invalid_params`。失败回执 **SHOULD NOT** 缓存，以允许 `stale_frame` 等瞬态错误原 `id` 重试。
+- **幂等语义**：在当前对局每座位的有界保留窗口内（`reset` 时清空），服务端 **MUST** 缓存绑定 `(seq, name, params)` 摘要的成功回执（`ok: true`）。窗口内同 `(id, seq, name, params)` 重试 **MUST** 返回 `duplicate: true` 且不重复执行、不推新帧；同 `id` 换载荷 **MUST** 返回 `invalid_params`。失败回执 **SHOULD NOT** 缓存，以允许 `stale_frame` 等瞬态错误原 `id` 重试。
 - 局内 `ack.code` **MUST** 严格限定为 5 个：`stale_frame`、`illegal_action`、`invalid_params`、`not_your_turn`、`seat_invalid`。
+- 标准控制面 `error.code`：`version_mismatch`、`invalid_message`、`seat_taken`、`seat_invalid`、`spectator_disabled`、`spectator_view_denied`、`spectator_limit`、`reset_disabled`、`internal_error`。
 - `capabilities.error_recovery`：`"legal_list"` 在 `illegal_action` / `invalid_params` 回执中附带当前 `actions`；`"stop"` 与 `"silent"` 不附带。
 
 ---

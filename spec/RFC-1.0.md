@@ -43,7 +43,7 @@ English | [简体中文](RFC-1.0.zh-CN.md)
 - `role: "player"` **MUST NOT** specify `view` or `seat`.
 - Spectating (`role: "spectator"`) and view modes (`view: "public" | "seat" | "omniscient"`) are optional (**MAY**):
   - When spectating is disabled, the server **MUST** reject with `error` (`code: "spectator_disabled"`).
-  - Seat-follow spectators (`view: "seat"`) and omniscient spectators (`view: "omniscient"`) **MUST** authenticate with an independent read-only `spectator_token` configured out-of-band, and **MUST NOT** accept a player's write `token`.
+  - Seat-follow spectators (`view: "seat"`) and omniscient spectators (`view: "omniscient"`) **MUST** authenticate by passing an independent read-only credential (`spectator_token`, configured out-of-band) in the **`join.token`** wire field, and **MUST NOT** accept a player's write `token`.
   - Seat-follow spectators **MUST** also specify `seat`, receive read-only mirrored frames (`actions: []`), and **MUST NOT** disconnect the active player on that seat.
   - Omniscient spectating (`view: "omniscient"`) **MUST** be disabled by default; unauthorized requests **MUST** return `spectator_view_denied` or downgrade to `"public"`.
 
@@ -78,8 +78,9 @@ A minimal valid frame requires only 4 fields:
 
 - `action` **MUST NOT** contain unknown fields; an authenticated WebSocket connection **MAY** omit `token` (an explicitly mismatched `token` **MUST** fail with `seat_invalid`).
 - Servers **SHOULD** send `ack` before broadcasting the resulting `frame`.
-- **Idempotency**: Servers **MUST** cache successful (`ok: true`) acks bound to `(seq, name, params)`. Retrying an identical `(id, seq, name, params)` **MUST** return `duplicate: true` without re-executing or pushing a new frame; reusing an `id` with a different payload **MUST** fail with `invalid_params`. Failed acks **SHOULD NOT** be cached so transient errors (e.g., `stale_frame`) remain retryable.
+- **Idempotency**: Within a bounded per-seat retention window in the current match (cleared on `reset`), servers **MUST** cache successful (`ok: true`) acks bound to `(seq, name, params)`. Retrying an identical `(id, seq, name, params)` within that window **MUST** return `duplicate: true` without re-executing or pushing a new frame; reusing an `id` with a different payload **MUST** fail with `invalid_params`. Failed acks **SHOULD NOT** be cached so transient errors (e.g., `stale_frame`) remain retryable.
 - In-game `ack.code` values **MUST** be one of the 5 codes: `stale_frame`, `illegal_action`, `invalid_params`, `not_your_turn`, `seat_invalid`.
+- Standard control-plane `error.code` values: `version_mismatch`, `invalid_message`, `seat_taken`, `seat_invalid`, `spectator_disabled`, `spectator_view_denied`, `spectator_limit`, `reset_disabled`, `internal_error`.
 - `capabilities.error_recovery`: `"legal_list"` attaches current `actions` to `illegal_action` / `invalid_params` acks; `"stop"` and `"silent"` omit them.
 
 ---

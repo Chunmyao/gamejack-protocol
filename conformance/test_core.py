@@ -710,6 +710,150 @@ async def test_adversarial_regressions() -> None:
         await p2.close()
         await srv_s.stop()
 
+    # 6. R1: waiting-phase disconnect frees seat cleanly with no seat-name collision
+    class ThreePlayerGame(GameAdapter):
+        game_name = "three-p"
+        max_players = 3
+
+        def get_state(self, seat: str) -> dict[str, Any]:
+            return {"players": sorted(self.players.keys())}
+
+        def get_actions(self, seat: str) -> list[dict[str, Any]]:
+            return [{"name": "pass"}]
+
+        def on_action(self, seat: str, name: str, params: dict[str, Any]) -> str:
+            return "ok"
+
+    srv_r1 = create_server(ThreePlayerGame, port=0)
+    await srv_r1.start()
+    uri_r1 = f"ws://127.0.0.1:{srv_r1.bound_port}"
+    a, b, c, d = GameJackClient(uri_r1), GameJackClient(uri_r1), GameJackClient(uri_r1), GameJackClient(uri_r1)
+    try:
+        ja = await a.connect(name="A")
+        jb = await b.connect(name="B")
+        assert ja["seat"] == "player_1" and jb["seat"] == "player_2"
+        await a.close()
+        assert a.seat is None and a.last_seq == 0  # client.close() resets state
+        await asyncio.sleep(0.05)
+
+        jc = await c.connect(name="C")
+        assert jc["seat"] == "player_1", f"Expected lowest free seat player_1, got {jc}"
+        jd = await d.connect(name="D")
+        assert jd["seat"] == "player_3"
+        assert srv_r1.game.is_full and len(srv_r1.game.players) == 3
+        print("[PASS] R1 waiting-phase seat allocation & client.close() reset")
+    finally:
+        for cl in (a, b, c, d):
+            await cl.close()
+        await srv_r1.stop()
+
+    # 7. R2: failing spectator get_public_state() does NOT crash player action/ack
+    class BrokenPublicGame(MiniPokerV1):
+        def get_public_state(self) -> dict[str, Any]:
+            if self.phase == "playing" and self._seqs.get("player_1", 0) >= 1:
+                raise RuntimeError("boom in spectator projection")
+            return {"pot": self.pot}
+
+    srv_r2 = create_server(BrokenPublicGame, port=0)
+    await srv_r2.start()
+    uri_r2 = f"ws://127.0.0.1:{srv_r2.bound_port}"
+    p1, p2, sp = GameJackClient(uri_r2), GameJackClient(uri_r2), GameJackClient(uri_r2)
+    try:
+        await sp.connect(role="spectator", view="public")
+        await p1.connect(name="Alice")
+        await p2.connect(name="Bob")
+        await p1.recv_frame()
+        await p2.recv_frame()
+        ack = await p1.act("check")
+        assert ack["ok"] is True
+        f1_next = await p1.recv_frame()
+        assert f1_next["seq"] == 2
+        print("[PASS] R2 failing spectator projection isolated from players")
+    finally:
+        for cl in (p1, p2, sp):
+            await cl.close()
+        await srv_r2.stop()
+
+    # 8. R3: gamejack_wait drains buffered frames and returns newest immediately
+    srv_r3 = create_server(MiniPokerV1, port=0)
+    await srv_r3.start()
+    uri_r3 = f"ws://127.0.0.1:{srv_r3.bound_port}"
+    opp = GameJackClient(uri_r3)
+    mcp_r3 = GameJackMCPServer(default_uri=uri_r3)
+    try:
+        # Bad non-dict JSON-RPC params returns -32602 without crashing
+        bad_rpc = await mcp_r3.handle_request({"jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": "bad"})
+        assert bad_rpc and bad_rpc["error"]["code"] == -32602
+
+        await opp.connect(name="Opp")
+        await mcp_r3.handle_request(
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "gamejack_join", "arguments": {"name": "M"}}}
+        )
+        await opp.recv_frame()
+        await opp.act("check")
+        await asyncio.sleep(0.05)
+        w_resp = await mcp_r3.handle_request(
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "gamejack_wait", "arguments": {"timeout": 1.0}}}
+        )
+        w_payload = json.loads(w_resp["result"]["content"][0]["text"])
+        assert w_payload["timed_out"] is False and w_payload["frame"]["seq"] == 2
+        print("[PASS] R3 gamejack_wait drains buffered frames + MCP -32602 guard")
+    finally:
+        await mcp_r3.close()
+        await opp.close()
+        await srv_r3.stop()
+
+    # 9. R5: POST /health with body returns 405 cleanly (no silent EOF)
+    srv_r5 = create_server(GuessGameV1, port=0)
+    await srv_r5.start()
+    p_r5 = srv_r5.bound_port
+    try:
+        def _post_health() -> int:
+            conn = http.client.HTTPConnection("127.0.0.1", p_r5, timeout=3.0)
+            try:
+                conn.request("POST", "/health", body=b'{"x":1}', headers={"Content-Type": "application/json"})
+                resp = conn.getresponse()
+                resp.read()
+                return resp.status
+            finally:
+                conn.close()
+
+        st_r5 = await asyncio.to_thread(_post_health)
+        assert st_r5 == 405, f"Expected 405 on POST /health with body, got {st_r5}"
+        print("[PASS] R5 POST /health with body returns 405")
+    finally:
+        await srv_r5.stop()
+
+    # 10. R6: on_start() failure rolls back room so next player can join once fixed
+    should_fail = True
+
+    class FlakyStartGame(GuessGameV1):
+        def on_start(self) -> str:
+            if should_fail:
+                raise RuntimeError("transient start failure")
+            return super().on_start()
+
+    srv_r6 = create_server(FlakyStartGame, port=0)
+    await srv_r6.start()
+    uri_r6 = f"ws://127.0.0.1:{srv_r6.bound_port}"
+    try:
+        async with GameJackClient(uri_r6) as c1:
+            r_err = await c1.connect(name="First")
+            assert r_err["type"] == "error" and r_err["code"] == "internal_error"
+        should_fail = False
+        async with GameJackClient(uri_r6) as c2:
+            r_ok = await c2.connect(name="Second")
+            assert r_ok["type"] == "joined" and r_ok["seat"] == "player_1"
+        print("[PASS] R6 on_start failure rolls back seat cleanly")
+    finally:
+        await srv_r6.stop()
+
+    # 11. R10: malformed max_items/min_items/values do not bypass bounds or crash
+    assert validate_params({"a": {"type": "int[]", "max_items": "bad"}}, {"a": list(range(5000))}) is not None
+    assert validate_params({"a": {"type": "string[]", "values": [{"k": 1}, "ok"]}}, {"a": ["ok"]}) is None
+    assert validate_params({"a": {"type": "int[]", "min_items": "bad"}}, {"a": [1]}) is None
+    print("[PASS] R10 malformed array specs handled safely")
+
 
 async def main() -> int:
     test_validate_params_v10()

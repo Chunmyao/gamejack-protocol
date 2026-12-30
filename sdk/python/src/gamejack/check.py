@@ -151,6 +151,7 @@ def _sample_params(schema: dict[str, Any]) -> dict[str, Any]:
 
 async def run_v10_conformance(uri: str, *, players: int = 1, skip_origin_check: bool = False) -> dict[str, Any]:
     """Run black-box v1.0 conformance checks against a live server. Raises AssertionError on failure."""
+    assert is_strict_int(players) and players >= 1, f"players must be >= 1, got {players!r}"
     passed: list[str] = []
 
     # 1. Version negotiation & missing v rejection
@@ -215,8 +216,8 @@ async def run_v10_conformance(uri: str, *, players: int = 1, skip_origin_check: 
             _assert_ack_error(ack, "not_your_turn", "chk_turn")
         passed.append("3. error_codes")
 
-        # 4. Execute valid action + idempotency duplicate check (token omitted on authenticated WS!)
-        first_act = f_a["actions"][0]
+        # 4. Execute valid action (prefer non-destructive) + idempotency duplicate check (token omitted on authenticated WS!)
+        first_act = next((a for a in f_a["actions"] if not a.get("destructive")), f_a["actions"][0])
         params = _sample_params(first_act.get("params") or {})
         act_msg: dict[str, Any] = {"type": "action", "id": "chk_idem_1", "seq": f_a["seq"], "name": first_act["name"]}
         if params:

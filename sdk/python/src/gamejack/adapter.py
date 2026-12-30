@@ -73,7 +73,11 @@ class GameAdapter:
         return len(self.players) >= self.max_players
 
     def add_player(self, name: str) -> str:
-        seat = f"player_{len(self.players) + 1}"
+        """Allocate the lowest unused seat id (avoids collisions after waiting-phase disconnects)."""
+        seat = next(
+            (f"player_{i}" for i in range(1, self.max_players + 1) if f"player_{i}" not in self.players),
+            f"player_{len(self.players) + 1}",
+        )
         self.players[seat] = {"name": name}
         self._seqs[seat] = 0
         self._last_actions[seat] = []
