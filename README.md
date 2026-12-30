@@ -40,8 +40,17 @@ gamejack-protocol/
 └── examples/
     ├── guess.py                    # Minimal single-player example
     ├── mini_poker.py               # Minimal 2-player hidden-card + HTTP data-plane example
-    ├── game_2048.py                # Zero-dependency 2048 v1.0 example (HTTP stats/replay/debug)
-    └── game_2048.html              # Single-file dark 2048 Web UI & v1.0 protocol inspector
+    ├── 2048/                       # Isolated 2048 example (default ports 8765/8766)
+    │   ├── game_2048.py            # Zero-dependency 2048 v1.0 adapter (HTTP stats/replay/debug)
+    │   ├── ai_driver_2048.py       # Built-in LLM driver for 2048 Web UI
+    │   ├── game_2048.html          # Single-file dark 2048 Web UI & v1.0 protocol inspector
+    │   └── start_2048.bat          # Windows one-click launcher
+    └── undercover/                 # Isolated Who is the Undercover example (default ports 8775/8776)
+        ├── undercover.py           # 4-8 player adapter (Blank, tie-break PK, thoughts)
+        ├── ai_driver_undercover.py # Built-in multi-bot LLM driver for Undercover Web UI
+        ├── undercover_words.json   # Curated Chinese word pairs
+        ├── undercover.html         # Single-file dark Web UI & spectator console
+        └── start_undercover.bat    # Windows one-click launcher
 ```
 
 ---

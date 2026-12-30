@@ -973,7 +973,7 @@ async def test_adversarial_regressions() -> None:
 
 
 async def test_game_2048_example() -> None:
-    examples_dir = _REPO_ROOT / "examples"
+    examples_dir = _REPO_ROOT / "examples" / "2048"
     if str(examples_dir) not in sys.path:
         sys.path.insert(0, str(examples_dir))
     from game_2048 import Game2048  # noqa: E402
@@ -1038,7 +1038,7 @@ async def test_game_2048_example() -> None:
 
 
 async def test_mcp_reconnect_and_finished_room_recycle() -> None:
-    examples_dir = _REPO_ROOT / "examples"
+    examples_dir = _REPO_ROOT / "examples" / "2048"
     if str(examples_dir) not in sys.path:
         sys.path.insert(0, str(examples_dir))
     from game_2048 import Game2048  # noqa: E402
@@ -1169,7 +1169,7 @@ async def test_mcp_reconnect_and_finished_room_recycle() -> None:
 
 
 async def test_thought_controls() -> None:
-    examples_dir = _REPO_ROOT / "examples"
+    examples_dir = _REPO_ROOT / "examples" / "2048"
     if str(examples_dir) not in sys.path:
         sys.path.insert(0, str(examples_dir))
     from game_2048 import Game2048  # noqa: E402
@@ -1374,7 +1374,7 @@ async def test_thought_controls() -> None:
 async def test_crash_recovery_intent_and_spectator_sync() -> None:
     import tempfile
 
-    examples_dir = _REPO_ROOT / "examples"
+    examples_dir = _REPO_ROOT / "examples" / "2048"
     if str(examples_dir) not in sys.path:
         sys.path.insert(0, str(examples_dir))
     from game_2048 import Game2048  # noqa: E402
@@ -1562,6 +1562,499 @@ async def test_crash_recovery_intent_and_spectator_sync() -> None:
         await srv_unl.stop()
 
 
+async def test_undercover_example() -> None:
+    examples_dir = _REPO_ROOT / "examples" / "undercover"
+    if str(examples_dir) not in sys.path:
+        sys.path.insert(0, str(examples_dir))
+    from undercover import (  # noqa: E402
+        load_word_pairs,
+        make_undercover_game_cls,
+        validate_undercover_config,
+    )
+
+    # 1. Word list hygiene (never contains "ok" so gj check sample strings never collide)
+    pairs = load_word_pairs()
+    assert len(pairs) >= 40
+    for item in pairs:
+        assert "ok" not in item["civilian"].casefold()
+        assert "ok" not in item["undercover"].casefold()
+        assert item["civilian"] != item["undercover"]
+
+    # 2. Config validation boundaries (4-8 players, impostors < max_players / 2)
+    validate_undercover_config(4, 1, 0)
+    validate_undercover_config(5, 1, 1)
+    validate_undercover_config(8, 2, 1)
+    for bad in [(3, 1, 0), (9, 1, 0), (4, 0, 0), (4, 2, 0), (4, 1, 1), (6, 2, 1)]:
+        failed = False
+        try:
+            validate_undercover_config(*bad)
+        except ValueError:
+            failed = True
+        assert failed, f"Expected ValueError for config {bad}"
+
+    # 3. Black-box conformance (7/7) for 4-player classic and 5-player with Blank
+    cls_4 = make_undercover_game_cls(max_players=4, undercover_count=1, blank_count=0)
+    srv_chk4 = create_server(cls_4, port=0)
+    await srv_chk4.start()
+    try:
+        res4 = await run_v10_conformance(f"ws://127.0.0.1:{srv_chk4.bound_port}", players=4)
+        assert len(res4["passed"]) == 7, res4
+        print(f"[PASS] Undercover 4p black-box conformance ({len(res4['passed'])}/7)")
+    finally:
+        await srv_chk4.stop()
+
+    cls_5 = make_undercover_game_cls(max_players=5, undercover_count=1, blank_count=1)
+    srv_chk5 = create_server(cls_5, port=0)
+    await srv_chk5.start()
+    try:
+        res5 = await run_v10_conformance(f"ws://127.0.0.1:{srv_chk5.bound_port}", players=5)
+        assert len(res5["passed"]) == 7, res5
+        print(f"[PASS] Undercover 5p (with blank) black-box conformance ({len(res5['passed'])}/7)")
+    finally:
+        await srv_chk5.stop()
+
+    async def _drain_all(clients: list[GameJackClient]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for idx, c in enumerate(clients):
+            f = await c.recv_frame()
+            _assert_schema_valid(f, f"uc_frame_{idx}")
+            out.append(f)
+        return out
+
+    async def _speak_round(
+        players: list[GameJackClient],
+        specs: list[GameJackClient],
+        frames: list[dict[str, Any]],
+        texts: dict[str, str] | None = None,
+        *,
+        thought: str | None = None,
+        intent: str | None = None,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        spec_frames: list[dict[str, Any]] = []
+        while frames[0]["state"]["stage"] in ("speaking", "pk_speaking"):
+            active_seat = frames[0]["state"]["active_speaker"]
+            aidx = int(active_seat.split("_")[1]) - 1
+            msg_text = (texts or {}).get(active_seat, f"hint from {active_seat}")
+            ack = await players[aidx].act(
+                "speak",
+                {"text": msg_text},
+                thought=thought,
+                intent=intent,
+            )
+            assert ack["ok"] is True, f"speak failed for {active_seat}: {ack}"
+            frames = await _drain_all(players)
+            spec_frames = await _drain_all(specs)
+            player_events = [ev for ev in frames[0].get("events", []) if ev.get("trust") == "player"]
+            assert len(player_events) == 1 and player_events[0]["from"] == active_seat
+        return frames, spec_frames
+
+    async def _cast_votes(
+        players: list[GameJackClient],
+        specs: list[GameJackClient],
+        frames: list[dict[str, Any]],
+        ballot: dict[str, str],
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        spec_frames: list[dict[str, Any]] = []
+        for seat, target in ballot.items():
+            idx = int(seat.split("_")[1]) - 1
+            ack = await players[idx].act("vote", {"target": target})
+            assert ack["ok"] is True, f"vote {seat}->{target} failed: {ack}"
+            frames = await _drain_all(players)
+            spec_frames = await _drain_all(specs)
+        return frames, spec_frames
+
+    async def _setup_match(
+        *,
+        max_players: int,
+        undercover_count: int,
+        blank_count: int,
+        roles: dict[str, str],
+        civ_word: str = "牛奶",
+        und_word: str = "豆浆",
+    ) -> tuple[Any, list[GameJackClient], GameJackClient, GameJackClient, list[dict[str, Any]], dict[str, Any], dict[str, Any], str, str]:
+        spec_tok = "uc_spec_tok_secret_99"
+        dbg_tok = "uc_dbg_tok_secret_99"
+        game_cls = make_undercover_game_cls(
+            max_players=max_players,
+            undercover_count=undercover_count,
+            blank_count=blank_count,
+            word_pairs=[{"civilian": civ_word, "undercover": und_word, "category": "饮品"}],
+            expose_thoughts="restricted",
+        )
+        srv = create_server(
+            game_cls,
+            port=0,
+            allow_omniscient=True,
+            spectator_token=spec_tok,
+            allow_replay=True,
+            allow_debug=True,
+            debug_token=dbg_tok,
+        )
+        await srv.start()
+        uri = f"ws://127.0.0.1:{srv.bound_port}"
+        players = [GameJackClient(uri) for _ in range(max_players)]
+        sp_pub = GameJackClient(uri)
+        sp_omni = GameJackClient(uri)
+        for i, c in enumerate(players):
+            j = await c.connect(name=f"P{i+1}")
+            _assert_schema_valid(j, f"uc_join_{i+1}")
+        frames = await _drain_all(players)
+        await sp_pub.connect(role="spectator", view="public")
+        sp_pub_f = await sp_pub.recv_frame()
+        await sp_omni.connect(role="spectator", view="omniscient", token=spec_tok)
+        sp_omni_f = await sp_omni.recv_frame()
+        _assert_schema_valid(sp_pub_f, "uc_pub_init")
+        _assert_schema_valid(sp_omni_f, "uc_omni_init")
+
+        st, _, _ = await players[0].http_post(
+            "/debug/state",
+            {"civilian_word": civ_word, "undercover_word": und_word, "roles": roles},
+            token=dbg_tok,
+        )
+        assert st == 200
+        frames = await _drain_all(players)
+        sp_pub_f = await sp_pub.recv_frame()
+        sp_omni_f = await sp_omni.recv_frame()
+        return srv, players, sp_pub, sp_omni, frames, sp_pub_f, sp_omni_f, spec_tok, dbg_tok
+
+    # 4. Isolation, thoughts/intents, domain validation, civilian win, HTTP data plane, and reset
+    roles4 = {"player_1": "civilian", "player_2": "civilian", "player_3": "civilian", "player_4": "undercover"}
+    srv, players, sp_pub, sp_omni, frames, sp_pub_f, sp_omni_f, spec_tok, _ = await _setup_match(
+        max_players=4, undercover_count=1, blank_count=0, roles=roles4
+    )
+    try:
+        # Word isolation across players and public spectator
+        assert frames[0]["self"]["private"] == {"role": "civilian", "word": "牛奶"}
+        assert frames[3]["self"]["private"] == {"role": "undercover", "word": "豆浆"}
+        assert "豆浆" not in json.dumps(frames[0], ensure_ascii=False)
+        assert "牛奶" not in json.dumps(frames[3], ensure_ascii=False)
+        assert "牛奶" not in json.dumps(sp_pub_f, ensure_ascii=False)
+        assert "豆浆" not in json.dumps(sp_pub_f, ensure_ascii=False)
+        assert "players" not in sp_pub_f["state"] and len(sp_pub_f["state"]["roster"]) == 4
+        # Omniscient spectator keeps roster AND gets state.players private data
+        assert len(sp_omni_f["state"]["roster"]) == 4
+        assert sp_omni_f["state"]["players"]["player_4"]["private"]["word"] == "豆浆"
+
+        # HTTP /replay closed before match finishes; /query/secret permissions enforced
+        st_rep0, _, _ = await players[0].http_get("/replay")
+        assert st_rep0 == 403
+        st_rules, _, b_rules = await players[0].http_get("/query/rules")
+        assert st_rules == 200 and json.loads(b_rules.decode("utf-8"))["max_players"] == 4
+        st_sec_p1, _, b_sec_p1 = await players[0].http_get("/query/secret")
+        assert st_sec_p1 == 200 and json.loads(b_sec_p1.decode("utf-8"))["word"] == "牛奶"
+        st_sec_pub, _, _ = await sp_pub.http_get("/query/secret")
+        assert st_sec_pub in (401, 403)
+        st_sec_bad, _, _ = await sp_pub.http_get("/query/secret", token="bogus_token")
+        assert st_sec_bad == 403
+        st_sec_omni, _, b_sec_omni = await sp_omni.http_get("/query/secret", token=spec_tok)
+        assert st_sec_omni == 200 and json.loads(b_sec_omni.decode("utf-8"))["words"]["undercover"] == "豆浆"
+
+        # Domain validation: empty, >200 chars, own secret word
+        seq_before = frames[0]["seq"]
+        for bad_text in ["   ", "a" * 201, "这个是牛奶很好喝"]:
+            bad_ack = await players[0].act("speak", {"text": bad_text})
+            assert bad_ack["ok"] is False and bad_ack["code"] == "invalid_params", bad_ack
+        assert (await players[0].sync())["seq"] == seq_before
+
+        # Speak round with thought + intent: restricted mode hides them from players AND public spectator
+        frames, [sf_pub, sf_omni] = await _speak_round(
+            players, [sp_pub, sp_omni], frames, thought="secret deduction", intent="probe"
+        )
+        assert all("thoughts" not in f and "intents" not in f for f in frames)
+        assert "thoughts" not in sf_pub and "intents" not in sf_pub
+        assert sf_omni["thoughts"]["player_4"] == "secret deduction"
+        assert sf_omni["intents"]["player_4"] == "probe"
+
+        # HTTP /query/history shows all 4 speeches
+        st_hist, _, b_hist = await players[0].http_get("/query/history")
+        assert st_hist == 200 and len(json.loads(b_hist.decode("utf-8"))["speeches"]) == 4
+
+        # Vote out undercover (player_4) -> civilian wins
+        frames, _ = await _cast_votes(
+            players, [sp_pub, sp_omni], frames,
+            {"player_1": "player_4", "player_2": "player_4", "player_3": "player_4", "player_4": "player_1"},
+        )
+        assert frames[0]["phase"] == "finished" and frames[0]["state"]["winner"] == "civilian"
+        assert frames[0]["state"]["reveal"]["undercover_word"] == "豆浆"
+
+        # Replay now available
+        st_rep1, _, b_rep1 = await players[0].http_get("/replay")
+        assert st_rep1 == 200
+        rep_obj = json.loads(b_rep1.decode("utf-8"))
+        assert rep_obj["type"] == "replay" and rep_obj["winner"] == "civilian" and len(rep_obj["speeches"]) == 4
+
+        # Reset keeps seq strictly monotonic
+        seq_end = frames[0]["seq"]
+        f_reset = await players[0].reset(seed=123)
+        assert f_reset["phase"] == "playing" and f_reset["seq"] > seq_end
+        assert f_reset["state"]["round"] == 1 and f_reset["state"]["stage"] == "speaking"
+    finally:
+        for c in players + [sp_pub, sp_omni]:
+            await c.close()
+        await srv.stop()
+
+    # 5. Undercover win (4p: vote out 2 civilians -> 1 civ vs 1 undercover -> undercover wins)
+    srv, players, sp_pub, sp_omni, frames, _, _, _, _ = await _setup_match(
+        max_players=4, undercover_count=1, blank_count=0, roles=roles4
+    )
+    try:
+        frames, _ = await _speak_round(players, [sp_pub, sp_omni], frames)
+        frames, _ = await _cast_votes(
+            players, [sp_pub, sp_omni], frames,
+            {"player_1": "player_2", "player_2": "player_1", "player_3": "player_2", "player_4": "player_2"},
+        )
+        assert frames[0]["state"]["round"] == 2 and frames[0]["state"]["stage"] == "speaking"
+        frames, _ = await _speak_round(players, [sp_pub, sp_omni], frames)
+        frames, _ = await _cast_votes(
+            players, [sp_pub, sp_omni], frames,
+            {"player_1": "player_3", "player_3": "player_4", "player_4": "player_3"},
+        )
+        assert frames[0]["phase"] == "finished" and frames[0]["state"]["winner"] == "undercover"
+    finally:
+        for c in players + [sp_pub, sp_omni]:
+            await c.close()
+        await srv.stop()
+
+    # 6. Tie-break PK -> elimination (2-2 tie between player_3 and player_4, then player_4 voted out)
+    srv, players, sp_pub, sp_omni, frames, _, _, _, _ = await _setup_match(
+        max_players=4, undercover_count=1, blank_count=0, roles=roles4
+    )
+    try:
+        frames, _ = await _speak_round(players, [sp_pub, sp_omni], frames)
+        frames, _ = await _cast_votes(
+            players, [sp_pub, sp_omni], frames,
+            {"player_1": "player_4", "player_2": "player_3", "player_3": "player_4", "player_4": "player_3"},
+        )
+        assert frames[0]["state"]["stage"] == "pk_speaking"
+        assert frames[0]["state"]["pk_candidates"] == ["player_3", "player_4"]
+        frames, _ = await _speak_round(players, [sp_pub, sp_omni], frames)
+        assert frames[0]["state"]["stage"] == "pk_voting"
+        frames, _ = await _cast_votes(
+            players, [sp_pub, sp_omni], frames,
+            {"player_1": "player_4", "player_2": "player_4", "player_3": "player_4", "player_4": "player_3"},
+        )
+        assert frames[0]["phase"] == "finished" and frames[0]["state"]["winner"] == "civilian"
+    finally:
+        for c in players + [sp_pub, sp_omni]:
+            await c.close()
+        await srv.stop()
+
+    # 7. Tie-break PK -> double tie -> no elimination, advances to round 2
+    srv, players, sp_pub, sp_omni, frames, _, _, _, _ = await _setup_match(
+        max_players=4, undercover_count=1, blank_count=0, roles=roles4
+    )
+    try:
+        frames, _ = await _speak_round(players, [sp_pub, sp_omni], frames)
+        frames, _ = await _cast_votes(
+            players, [sp_pub, sp_omni], frames,
+            {"player_1": "player_4", "player_2": "player_3", "player_3": "player_4", "player_4": "player_3"},
+        )
+        assert frames[0]["state"]["stage"] == "pk_speaking"
+        frames, _ = await _speak_round(players, [sp_pub, sp_omni], frames)
+        assert frames[0]["state"]["stage"] == "pk_voting"
+        frames, _ = await _cast_votes(
+            players, [sp_pub, sp_omni], frames,
+            {"player_1": "player_4", "player_2": "player_3", "player_3": "player_4", "player_4": "player_3"},
+        )
+        assert frames[0]["phase"] == "playing" and frames[0]["state"]["round"] == 2
+        assert frames[0]["state"]["stage"] == "speaking"
+        assert frames[0]["state"]["eliminated"] == []
+        assert frames[0]["state"]["last_vote_summary"]["outcome"] == "tie_no_elimination"
+    finally:
+        for c in players + [sp_pub, sp_omni]:
+            await c.close()
+        await srv.stop()
+
+    # 8. Blank scenarios (5p: p1=blank, p2=civ, p3=civ, p4=civ, p5=undercover)
+    roles5 = {
+        "player_1": "blank",
+        "player_2": "civilian",
+        "player_3": "civilian",
+        "player_4": "civilian",
+        "player_5": "undercover",
+    }
+
+    # 8a. Voted-out blank guesses civilian word correctly -> blank wins
+    srv, players, sp_pub, sp_omni, frames, _, _, _, _ = await _setup_match(
+        max_players=5, undercover_count=1, blank_count=1, roles=roles5
+    )
+    try:
+        assert frames[0]["self"]["private"] == {"role": "blank", "word": None}
+        frames, _ = await _speak_round(players, [sp_pub, sp_omni], frames)
+        frames, _ = await _cast_votes(
+            players, [sp_pub, sp_omni], frames,
+            {"player_1": "player_2", "player_2": "player_1", "player_3": "player_1", "player_4": "player_1", "player_5": "player_1"},
+        )
+        assert frames[0]["state"]["stage"] == "blank_guess"
+        assert frames[0]["actions"] and any(a["name"] == "guess_word" for a in frames[0]["actions"])
+        ack_g = await players[0].act("guess_word", {"word": "牛奶"})
+        assert ack_g["ok"] is True
+        frames = await _drain_all(players)
+        await _drain_all([sp_pub, sp_omni])
+        assert frames[0]["phase"] == "finished" and frames[0]["state"]["winner"] == "blank"
+    finally:
+        for c in players + [sp_pub, sp_omni]:
+            await c.close()
+        await srv.stop()
+
+    # 8b. Voted-out blank skips guess -> eliminated, game continues to round 2
+    srv, players, sp_pub, sp_omni, frames, _, _, _, _ = await _setup_match(
+        max_players=5, undercover_count=1, blank_count=1, roles=roles5
+    )
+    try:
+        frames, _ = await _speak_round(players, [sp_pub, sp_omni], frames)
+        frames, _ = await _cast_votes(
+            players, [sp_pub, sp_omni], frames,
+            {"player_1": "player_2", "player_2": "player_1", "player_3": "player_1", "player_4": "player_1", "player_5": "player_1"},
+        )
+        assert frames[0]["state"]["stage"] == "blank_guess"
+        ack_skip = await players[0].act("skip_guess", {})
+        assert ack_skip["ok"] is True
+        frames = await _drain_all(players)
+        await _drain_all([sp_pub, sp_omni])
+        assert frames[0]["phase"] == "playing" and frames[0]["state"]["round"] == 2
+        assert frames[0]["state"]["roster"][0]["alive"] is False
+    finally:
+        for c in players + [sp_pub, sp_omni]:
+            await c.close()
+        await srv.stop()
+
+    # 8c. Blank guesses wrong mid-speaking -> eliminated immediately, turn advances cleanly to player_2
+    srv, players, sp_pub, sp_omni, frames, _, _, _, _ = await _setup_match(
+        max_players=5, undercover_count=1, blank_count=1, roles=roles5
+    )
+    try:
+        ack_bad = await players[0].act("guess_word", {"word": "咖啡"})
+        assert ack_bad["ok"] is True
+        frames = await _drain_all(players)
+        await _drain_all([sp_pub, sp_omni])
+        assert frames[0]["phase"] == "playing"
+        assert frames[0]["state"]["stage"] == "speaking"
+        assert frames[0]["state"]["active_speaker"] == "player_2"
+        assert frames[0]["state"]["roster"][0]["alive"] is False
+    finally:
+        for c in players + [sp_pub, sp_omni]:
+            await c.close()
+        await srv.stop()
+
+    # 9. Built-in multi-bot AI driver checks (no external HTTP calls)
+    import urllib.request
+    from ai_driver_undercover import (  # noqa: E402
+        PERSONA_PRESETS,
+        PROVIDER_PRESETS,
+        BuiltinAIUndercoverDriver,
+        _build_tools,
+        _sanitize_decision,
+    )
+    from undercover import _start_ui_server  # noqa: E402
+
+    assert {"deepseek", "openai", "gemini", "anthropic", "openrouter", "ollama", "custom"}.issubset(PROVIDER_PRESETS)
+    assert {"default", "cautious", "aggressive", "commentator"}.issubset(PERSONA_PRESETS)
+
+    drv = BuiltinAIUndercoverDriver("ws://127.0.0.1:8765")
+    st_drv = drv.status()
+    assert st_drv["running"] is False and "api_key" not in st_drv
+    for bad_cfg in [
+        {"preset": "deepseek", "api_key": ""},
+        {"preset": "ollama", "model": "qwen2.5:7b", "bot_count": 0},
+        {"preset": "ollama", "model": "qwen2.5:7b", "bot_count": 9},
+        {"preset": "ollama", "base_url": "ftp://127.0.0.1", "model": "x"},
+    ]:
+        raised = False
+        try:
+            drv.start(bad_cfg)
+        except ValueError:
+            raised = True
+        assert raised, f"Expected ValueError for bad AI config: {bad_cfg}"
+
+    speak_frame = {
+        "seq": 1,
+        "self": {"private": {"role": "civilian", "word": "牛奶"}, "public": {"seat": "player_1"}},
+        "state": {"round": 1, "stage": "speaking", "roster": [], "speeches": []},
+        "actions": [{"name": "speak", "params": {"text": {"type": "string"}}}],
+    }
+    tools_speak = _build_tools(speak_frame["actions"], "required")
+    assert tools_speak[0]["function"]["parameters"]["required"] == ["name", "thought"]
+    n_s, p_s, _, th_s = _sanitize_decision(
+        {"name": "speak", "text": "这是我每天喝的牛奶", "thought": "不能说词"},
+        speak_frame,
+        "required",
+    )
+    assert n_s == "speak" and "牛奶" not in p_s["text"] and th_s == "不能说词"
+
+    vote_frame = {
+        "seq": 5,
+        "self": {"private": {"role": "civilian", "word": "牛奶"}, "public": {"seat": "player_1"}},
+        "state": {"round": 1, "stage": "voting", "roster": [], "speeches": []},
+        "actions": [{"name": "vote", "params": {"target": {"type": "enum", "values": ["player_2", "player_3"]}}}],
+    }
+    n_v, p_v, _, _ = _sanitize_decision({"name": "vote", "target": "player_99"}, vote_frame, "auto")
+    assert n_v == "vote" and p_v["target"] == "player_2"
+
+    # 10. UI HTTP server proxy & operator controls (health, ai/status, query/rules, debug/state, ai/quit, room/reset)
+    dbg_tok_ui = "uc_ui_dbg_tok_42"
+    cls_ui = make_undercover_game_cls(max_players=4, undercover_count=1, blank_count=0)
+    srv_ui = create_server(cls_ui, port=0, allow_debug=True, debug_token=dbg_tok_ui, expose_thoughts="public")
+    await srv_ui.start()
+    stop_ev = asyncio.Event()
+    httpd = _start_ui_server(
+        "127.0.0.1",
+        0,
+        api_port=srv_ui.bound_port,
+        srv=srv_ui,
+        loop=asyncio.get_running_loop(),
+        stop_event=stop_ev,
+    )
+    ui_port = httpd.server_address[1]
+    ui_base = f"http://127.0.0.1:{ui_port}"
+    p_ui = GameJackClient(f"ws://127.0.0.1:{srv_ui.bound_port}")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def _ui_req(method: str, path: str, body: dict[str, Any] | None = None, token: str | None = None) -> tuple[int, bytes]:
+        hdrs: dict[str, str] = {}
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+            hdrs["Content-Type"] = "application/json"
+        if token:
+            hdrs["Authorization"] = f"Bearer {token}"
+        req = urllib.request.Request(f"{ui_base}{path}", data=data, headers=hdrs, method=method)
+        try:
+            with opener.open(req, timeout=5.0) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read()
+
+    try:
+        j_ui = await p_ui.connect(name="UIPlayer")
+        p_tok = j_ui["token"]
+
+        st_h, _ = await asyncio.to_thread(_ui_req, "GET", "/api/health")
+        assert st_h == 200
+        st_ai, b_ai = await asyncio.to_thread(_ui_req, "GET", "/api/ai/status")
+        assert st_ai == 200
+        ai_obj = json.loads(b_ai.decode("utf-8"))
+        assert "api_key" not in ai_obj and ai_obj["room"]["max_players"] == 4 and "presets" in ai_obj
+        st_qr, b_qr = await asyncio.to_thread(_ui_req, "GET", "/api/query/rules", None, p_tok)
+        assert st_qr == 200 and json.loads(b_qr.decode("utf-8"))["game"] == "undercover"
+        st_dbg, b_dbg = await asyncio.to_thread(
+            _ui_req, "POST", "/api/debug/state", {"civilian_word": "西瓜", "undercover_word": "冬瓜"}, dbg_tok_ui
+        )
+        assert st_dbg == 200 and json.loads(b_dbg.decode("utf-8"))["result"]["civilian_word"] == "西瓜"
+        st_quit, b_quit = await asyncio.to_thread(_ui_req, "POST", "/api/ai/quit", {})
+        assert st_quit == 200 and json.loads(b_quit.decode("utf-8"))["ok"] is True
+        st_rst, b_rst = await asyncio.to_thread(_ui_req, "POST", "/api/room/reset", {})
+        assert st_rst == 200 and json.loads(b_rst.decode("utf-8"))["ok"] is True
+    finally:
+        await p_ui.close()
+        httpd._ai_driver.stop()  # type: ignore[attr-defined]
+        httpd.shutdown()
+        httpd.server_close()
+        await srv_ui.stop()
+
+    print("[PASS] undercover.py example (isolation, thoughts, PK, blank, HTTP data plane, reset, AI driver, UI proxy)")
+
+
 async def main() -> int:
     test_validate_params_v10()
     await test_single_player_and_client()
@@ -1571,6 +2064,7 @@ async def main() -> int:
     await test_context_manager_mcp_and_cli()
     await test_adversarial_regressions()
     await test_game_2048_example()
+    await test_undercover_example()
     await test_mcp_reconnect_and_finished_room_recycle()
     await test_thought_controls()
     await test_crash_recovery_intent_and_spectator_sync()

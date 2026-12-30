@@ -40,8 +40,17 @@ gamejack-protocol/
 └── examples/
     ├── guess.py                    # 单人极简示例
     ├── mini_poker.py               # 双人暗牌 + HTTP 数据面示例
-    ├── game_2048.py                # 零依赖 2048 v1.0 示例（HTTP 统计/回放/调试）
-    └── game_2048.html              # 单文件暗色 2048 网页 UI 与协议调试台
+    ├── 2048/                       # 独立的 2048 示例（默认端口 8765/8766）
+    │   ├── game_2048.py            # 零依赖 2048 v1.0 适配器（HTTP 统计/回放/调试）
+    │   ├── ai_driver_2048.py       # 2048 内置 LLM 驱动（支持 API Key 直玩）
+    │   ├── game_2048.html          # 单文件暗色 2048 网页 UI 与协议调试台
+    │   └── start_2048.bat          # Windows 一键启动脚本
+    └── undercover/                 # 独立的谁是卧底示例（默认端口 8775/8776）
+        ├── undercover.py           # 4-8 人适配器（白板、平票 PK、思考透传）
+        ├── ai_driver_undercover.py # 内置多智能体 LLM 驱动（支持 API Key 直玩）
+        ├── undercover_words.json   # 精选中文谁是卧底词库
+        ├── undercover.html         # 单文件暗色网页 UI 与观战台
+        └── start_undercover.bat    # Windows 一键启动脚本
 ```
 
 ---
