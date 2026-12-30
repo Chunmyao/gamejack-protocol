@@ -2,6 +2,6 @@
   "type": "frame",
   "seq": 1,
   "status": "playing",
-  "world": { "steps": 0 },
+  "state": { "steps": 0 },
   "actions": [{ "name": "pass" }]
 }

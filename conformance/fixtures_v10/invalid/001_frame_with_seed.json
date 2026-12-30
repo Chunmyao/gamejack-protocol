@@ -3,6 +3,6 @@
   "seq": 1,
   "status": "playing",
   "seed": 123,
-  "world": {},
+  "state": {},
   "actions": []
 }

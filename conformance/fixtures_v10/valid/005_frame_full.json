@@ -8,7 +8,7 @@
     "private": { "hand": [0, 2, 5] },
     "public": { "card_count": 3 }
   },
-  "world": {
+  "state": {
     "turn": 4,
     "active_seat": "player_1",
     "realtime": true,

@@ -3,6 +3,6 @@
   "seq": 1,
   "status": "playing",
   "rules": "Repeated rules",
-  "world": {},
+  "state": {},
   "actions": []
 }

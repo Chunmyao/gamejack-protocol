@@ -12,7 +12,7 @@
 
 本草案将 v0.4 演进过程中积累的同义词、双别名和前缀冗余一次收敛，目标是一套可直接冻结到 `v1.0` 的极简契约：
 
-1. **一词一意**：信封座位统一 `seat`（游戏层轮到谁行动由游戏在 `world` 自定，如 `active_seat` / `turn_seat`），凭证统一 `token`，帧序号统一 `seq`（消除 `type:"frame"` 与键名自指）。
+1. **一词一意**：信封座位统一 `seat`（游戏层轮到谁行动由游戏在 `state` 自定，如 `active_seat` / `turn_seat`），凭证统一 `token`，帧序号统一 `seq`（消除 `type:"frame"` 与键名自指）。
 2. **去冗余前缀**：`semantic_frame` → `frame`，`semantic_action` → `action`，`available_actions` → `actions`。
 3. **构词对称**：`join`/`joined`、`action`/`ack`；旁观并入 `join` + `role: "spectator"`。
 4. **统一错误结构**：所有错误（含连接级 `error` 与动作级 `ack`）统一使用 `code` + `message`。
@@ -27,10 +27,11 @@
 | 版本键 | `protocol` | `v` | 1-Token 短词；`frame` 中可省略 |
 | 握手旁观 | `spectate` / `spectating` | `join` / `joined` + `role: "spectator"` | 移除平行握手；旁观者 `joined` 无需 `seat`/`token` |
 | 凭证 | `seat_token` / `spectator_token` | `token` | 全协议统一 |
-| 信封座位 | `seat_id` / `self.id` | `seat` | 信封统一（`world` 内回合归属由游戏层自定） |
+| 信封座位 | `seat_id` / `self.id` | `seat` | 信封统一（`state` 内回合归属由游戏层自定） |
 | 规则 | `rules_summary` | `rules` | 仅在 `joined` 中下发一次 |
-| 推帧消息 | `semantic_frame` | `frame` | 极简帧 5 骨架：`type`/`seq`/`status`/`world`/`actions`（`self` 可省） |
-| 对局阶段 | `world.status` | `frame.status` | 移出 `world` 顶层归信封，避免与游戏业务字段撞名 |
+| 推帧消息 | `semantic_frame` | `frame` | 极简帧 5 骨架：`type`/`seq`/`status`/`state`/`actions`（`self` 可省） |
+| 状态载荷 | `world` | `state` | 软件与联机行业通用词，纯游戏层空间 |
+| 对局阶段 | `world.status` | `frame.status` | 移出 `state` 顶层归信封，避免与游戏业务字段撞名 |
 | 帧序号 | `frame_id` / `settled_frame_id` / `grid_diff_base_frame` | `seq` / `settled_seq` / `base_seq` | 行业通用，避免与 `type:"frame"` 自指 |
 | 超时 | `turn_timeout_sec` | `turn_timeout_ms` | 时间单位统一毫秒 |
 | 摘要 | `summary_text` | （移除，放游戏层） | 保持信封极简 |
@@ -92,14 +93,14 @@ WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再�
 
 #### `frame`
 
-极简合法帧仅需 5 个骨架字段（`self` 可省略，座位沿用 `joined.seat`；`status` 置于顶层，`world` 保持纯游戏层空间）：
+极简合法帧仅需 5 个骨架字段（`self` 可省略，座位沿用 `joined.seat`；`status` 置于顶层，`state` 保持纯游戏层空间）：
 
 ```json
 {
   "type": "frame",
   "seq": 1,
   "status": "playing",
-  "world": { "steps": 0 },
+  "state": { "steps": 0 },
   "actions": [{ "name": "pass" }]
 }
 ```
@@ -116,7 +117,7 @@ WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再�
     "private": { "hand": [0, 2, 5] },
     "public": { "card_count": 3 }
   },
-  "world": {
+  "state": {
     "turn": 4,
     "active_seat": "player_1",
     "realtime": true,
@@ -229,7 +230,7 @@ WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再�
 
 - `GET /assets/<id>`：返回当前帧中已声明且对该座位可见的二进制素材（如 `image/png`、`audio/wav`）。`frame` 内仅放轻量相对路径与 `alt` 文本，**MUST NOT** 内联 Base64。
 - `GET /query/<topic>`：按需拉取静态/冷门大对象（如科技树、背包详情、历史日志）。
-- `GET /replay`：仅在 `world.status == "finished"` 且显式启用时返回赛后全知回放 JSON。
+- `GET /replay`：仅在 `frame.status == "finished"` 且显式启用时返回赛后全知回放 JSON。
 
 ### 强制安全不变量（MUST）
 
@@ -242,6 +243,6 @@ WebSocket 控制面固定为 **5 组核心消息 + 2 条可选扩展**，不再�
 
 ## 4. Non-Goals
 
-- 特定游戏品类字段（危险区域、动画进度、场景滚动等）继续留在开放 `world` 与 [`docs/adapter-best-practices.md`](adapter-best-practices.md)，不进入正式 Schema。
+- 特定游戏品类字段（危险区域、动画进度、场景滚动等）继续留在开放 `state` 与 [`docs/adapter-best-practices.md`](adapter-best-practices.md)，不进入正式 Schema。
 - 不在控制面引入 `register/unregister` 增量动作增删；`frame.actions` 保持每帧整表自洽。
 - 不将 JSON-RPC 2.0 设为线缆层。
