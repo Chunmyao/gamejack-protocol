@@ -20,4 +20,4 @@ jobs:
       - name: Run v1.0 core, HTTP, MCP, and CLI conformance tests
         run: python conformance/test_core.py
       - name: Syntax-check examples
-        run: python -m py_compile examples/guess.py examples/mini_poker.py
+        run: python -m py_compile examples/guess.py examples/mini_poker.py examples/game_2048.py

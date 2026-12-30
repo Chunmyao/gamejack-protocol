@@ -39,7 +39,9 @@ gamejack-protocol/
 │           └── cli.py              # `gj check` / `gj mcp`
 └── examples/
     ├── guess.py                    # Minimal single-player example
-    └── mini_poker.py               # Minimal 2-player hidden-card + HTTP data-plane example
+    ├── mini_poker.py               # Minimal 2-player hidden-card + HTTP data-plane example
+    ├── game_2048.py                # Zero-dependency 2048 v1.0 example (HTTP stats/replay/debug)
+    └── game_2048.html              # Single-file dark 2048 Web UI & v1.0 protocol inspector
 ```
 
 ---

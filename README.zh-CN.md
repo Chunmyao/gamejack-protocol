@@ -39,7 +39,9 @@ gamejack-protocol/
 │           └── cli.py              # `gj check` / `gj mcp`
 └── examples/
     ├── guess.py                    # 单人极简示例
-    └── mini_poker.py               # 双人暗牌 + HTTP 数据面示例
+    ├── mini_poker.py               # 双人暗牌 + HTTP 数据面示例
+    ├── game_2048.py                # 零依赖 2048 v1.0 示例（HTTP 统计/回放/调试）
+    └── game_2048.html              # 单文件暗色 2048 网页 UI 与协议调试台
 ```
 
 ---

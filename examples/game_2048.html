@@ -1,0 +1,611 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GameJack v1.0 — 2048 Console</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0c1017;
+      --surface: #141b26;
+      --surface-2: #1c2635;
+      --border: #2a374b;
+      --text: #e6edf6;
+      --muted: #8fa1b9;
+      --accent: #38bdf8;
+      --in-bg: rgba(16, 185, 129, 0.16);
+      --in-fg: #34d399;
+      --out-bg: rgba(245, 158, 11, 0.16);
+      --out-fg: #fbbf24;
+      --err-bg: rgba(239, 68, 68, 0.16);
+      --err-fg: #f87171;
+      --radius: 12px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    header.topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 18px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-right: auto;
+    }
+
+    .brand-mark {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(135deg, #0ea5e9, #6366f1);
+      font-weight: 800;
+      font-size: 13px;
+      color: #fff;
+    }
+
+    .brand h1 { margin: 0; font-size: 15px; font-weight: 700; }
+    .brand small { display: block; font-size: 11px; color: var(--muted); }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    input[type="text"], select, button {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 7px 11px;
+      font-size: 13px;
+      font-family: inherit;
+    }
+
+    button {
+      background: var(--surface-2);
+      cursor: pointer;
+      font-weight: 600;
+      transition: background 120ms ease, border-color 120ms ease, opacity 120ms ease;
+    }
+
+    button:hover:not(:disabled) {
+      border-color: var(--accent);
+      background: #233044;
+    }
+
+    button.primary {
+      background: #0284c7;
+      border-color: #0ea5e9;
+      color: #fff;
+    }
+
+    button.primary:hover:not(:disabled) { background: #0369a1; }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--surface-2);
+      color: var(--muted);
+    }
+
+    .status-pill.connected { background: var(--in-bg); color: var(--in-fg); }
+    .status-pill.error { background: var(--err-bg); color: var(--err-fg); }
+
+    main {
+      flex: 1;
+      display: grid;
+      grid-template-columns: minmax(340px, 480px) minmax(300px, 1fr);
+      gap: 16px;
+      padding: 16px 18px;
+      max-width: 1280px;
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    @media (max-width: 860px) {
+      main { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 8px;
+    }
+
+    .stat {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 6px;
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .stat .label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+    .stat .value { font-size: 17px; font-weight: 700; margin-top: 2px; }
+
+    .board-wrap {
+      position: relative;
+      background: #1a2332;
+      border-radius: 12px;
+      padding: 10px;
+      aspect-ratio: 1 / 1;
+      width: 100%;
+    }
+
+    .board {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      grid-template-rows: repeat(4, 1fr);
+      gap: 10px;
+      width: 100%;
+      height: 100%;
+    }
+
+    .tile {
+      display: grid;
+      place-items: center;
+      border-radius: 8px;
+      font-weight: 800;
+      font-size: clamp(22px, 3.6vw, 34px);
+      font-variant-numeric: tabular-nums;
+      background: #233044;
+      color: transparent;
+      user-select: none;
+      transition: transform 110ms ease, background-color 110ms ease, color 110ms ease;
+    }
+
+    .tile.nonzero { color: #f8fafc; animation: pop 140ms ease; }
+    .tile[data-v="2"]    { background: #334155; color: #f1f5f9; }
+    .tile[data-v="4"]    { background: #475569; color: #f8fafc; }
+    .tile[data-v="8"]    { background: #ea580c; }
+    .tile[data-v="16"]   { background: #dc2626; }
+    .tile[data-v="32"]   { background: #e11d48; }
+    .tile[data-v="64"]   { background: #be123c; }
+    .tile[data-v="128"]  { background: #d97706; font-size: clamp(19px, 3vw, 28px); }
+    .tile[data-v="256"]  { background: #ca8a04; font-size: clamp(19px, 3vw, 28px); }
+    .tile[data-v="512"]  { background: #0d9488; font-size: clamp(19px, 3vw, 28px); }
+    .tile[data-v="1024"] { background: #0284c7; font-size: clamp(16px, 2.5vw, 24px); }
+    .tile[data-v="2048"] { background: #4f46e5; font-size: clamp(16px, 2.5vw, 24px); box-shadow: 0 0 18px rgba(99, 102, 241, 0.55); }
+    .tile.high           { background: #7c3aed; font-size: clamp(15px, 2.2vw, 22px); }
+
+    @keyframes pop {
+      0% { transform: scale(0.92); }
+      100% { transform: scale(1); }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .tile, button { transition: none; animation: none !important; }
+    }
+
+    .overlay {
+      position: absolute;
+      inset: 0;
+      border-radius: 12px;
+      background: rgba(12, 16, 23, 0.78);
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      text-align: center;
+      padding: 20px;
+      backdrop-filter: blur(2px);
+    }
+
+    .overlay.show { display: flex; }
+    .overlay h2 { margin: 0; font-size: 24px; }
+
+    .dpad {
+      display: grid;
+      grid-template-columns: repeat(3, 68px);
+      grid-template-rows: repeat(2, 46px);
+      gap: 8px;
+      justify-content: center;
+    }
+
+    .dpad button[data-dir="up"]    { grid-column: 2; grid-row: 1; }
+    .dpad button[data-dir="left"]  { grid-column: 1; grid-row: 2; }
+    .dpad button[data-dir="down"]  { grid-column: 2; grid-row: 2; }
+    .dpad button[data-dir="right"] { grid-column: 3; grid-row: 2; }
+
+    .hint { font-size: 12px; color: var(--muted); text-align: center; margin: 0; }
+
+    .panel-title {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .events-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      min-height: 84px;
+      max-height: 150px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 13px;
+    }
+
+    .event-item { color: var(--text); }
+    .event-item .seq { font-family: var(--mono); color: var(--accent); font-size: 11px; margin-right: 6px; }
+
+    .wire-log {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px;
+      flex: 1;
+      min-height: 280px;
+      max-height: 480px;
+      overflow-y: auto;
+      font-family: var(--mono);
+      font-size: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .log-entry {
+      border-radius: 6px;
+      padding: 6px 8px;
+      background: var(--surface-2);
+      border-left: 3px solid var(--border);
+      word-break: break-word;
+    }
+
+    .log-entry.in  { border-left-color: var(--in-fg); }
+    .log-entry.out { border-left-color: var(--out-fg); }
+    .log-entry.err { border-left-color: var(--err-fg); }
+
+    .log-head {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 3px;
+      font-weight: 700;
+      font-size: 11px;
+    }
+
+    .badge {
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 10px;
+    }
+    .badge.in  { background: var(--in-bg); color: var(--in-fg); }
+    .badge.out { background: var(--out-bg); color: var(--out-fg); }
+    .badge.err { background: var(--err-bg); color: var(--err-fg); }
+    .log-body { margin: 0; white-space: pre-wrap; color: #cbd5e1; font-size: 11px; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">2048</div>
+      <div>
+        <h1>GameJack v1.0 — 2048</h1>
+        <small>WS control plane + live protocol inspector</small>
+      </div>
+    </div>
+    <div class="controls">
+      <input id="wsUri" type="text" value="ws://127.0.0.1:8765" size="22" aria-label="WebSocket URI">
+      <select id="modeSelect" aria-label="Connection mode">
+        <option value="player">Play</option>
+        <option value="spectator">Spectate (public)</option>
+      </select>
+      <button id="connectBtn" class="primary">Connect</button>
+      <button id="syncBtn" disabled>Sync</button>
+      <button id="resetBtn" disabled>Reset</button>
+      <span id="statusPill" class="status-pill">Disconnected</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="card">
+      <div class="stats">
+        <div class="stat"><div class="label">Score</div><div id="stScore" class="value">0</div></div>
+        <div class="stat"><div class="label">Best</div><div id="stBest" class="value">0</div></div>
+        <div class="stat"><div class="label">Moves</div><div id="stMoves" class="value">0</div></div>
+        <div class="stat"><div class="label">Seq</div><div id="stSeq" class="value">0</div></div>
+        <div class="stat"><div class="label">Phase</div><div id="stPhase" class="value" style="font-size:13px">idle</div></div>
+      </div>
+
+      <div class="board-wrap">
+        <div id="board" class="board" aria-label="2048 game board"></div>
+        <div id="overlay" class="overlay">
+          <h2 id="overlayTitle">Game Over</h2>
+          <p id="overlayText" class="hint"></p>
+          <button id="overlayResetBtn" class="primary">Play Again</button>
+        </div>
+      </div>
+
+      <div class="dpad" role="group" aria-label="Move controls">
+        <button data-dir="up" disabled>↑ Up</button>
+        <button data-dir="left" disabled>← Left</button>
+        <button data-dir="down" disabled>↓ Down</button>
+        <button data-dir="right" disabled>→ Right</button>
+      </div>
+      <p class="hint">Use Arrow keys / WASD or buttons. Controls reflect <code>frame.actions</code> strictly.</p>
+    </section>
+
+    <section class="card">
+      <div class="panel-title"><span>Events</span><span id="seatLabel"></span></div>
+      <div id="eventsBox" class="events-box"></div>
+
+      <div class="panel-title">
+        <span>Wire Log (v1.0)</span>
+        <button id="clearLogBtn" style="padding:3px 8px;font-size:11px">Clear</button>
+      </div>
+      <div id="wireLog" class="wire-log"></div>
+    </section>
+  </main>
+
+  <script>
+    (() => {
+      const $ = (id) => document.getElementById(id);
+      const boardEl = $("board");
+      const tiles = [];
+      for (let i = 0; i < 16; i++) {
+        const cell = document.createElement("div");
+        cell.className = "tile";
+        cell.setAttribute("data-v", "0");
+        boardEl.appendChild(cell);
+        tiles.push(cell);
+      }
+
+      let ws = null;
+      let role = "player";
+      let currentSeq = 0;
+      let legalActions = new Set();
+      let actionCounter = 0;
+      let canReset = false;
+
+      function setStatus(text, cls = "") {
+        const pill = $("statusPill");
+        pill.textContent = text;
+        pill.className = "status-pill" + (cls ? " " + cls : "");
+      }
+
+      function appendLog(dir, msgObj) {
+        const box = $("wireLog");
+        const isErr = msgObj.type === "error" || (msgObj.type === "ack" && msgObj.ok === false);
+        const cls = isErr ? "err" : dir;
+        const entry = document.createElement("div");
+        entry.className = "log-entry " + cls;
+        const head = document.createElement("div");
+        head.className = "log-head";
+        const badge = document.createElement("span");
+        badge.className = "badge " + cls;
+        badge.textContent = dir === "out" ? "TX" : "RX";
+        const kind = document.createElement("span");
+        kind.textContent = msgObj.type || "msg";
+        head.append(badge, kind);
+        const body = document.createElement("pre");
+        body.className = "log-body";
+        body.textContent = JSON.stringify(msgObj);
+        entry.append(head, body);
+        box.prepend(entry);
+        while (box.children.length > 80) box.removeChild(box.lastChild);
+      }
+
+      function appendEvent(seq, ev) {
+        const box = $("eventsBox");
+        const item = document.createElement("div");
+        item.className = "event-item";
+        const s = document.createElement("span");
+        s.className = "seq";
+        s.textContent = "#" + seq;
+        item.append(s, document.createTextNode(ev.text || ""));
+        box.prepend(item);
+        while (box.children.length > 30) box.removeChild(box.lastChild);
+      }
+
+      function updateButtons() {
+        document.querySelectorAll(".dpad button").forEach((btn) => {
+          const d = btn.getAttribute("data-dir");
+          btn.disabled = !ws || role !== "player" || !legalActions.has(d);
+        });
+        $("syncBtn").disabled = !ws || role !== "player";
+        $("resetBtn").disabled = !ws || role !== "player" || !canReset;
+        $("overlayResetBtn").disabled = !ws || role !== "player" || !canReset;
+      }
+
+      function renderFrame(frame) {
+        currentSeq = frame.seq ?? 0;
+        const st = frame.state || {};
+        const phase = frame.phase || "playing";
+        const board = Array.isArray(st.board) ? st.board : [];
+
+        for (let r = 0; r < 4; r++) {
+          for (let c = 0; c < 4; c++) {
+            const v = (board[r] && board[r][c]) || 0;
+            const el = tiles[r * 4 + c];
+            el.setAttribute("data-v", String(v));
+            el.className = "tile" + (v > 0 ? " nonzero" : "") + (v > 2048 ? " high" : "");
+            el.textContent = v > 0 ? String(v) : "";
+          }
+        }
+
+        $("stScore").textContent = String(st.score ?? 0);
+        $("stBest").textContent = String(st.best_tile ?? 0);
+        $("stMoves").textContent = String(st.moves ?? 0);
+        $("stSeq").textContent = String(currentSeq);
+        $("stPhase").textContent = phase;
+
+        legalActions = new Set((frame.actions || []).map((a) => a.name));
+        (frame.events || []).forEach((ev) => appendEvent(currentSeq, ev));
+
+        const overlay = $("overlay");
+        if (phase === "finished") {
+          $("overlayTitle").textContent = st.won ? "You reached " + (st.goal ?? 2048) + "!" : "Game Over";
+          $("overlayText").textContent = "Final Score: " + (st.score ?? 0) + " · Moves: " + (st.moves ?? 0);
+          overlay.classList.add("show");
+        } else {
+          overlay.classList.remove("show");
+        }
+        updateButtons();
+      }
+
+      function sendJson(obj) {
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        ws.send(JSON.stringify(obj));
+        appendLog("out", obj);
+      }
+
+      function sendMove(dir) {
+        if (role !== "player" || !legalActions.has(dir)) return;
+        actionCounter += 1;
+        const id = "web_" + actionCounter + "_" + Math.random().toString(16).slice(2, 8);
+        sendJson({ type: "action", id, seq: currentSeq, name: dir });
+      }
+
+      function disconnect() {
+        if (ws) {
+          ws.close();
+          ws = null;
+        }
+        legalActions.clear();
+        canReset = false;
+        $("connectBtn").textContent = "Connect";
+        $("seatLabel").textContent = "";
+        setStatus("Disconnected");
+        updateButtons();
+      }
+
+      function connect() {
+        if (ws) {
+          disconnect();
+          return;
+        }
+        const uri = $("wsUri").value.trim();
+        role = $("modeSelect").value;
+        setStatus("Connecting…");
+        const socket = new WebSocket(uri);
+        ws = socket;
+
+        socket.addEventListener("open", () => {
+          $("connectBtn").textContent = "Disconnect";
+          setStatus("Handshaking…");
+          const join = role === "spectator"
+            ? { type: "join", v: "1.0", role: "spectator", view: "public" }
+            : { type: "join", v: "1.0", name: "Web-Player" };
+          sendJson(join);
+        });
+
+        socket.addEventListener("message", (ev) => {
+          let msg;
+          try { msg = JSON.parse(ev.data); } catch { return; }
+          appendLog("in", msg);
+          if (msg.type === "joined") {
+            canReset = Boolean(msg.capabilities && msg.capabilities.reset);
+            $("seatLabel").textContent = msg.role === "spectator"
+              ? "spectator (" + (msg.view || "public") + ")"
+              : (msg.seat || "player");
+            setStatus("Connected", "connected");
+            updateButtons();
+          } else if (msg.type === "frame") {
+            renderFrame(msg);
+          } else if (msg.type === "error") {
+            setStatus(msg.code || "error", "error");
+          }
+        });
+
+        socket.addEventListener("close", () => {
+          if (ws === socket) {
+            ws = null;
+            legalActions.clear();
+            canReset = false;
+            $("connectBtn").textContent = "Connect";
+            $("seatLabel").textContent = "";
+            setStatus("Disconnected");
+            updateButtons();
+          }
+        });
+
+        socket.addEventListener("error", () => {
+          setStatus("Connection error", "error");
+        });
+      }
+
+      $("connectBtn").addEventListener("click", connect);
+      $("syncBtn").addEventListener("click", () => sendJson({ type: "sync" }));
+      $("resetBtn").addEventListener("click", () => sendJson({ type: "reset" }));
+      $("overlayResetBtn").addEventListener("click", () => sendJson({ type: "reset" }));
+      $("clearLogBtn").addEventListener("click", () => { $("wireLog").innerHTML = ""; });
+      document.querySelectorAll(".dpad button").forEach((btn) => {
+        btn.addEventListener("click", () => sendMove(btn.getAttribute("data-dir")));
+      });
+
+      const keyMap = {
+        ArrowUp: "up", w: "up", W: "up",
+        ArrowDown: "down", s: "down", S: "down",
+        ArrowLeft: "left", a: "left", A: "left",
+        ArrowRight: "right", d: "right", D: "right",
+      };
+      window.addEventListener("keydown", (e) => {
+        const tag = (e.target && e.target.tagName) || "";
+        if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+        const dir = keyMap[e.key];
+        if (!dir) return;
+        e.preventDefault();
+        sendMove(dir);
+      });
+    })();
+  </script>
+</body>
+</html>

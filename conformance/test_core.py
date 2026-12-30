@@ -972,6 +972,71 @@ async def test_adversarial_regressions() -> None:
         await srv_f.stop()
 
 
+async def test_game_2048_example() -> None:
+    examples_dir = _REPO_ROOT / "examples"
+    if str(examples_dir) not in sys.path:
+        sys.path.insert(0, str(examples_dir))
+    from game_2048 import Game2048  # noqa: E402
+
+    # 1. Black-box 7/7 conformance (including HTTP security!)
+    srv_chk = create_server(Game2048, port=0)
+    await srv_chk.start()
+    try:
+        res = await run_v10_conformance(f"ws://127.0.0.1:{srv_chk.bound_port}", players=1)
+        assert len(res["passed"]) == 7, res
+        print(f"[PASS] Game2048 black-box conformance ({len(res['passed'])}/7)")
+    finally:
+        await srv_chk.stop()
+
+    # 2. Live spectator, POST /debug/state win injection, GET /query/stats & GET /replay schema check
+    dbg_tok = "dbg_2048_test_token_42"
+    srv = create_server(Game2048, port=0, allow_replay=True, allow_debug=True, debug_token=dbg_tok)
+    await srv.start()
+    uri = f"ws://127.0.0.1:{srv.bound_port}"
+    p = GameJackClient(uri)
+    sp = GameJackClient(uri)
+    try:
+        await p.connect(name="P2048")
+        await p.recv_frame()
+        await sp.connect(role="spectator", view="public")
+        fs0 = await sp.recv_frame()
+        assert len(fs0["state"]["board"]) == 4
+
+        st, _, body = await p.http_post(
+            "/debug/state",
+            {"board": [[1024, 1024, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]], "score": 0, "goal": 2048},
+            token=dbg_tok,
+        )
+        assert st == 200 and json.loads(body.decode("utf-8"))["result"]["best_tile"] == 1024
+        fp_dbg = await p.recv_frame()
+        fs_dbg = await sp.recv_frame()
+        assert fp_dbg["state"]["board"][0][:2] == [1024, 1024]
+        assert fs_dbg["state"]["board"][0][:2] == [1024, 1024]
+
+        ack = await p.act("left")
+        assert ack["ok"] is True
+        fp_win = await p.recv_frame()
+        _assert_schema_valid(fp_win, "2048_win_frame")
+        assert fp_win["phase"] == "finished" and fp_win["state"]["won"] is True
+        assert fp_win["state"]["best_tile"] == 2048 and fp_win["state"]["score"] == 2048
+
+        st_q, _, q_body = await p.http_get("/query/stats")
+        assert st_q == 200
+        q_obj = json.loads(q_body.decode("utf-8"))
+        assert q_obj["best_tile"] == 2048 and q_obj["moves"] == 1
+
+        st_r, _, r_body = await p.http_get("/replay")
+        assert st_r == 200
+        r_obj = json.loads(r_body.decode("utf-8"))
+        _assert_schema_valid(r_obj, "2048_replay")
+        assert r_obj["type"] == "replay" and r_obj["winner"] == "player_1"
+        print("[PASS] Game2048 spectator + debug win injection + /query/stats + /replay schema")
+    finally:
+        await p.close()
+        await sp.close()
+        await srv.stop()
+
+
 async def main() -> int:
     test_validate_params_v10()
     await test_single_player_and_client()
@@ -980,6 +1045,7 @@ async def main() -> int:
     await test_debug_state_endpoint()
     await test_context_manager_mcp_and_cli()
     await test_adversarial_regressions()
+    await test_game_2048_example()
     print("ALL v1.0 CORE TESTS PASSED")
     return 0
 
