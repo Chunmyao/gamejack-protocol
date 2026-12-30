@@ -1960,17 +1960,60 @@ asyncio.run(main())`;
       $("restartRoomBtn").addEventListener("click", async () => {
         try {
           const resp = await fetch("/api/room/reset", { method: "POST" });
-          if (resp.ok) {
-            overlayDismissed = false;
-            $("overlay").classList.remove("show");
-            $("eventsBox").replaceChildren();
-            renderedSpeechCount = 0;
-            thoughtEntries = [];
-            lastThoughtSig = "";
-            renderThoughts();
-            showAck(true, t().roomReset);
-            pollAiStatus();
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) {
+            showAck(false, data.error || `HTTP ${resp.status}`);
+            return;
           }
+          const L = t();
+          stopReplayTimer();
+          replayMode = false;
+          replaySteps = [];
+          $("replaySlider").value = "0";
+          $("replaySlider").max = "0";
+          $("replaySlider").disabled = true;
+          $("replayCounter").textContent = "0 / 0";
+          $("rpPrev").disabled = true;
+          $("rpPlay").disabled = true;
+          $("rpNext").disabled = true;
+          $("rpExitBtn").style.display = "none";
+
+          overlayDismissed = false;
+          $("overlay").classList.remove("show");
+          clearAck();
+          lastFrame = null;
+          renderedSpeechCount = 0;
+          thoughtEntries = [];
+          lastThoughtSig = "";
+          $("eventsBox").replaceChildren();
+          renderThoughts();
+
+          $("stRound").textContent = "0";
+          $("stStage").textContent = "waiting";
+          $("stAlive").textContent = "0/0";
+          $("stSeq").textContent = "0";
+          $("stPhase").textContent = "waiting";
+          $("activeBadge").textContent = "—";
+          $("pkBadge").textContent = "";
+          $("turnHint").textContent = "";
+
+          renderSecret({ phase: "waiting", state: {} });
+          renderRoster({ phase: "waiting", state: {} });
+          const emptyAct = document.createElement("p");
+          emptyAct.className = "hint";
+          emptyAct.textContent = L.actionEmpty;
+          $("actionBar").replaceChildren(emptyAct);
+
+          if (ws && (!joined || joined.role !== "spectator")) {
+            try { ws.close(); } catch {}
+            ws = null;
+            joined = null;
+            $("seatLabel").textContent = "";
+            updateControls();
+            setStatus("", L.disconnected);
+          }
+          showAck(true, L.roomReset);
+          pollAiStatus();
         } catch (err) { showAck(false, String(err)); }
       });
       $("shutdownBtn").addEventListener("click", async () => {

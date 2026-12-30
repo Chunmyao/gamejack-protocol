@@ -2028,6 +2028,8 @@ async def test_undercover_example() -> None:
     try:
         j_ui = await p_ui.connect(name="UIPlayer")
         p_tok = j_ui["token"]
+        sp_ui = GameJackClient(f"ws://127.0.0.1:{srv_ui.bound_port}")
+        await sp_ui.connect(role="spectator", view="public")
 
         st_h, _ = await asyncio.to_thread(_ui_req, "GET", "/api/health")
         assert st_h == 200
@@ -2045,6 +2047,10 @@ async def test_undercover_example() -> None:
         assert st_quit == 200 and json.loads(b_quit.decode("utf-8"))["ok"] is True
         st_rst, b_rst = await asyncio.to_thread(_ui_req, "POST", "/api/room/reset", {})
         assert st_rst == 200 and json.loads(b_rst.decode("utf-8"))["ok"] is True
+        sp_reset_f = await sp_ui.recv_frame(timeout=3.0)
+        _assert_schema_valid(sp_reset_f, "uc_spectator_reset_waiting")
+        assert sp_reset_f["phase"] == "waiting" and sp_reset_f["seq"] == 0
+        await sp_ui.close()
     finally:
         await p_ui.close()
         httpd._ai_driver.stop()  # type: ignore[attr-defined]

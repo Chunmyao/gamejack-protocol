@@ -886,6 +886,7 @@ async def _force_reset_room(srv: Any) -> dict[str, Any]:
     """Force-reset the room (clear seats/tokens/thoughts) for local operator recovery."""
     async with srv._lock:
         old_conns = list(srv._connections.values())
+        spec_targets = list(srv._spectators.items())
         srv._connections.clear()
         srv._token_to_seat.clear()
         srv._seat_to_token.clear()
@@ -898,6 +899,22 @@ async def _force_reset_room(srv: Any) -> dict[str, Any]:
     for ws in old_conns:
         try:
             await asyncio.wait_for(ws.close(code=4001, reason="room_reset"), timeout=1.0)
+        except Exception:
+            pass
+    for spec_ws, meta in spec_targets:
+        waiting_frame: dict[str, Any] = {
+            "type": "frame",
+            "seq": 0,
+            "phase": "waiting",
+            "role": "spectator",
+            "view": meta.get("view", "public"),
+            "state": {},
+            "actions": [],
+        }
+        if meta.get("seat"):
+            waiting_frame["seat"] = meta["seat"]
+        try:
+            await srv._send_json(spec_ws, waiting_frame)
         except Exception:
             pass
     return {"ok": True, "phase": srv.game.phase}
