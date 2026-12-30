@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://gamejack-protocol.example/schemas/gamejack-1.0.schema.json",
   "title": "GameJack (GJ) v1.0 Draft Protocol Messages & Replay",
-  "description": "Draft JSON Schema for GameJack v1.0 (1.0.0-alpha.1 breaking naming refactor from v0.4). Applies uniform short 1-token keys, single code+message errors, sparse defaults, role-based join, and WS control-plane + same-port HTTP data-plane separation.",
+  "description": "Minimal one-page JSON Schema for GameJack v1.0 (1.0.0-alpha.1). Uniform short keys, sparse defaults, code+message errors, role-based join, and WS control-plane + same-port HTTP data-plane separation.",
   "oneOf": [
     { "$ref": "#/$defs/join" },
     { "$ref": "#/$defs/joined" },
@@ -33,7 +33,7 @@
     },
     "trust": {
       "type": "string",
-      "enum": ["system", "player_speech"]
+      "enum": ["system", "player"]
     },
     "error_code": {
       "type": "string",
@@ -45,10 +45,6 @@
         "seat_invalid"
       ]
     },
-    "feedback_outcome": {
-      "type": "string",
-      "enum": ["applied", "blocked", "no_effect", "transitioning"]
-    },
     "error_recovery_mode": {
       "type": "string",
       "enum": ["legal_list", "stop", "silent"]
@@ -58,28 +54,8 @@
       "additionalProperties": false,
       "properties": {
         "error_recovery": { "$ref": "#/$defs/error_recovery_mode" },
-        "grid_diff": { "type": "boolean" },
         "reset": { "type": "boolean" },
         "http_data": { "type": "boolean" }
-      }
-    },
-    "grid_diff_cell": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["x", "y", "c"],
-      "properties": {
-        "x": { "type": "integer" },
-        "y": { "type": "integer" },
-        "c": { "type": "string" }
-      }
-    },
-    "action_feedback": {
-      "type": "object",
-      "required": ["outcome"],
-      "properties": {
-        "outcome": { "$ref": "#/$defs/feedback_outcome" },
-        "reason": { "type": "string", "minLength": 1 },
-        "summary": { "type": "string" }
       }
     },
     "join": {
@@ -144,7 +120,7 @@
       "allOf": [
         {
           "if": {
-            "properties": { "trust": { "const": "player_speech" } },
+            "properties": { "trust": { "const": "player" } },
             "required": ["trust"]
           },
           "then": { "required": ["from"] }
@@ -211,9 +187,6 @@
         "v": { "$ref": "#/$defs/version" },
         "seq": { "type": "integer", "minimum": 0 },
         "phase": { "type": "string", "minLength": 1, "default": "playing" },
-        "turn_timeout_ms": { "type": "integer", "minimum": 1 },
-        "stale": { "type": "boolean" },
-        "transition_reason": { "type": "string", "minLength": 1 },
         "role": { "$ref": "#/$defs/role" },
         "view": { "$ref": "#/$defs/spectator_view" },
         "self": {
@@ -228,29 +201,8 @@
         "state": {
           "type": "object",
           "properties": {
-            "realtime": { "type": "boolean" },
-            "step_gated": { "type": "boolean" },
-            "step_duration_ms": { "type": "integer", "minimum": 1 },
-            "game_time_ms": { "type": "integer", "minimum": 0 },
-            "base_seq": { "type": "integer", "minimum": 0 },
-            "grid_diff": {
-              "type": "array",
-              "items": { "$ref": "#/$defs/grid_diff_cell" }
-            },
             "seed": false
-          },
-          "allOf": [
-            {
-              "if": {
-                "properties": { "step_gated": { "const": true } },
-                "required": ["step_gated"]
-              },
-              "then": {
-                "required": ["realtime", "step_duration_ms"],
-                "properties": { "realtime": { "const": true } }
-              }
-            }
-          ]
+          }
         },
         "events": {
           "type": "array",
@@ -290,11 +242,10 @@
         "type": { "const": "ack" },
         "id": { "type": ["string", "null"] },
         "ok": { "type": "boolean" },
+        "seq": { "type": "integer", "minimum": 0 },
         "code": { "$ref": "#/$defs/error_code" },
         "message": { "type": "string" },
         "duplicate": { "type": "boolean" },
-        "settled_seq": { "type": "integer", "minimum": 0 },
-        "feedback": { "$ref": "#/$defs/action_feedback" },
         "actions": {
           "type": "array",
           "items": { "$ref": "#/$defs/action_spec" }
@@ -322,8 +273,7 @@
       "required": ["type"],
       "properties": {
         "type": { "const": "sync" },
-        "token": { "type": "string", "minLength": 1 },
-        "full_grid": { "type": "boolean" }
+        "token": { "type": "string", "minLength": 1 }
       }
     },
     "reset": {

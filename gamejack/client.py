@@ -114,11 +114,8 @@ class GameJackClient:
             if msg.get("type") == "ack" and msg.get("id") == aid:
                 return msg
 
-    async def sync(self, *, full_grid: bool = False, timeout: float = 5.0) -> dict[str, Any]:
-        payload: dict[str, Any] = {"type": "sync"}
-        if full_grid:
-            payload["full_grid"] = True
-        await self._ws.send(json.dumps(payload))
+    async def sync(self, *, timeout: float = 5.0) -> dict[str, Any]:
+        await self._ws.send(json.dumps({"type": "sync"}))
         return await self.recv_frame(timeout=timeout)
 
     async def reset(self, *, seed: int | str | None = None, timeout: float = 5.0) -> dict[str, Any]:

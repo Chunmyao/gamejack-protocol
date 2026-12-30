@@ -4,7 +4,7 @@
   "phase": "playing",
   "state": {},
   "events": [
-    { "trust": "player_speech", "text": "Spoofed without from!" }
+    { "trust": "player", "text": "Spoofed without from!" }
   ],
   "actions": []
 }

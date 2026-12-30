@@ -187,7 +187,7 @@ async def test_single_player_and_client() -> None:
         # Win by guessing 7 (without sending token!)
         ack = await client.act("guess", {"n": 7})
         _assert_schema_valid(ack, "ack_win")
-        assert ack["ok"] is True and ack["settled_seq"] == 2
+        assert ack["ok"] is True and ack["seq"] == 2
         f2 = await client.recv_frame()
         assert f2["phase"] == "finished" and f2["actions"] == []
 

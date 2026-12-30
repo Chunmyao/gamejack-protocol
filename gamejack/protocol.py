@@ -11,12 +11,11 @@ PROTOCOL_MAJOR = 1
 ALLOWED_ROLES = frozenset({"player", "spectator"})
 ALLOWED_VIEWS = frozenset({"public", "seat", "omniscient"})
 ALLOWED_URGENCIES = frozenset({"interrupt", "normal", "background"})
-ALLOWED_TRUST = frozenset({"system", "player_speech"})
+ALLOWED_TRUST = frozenset({"system", "player"})
 ALLOWED_ERROR_CODES = frozenset(
     {"stale_frame", "illegal_action", "invalid_params", "not_your_turn", "seat_invalid"}
 )
 ALLOWED_ERROR_RECOVERY = frozenset({"legal_list", "stop", "silent"})
-ALLOWED_OUTCOMES = frozenset({"applied", "blocked", "no_effect", "transitioning"})
 FORBIDDEN_KEY_PREFIXES = ("omniscient_", "debug_", "_internal_")
 
 

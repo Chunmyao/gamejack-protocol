@@ -2,10 +2,6 @@
   "type": "ack",
   "id": "act_001",
   "ok": true,
-  "settled_seq": 2,
-  "feedback": {
-    "outcome": "applied",
-    "reason": "passed",
-    "summary": "Turn passed."
-  }
+  "seq": 2,
+  "message": "Turn passed."
 }

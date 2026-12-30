@@ -404,7 +404,7 @@ class GameJackServer:
                 mtype = msg.get("type")
 
                 if mtype == "sync":
-                    extra = set(msg.keys()) - {"type", "token", "full_grid"}
+                    extra = set(msg.keys()) - {"type", "token"}
                     if extra:
                         await self._send_json(ws, {"type": "error", "code": "invalid_message", "message": f"Unexpected sync field(s): {sorted(extra)}"})
                         continue
@@ -480,7 +480,7 @@ class GameJackServer:
                                 "type": "ack",
                                 "id": aid,
                                 "ok": True,
-                                "settled_seq": new_frames[seat]["seq"],
+                                "seq": new_frames[seat]["seq"],
                             }
                             self._cache_ack(seat, aid, ack)
                             await self._send_json(ws, ack)

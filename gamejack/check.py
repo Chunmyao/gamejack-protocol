@@ -62,8 +62,8 @@ def validate_v10_frame(frame: dict[str, Any], label: str = "frame") -> None:
         trust = ev.get("trust", "system")
         assert urgency in ALLOWED_URGENCIES, f"{label}: illegal urgency {urgency!r}"
         assert trust in ALLOWED_TRUST, f"{label}: illegal trust {trust!r}"
-        if trust == "player_speech":
-            assert ev.get("from"), f"{label}: player_speech missing 'from'"
+        if trust == "player":
+            assert ev.get("from"), f"{label}: player event missing 'from'"
 
     keys = _walk_keys(frame)
     assert "seed" not in keys, f"{label}: 'seed' MUST NOT appear in live frame"
@@ -179,8 +179,8 @@ async def run_v10_conformance(uri: str, *, players: int = 1, skip_origin_check: 
         assert ack1.get("type") == "ack" and ack1.get("ok") is True, f"Expected ok ack, got {ack1}"
         f_next = json.loads(await asyncio.wait_for(ws_a.recv(), timeout=3.0))
         validate_v10_frame(f_next, "post_action")
-        if "settled_seq" in ack1:
-            assert ack1["settled_seq"] == f_next["seq"], f"settled_seq mismatch: {ack1} vs {f_next['seq']}"
+        if "seq" in ack1:
+            assert ack1["seq"] == f_next["seq"], f"ack.seq mismatch: {ack1} vs {f_next['seq']}"
 
         # Drain other players' updated frames
         for i, ws in enumerate(conns):

@@ -8,7 +8,6 @@
   "rules": "Guess an integer from 1 to 10.",
   "capabilities": {
     "error_recovery": "legal_list",
-    "grid_diff": false,
     "reset": true,
     "http_data": false
   }

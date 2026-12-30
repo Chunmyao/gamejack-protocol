@@ -3,26 +3,19 @@
   "v": "1.0",
   "seq": 12,
   "phase": "playing",
-  "turn_timeout_ms": 30000,
   "self": {
     "private": { "hand": [0, 2, 5] },
     "public": { "card_count": 3 }
   },
   "state": {
     "turn": 4,
-    "active_seat": "player_1",
-    "realtime": true,
-    "step_gated": true,
-    "step_duration_ms": 250,
-    "game_time_ms": 1500,
-    "base_seq": 11,
-    "grid_diff": [{ "x": 3, "y": 4, "c": "d" }]
+    "active_seat": "player_1"
   },
   "events": [
     { "text": "Player 2 drew a card." },
     {
       "urgency": "interrupt",
-      "trust": "player_speech",
+      "trust": "player",
       "from": "player_2",
       "text": "Watch out!"
     }
