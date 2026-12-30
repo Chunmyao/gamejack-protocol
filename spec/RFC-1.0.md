@@ -40,9 +40,11 @@ English | [简体中文](RFC-1.0.zh-CN.md)
 }
 ```
 
+- `role: "player"` **MUST NOT** specify `view` or `seat`.
 - Spectating (`role: "spectator"`) and view modes (`view: "public" | "seat" | "omniscient"`) are optional (**MAY**):
   - When spectating is disabled, the server **MUST** reject with `error` (`code: "spectator_disabled"`).
-  - Seat-follow spectators (`view: "seat"`) **MUST** provide both `seat` and a valid `token`, receive read-only mirrored frames (`actions: []`), and **MUST NOT** disconnect the active player on that seat.
+  - Seat-follow spectators (`view: "seat"`) and omniscient spectators (`view: "omniscient"`) **MUST** authenticate with an independent read-only `spectator_token` configured out-of-band, and **MUST NOT** accept a player's write `token`.
+  - Seat-follow spectators **MUST** also specify `seat`, receive read-only mirrored frames (`actions: []`), and **MUST NOT** disconnect the active player on that seat.
   - Omniscient spectating (`view: "omniscient"`) **MUST** be disabled by default; unauthorized requests **MUST** return `spectator_view_denied` or downgrade to `"public"`.
 
 ### 1.2 `frame`
@@ -58,11 +60,12 @@ A minimal valid frame requires only 4 fields:
 }
 ```
 
+- `seq` is a monotonically increasing non-negative integer that **MUST NOT** reset on `reset` (preventing stale in-flight actions from mutating a new match).
 - `phase` is an open string (default `"playing"`; terminal state `"finished"`). Clients **MUST** determine playability solely from whether `actions` is non-empty (supporting meta-games such as fake title screens).
-- `state` is an open game-layer object with no protocol-reserved keys other than the forbidden `seed`.
+- `state` is an open game-layer object with no protocol-reserved keys other than forbidden `state.seed` and `state.thought`.
 - Each item in `events[]` requires `text`; optional fields are `urgency` (`"interrupt" | "normal" | "background"`, default `"normal"`), `trust` (`"system" | "player"`, default `"system"`; when `"player"`, `from` **MUST** be present), and `data`.
-- Each item in `actions[]` requires `name`; optional fields are `params` (default `{}`; `object` specs **MUST** use `properties`), `label`, `description`, and `destructive` (default `false`).
-- A live `frame` **MUST NOT** contain `seed` or `thought` at any nesting depth, and **MUST NOT** repeat top-level `rules`.
+- Each item in `actions[]` requires `name`; optional fields are `params` (default `{}`; `object` specs **MUST** use `properties`; `enum` specs **MUST** define non-empty unique scalar `values`), `label`, `description`, and `destructive` (default `false`).
+- Live frames **MUST NOT** contain `frame.seed`, `state.seed`, `thought`, `token`, or top-level `rules`. (Nested business keys such as `state.inventory[0].seed` are permitted.)
 
 ### 1.3 `action` / `ack` / `error`
 
@@ -74,15 +77,17 @@ A minimal valid frame requires only 4 fields:
 ```
 
 - `action` **MUST NOT** contain unknown fields; an authenticated WebSocket connection **MAY** omit `token` (an explicitly mismatched `token` **MUST** fail with `seat_invalid`).
-- Servers **SHOULD** send `ack` before broadcasting the resulting `frame`; duplicate `id` values **MUST** execute at most once and return `duplicate: true` without pushing a new frame.
+- Servers **SHOULD** send `ack` before broadcasting the resulting `frame`.
+- **Idempotency**: Servers **MUST** cache successful (`ok: true`) acks bound to `(seq, name, params)`. Retrying an identical `(id, seq, name, params)` **MUST** return `duplicate: true` without re-executing or pushing a new frame; reusing an `id` with a different payload **MUST** fail with `invalid_params`. Failed acks **SHOULD NOT** be cached so transient errors (e.g., `stale_frame`) remain retryable.
 - In-game `ack.code` values **MUST** be one of the 5 codes: `stale_frame`, `illegal_action`, `invalid_params`, `not_your_turn`, `seat_invalid`.
+- `capabilities.error_recovery`: `"legal_list"` attaches current `actions` to `illegal_action` / `invalid_params` acks; `"stop"` and `"silent"` omit them.
 
 ---
 
 ## 2. Optional Control Messages (2 Messages, MAY)
 
 - **`sync`**: `{ "type": "sync" }` — fetches the latest snapshot frame without advancing `seq` (optional `token`).
-- **`reset`**: `{ "type": "reset", "seed": 42 }` — restarts or reloads the match; disabled by default (optional `token`, `seed`).
+- **`reset`**: `{ "type": "reset", "seed": 42 }` — restarts or reloads the match while keeping `seq` monotonically increasing; disabled by default (optional `token` and `int | string` `seed`).
 
 ---
 
@@ -90,16 +95,16 @@ A minimal valid frame requires only 4 fields:
 
 Cold queries, binary assets, post-match replays, and optional local debug injection run over standard HTTP on the same port instead of enlarging the WebSocket control plane:
 
+- `GET /health`: Lightweight liveness probe (loopback `Host` still enforced).
 - `GET /assets/<id>`: Binary asset visible to the current seat (`frame` carries only relative paths and `alt`, and **MUST NOT** inline Base64 data).
 - `GET /query/<topic>`: On-demand query for large structured data (tech trees, inventory details, etc.).
-- `GET /replay`: Post-match replay JSON, available only when explicitly enabled and `phase == "finished"`.
-- `POST /debug/state` (disabled by default, **MAY**): Local test/repro state-injection endpoint (e.g., setting HP, skipping stages, granting items). On success, the server advances `seq` and broadcasts updated frames. It **MUST** require an independent `debug_token` via `Authorization: Bearer <debug_token>`, **MUST** reject player/spectator tokens with HTTP `403`, and **MUST NOT** be exposed in the WebSocket control plane.
+- `GET /replay`: Post-match replay JSON (`type: "replay"`), available only when explicitly enabled and `phase == "finished"`.
+- `POST /debug/state` (disabled by default, **MAY**): Local test/repro state-injection endpoint. On success, the server advances `seq` and broadcasts updated frames. It **MUST** require an independent `debug_token` via `Authorization: Bearer <debug_token>`, **MUST** reject player/spectator tokens with HTTP `403`, and **MUST NOT** be exposed in the WebSocket control plane.
 
-**Security Invariants**: Implementations enabling the HTTP data plane:
-- **MUST** bind to a loopback interface by default and validate that `Host` is a loopback address.
-- **MUST** authenticate exclusively via `Authorization: Bearer <token>` and **MUST NOT** accept tokens in URL query parameters (reject `?token=` with HTTP `403`).
-- **MUST NOT** emit `Access-Control-Allow-Origin` headers by default.
-- **MUST** share the WebSocket per-seat visibility whitelist, returning HTTP `403` on unauthorized access and HTTP `413` when payloads exceed configured limits.
+**Security Invariants**:
+- **WebSocket Control Plane**: Servers **MUST** bind to a loopback interface by default, **MUST** reject non-loopback `Origin` headers on loopback, and **MUST** use `wss://` when exposed beyond loopback.
+- **HTTP Data Plane**: Servers **MUST** validate loopback `Host`, **MUST** authenticate exclusively via `Authorization: Bearer <token>`, **MUST NOT** accept URL query tokens (reject `?token=` with HTTP `403`), **MUST NOT** emit `Access-Control-Allow-Origin` by default, **MUST** emit `Cache-Control: private, no-store` on private responses, and **MUST** share the WS per-seat visibility whitelist.
+- **Standard HTTP Status Codes**: `401` missing/empty Bearer, `403` invalid token / forbidden `Host` / query token / seat denied / disabled endpoint, `404` resource not found, `405` disallowed HTTP method, `413` payload exceeds limit.
 
 ---
 

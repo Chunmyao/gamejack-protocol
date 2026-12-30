@@ -78,6 +78,22 @@
             "required": ["view"]
           },
           "then": { "required": ["seat", "token"] }
+        },
+        {
+          "if": {
+            "not": {
+              "properties": { "role": { "const": "spectator" } },
+              "required": ["role"]
+            }
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                { "required": ["view"] },
+                { "required": ["seat"] }
+              ]
+            }
+          }
         }
       ]
     },
@@ -144,7 +160,26 @@
         "item_min": { "type": "number" },
         "item_max": { "type": "number" },
         "unique_items": { "type": "boolean" }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "type": { "const": "enum" } },
+            "required": ["type"]
+          },
+          "then": {
+            "required": ["values"],
+            "properties": {
+              "values": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": { "type": ["string", "number", "boolean"] }
+              }
+            }
+          }
+        }
+      ]
     },
     "param_spec": {
       "oneOf": [
@@ -201,7 +236,8 @@
         "state": {
           "type": "object",
           "properties": {
-            "seed": false
+            "seed": false,
+            "thought": false
           }
         },
         "events": {
@@ -218,7 +254,8 @@
         "anyOf": [
           { "required": ["seed"] },
           { "required": ["thought"] },
-          { "required": ["rules"] }
+          { "required": ["rules"] },
+          { "required": ["token"] }
         ]
       }
     },
@@ -256,7 +293,8 @@
           "if": { "properties": { "ok": { "const": false } }, "required": ["ok"] },
           "then": { "required": ["code"] }
         }
-      ]
+      ],
+      "not": { "required": ["token"] }
     },
     "error": {
       "type": "object",
@@ -288,8 +326,9 @@
     },
     "replay": {
       "type": "object",
-      "required": ["v", "seed", "history"],
+      "required": ["type", "v", "seed", "history"],
       "properties": {
+        "type": { "const": "replay" },
         "v": { "$ref": "#/$defs/version" },
         "game": { "type": "string" },
         "seed": { "type": ["integer", "string"] },

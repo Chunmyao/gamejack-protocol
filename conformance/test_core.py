@@ -133,7 +133,7 @@ class MiniPokerV1(GameAdapter):
         return None
 
     def get_replay(self) -> dict[str, Any]:
-        return {"v": "1.0", "game": self.game_name, "seed": 999, "winner": self.winner, "history": []}
+        return {"type": "replay", "v": "1.0", "game": self.game_name, "seed": 999, "winner": self.winner, "history": []}
 
     def on_debug_state(self, patch: dict[str, Any]) -> dict[str, Any]:
         if "pot" in patch:
@@ -201,9 +201,12 @@ async def test_single_player_and_client() -> None:
         f2 = await client.recv_frame()
         assert f2["phase"] == "finished" and f2["actions"] == []
 
-        # Reset with seed=42 -> target becomes 3, seq restarts at 1
+        # Reset with seed=42 -> target becomes 3, seq stays monotonically increasing!
         f_reset = await client.reset(seed=42)
-        assert f_reset["type"] == "frame" and f_reset["seq"] == 1 and f_reset["phase"] == "playing"
+        assert f_reset["type"] == "frame" and f_reset["seq"] == f2["seq"] + 1 and f_reset["phase"] == "playing"
+        # Pre-reset stale seq=1 MUST be rejected with stale_frame
+        ack_old = await client.act("guess", {"n": 3}, seq=1)
+        assert ack_old["ok"] is False and ack_old["code"] == "stale_frame"
         ack_r = await client.act("guess", {"n": 3})
         assert ack_r["ok"] is True
         f_win2 = await client.recv_frame()
@@ -250,8 +253,13 @@ async def test_multiplayer_spectators_and_http_data() -> None:
         fp = await spec_pub.recv_frame()
         assert fp["actions"] == [] and "AS" not in json.dumps(fp) and "2C" not in json.dumps(fp)
 
-        # Seat spectator follows player_1 WITHOUT kicking player_1!
-        js = await spec_seat.connect(role="spectator", view="seat", seat="player_1", token=p1.token)
+        # Seat spectator with player's write token MUST be rejected (read/write separation)
+        async with GameJackClient(uri) as spec_bad:
+            j_bad = await spec_bad.connect(role="spectator", view="seat", seat="player_1", token=p1.token)
+            assert j_bad["type"] == "error" and j_bad["code"] == "spectator_view_denied"
+
+        # Seat spectator with independent read-only spectator_token follows player_1 WITHOUT kicking player_1!
+        js = await spec_seat.connect(role="spectator", view="seat", seat="player_1", token=admin_tok)
         _assert_schema_valid(js, "spec_seat_joined")
         fs = await spec_seat.recv_frame()
         assert fs["self"]["private"]["hand"] == ["AS", "KH"]
@@ -558,6 +566,21 @@ async def test_adversarial_regressions() -> None:
     g = GuessGameV1()
     g.add_player("Solo")
     assert g.get_public_state() == {}
+
+    # 2b. Nested business 'seed' (e.g. farming inventory) allowed, while top-level frame.seed / state.seed rejected
+    from gamejack import validate_v10_frame
+
+    validate_v10_frame({"type": "frame", "seq": 1, "state": {"inventory": [{"seed": "parsnip"}]}, "actions": []})
+    for bad_f in (
+        {"type": "frame", "seq": 1, "seed": 123, "state": {}, "actions": []},
+        {"type": "frame", "seq": 1, "state": {"seed": 123}, "actions": []},
+    ):
+        try:
+            validate_v10_frame(bad_f)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError(f"Expected validate_v10_frame to reject {bad_f}")
 
     # 3. Failed ack NOT cached + payload-bound idempotency + non-ASCII token safe
     srv = create_server(GuessGameV1, port=0, send_timeout=0.3)

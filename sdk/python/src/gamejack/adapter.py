@@ -174,8 +174,8 @@ class GameAdapter:
         return {sid: self.build_frame(sid, per_seat[sid], increment_seq=True) for sid in self.players}
 
     def reset_game(self, seed: int | str | None = None) -> dict[str, dict[str, Any]]:
+        """Reset game state while keeping `seq` strictly monotonically increasing."""
         for sid in self.players:
-            self._seqs[sid] = 0
             self._last_actions[sid] = []
         self.phase = "playing"
         raw_events = self.on_reset(seed)

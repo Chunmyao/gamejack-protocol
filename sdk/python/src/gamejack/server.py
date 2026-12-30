@@ -566,6 +566,10 @@ class GameJackServer:
                 await self._send_json(ws, {"type": "error", "code": "invalid_message", "message": f"Invalid role: {role!r}"})
                 return
 
+            if role == "player" and ("view" in join_msg or "seat" in join_msg):
+                await self._send_json(ws, {"type": "error", "code": "invalid_message", "message": "Player join MUST NOT specify 'view' or 'seat'."})
+                return
+
             if role == "spectator":
                 if not self.allow_spectators:
                     await self._send_json(ws, {"type": "error", "code": "spectator_disabled", "message": "Spectating is disabled."})
@@ -592,18 +596,12 @@ class GameJackServer:
                             }
                     elif req_view == "seat":
                         target_seat = join_msg.get("seat")
-                        is_admin = bool(self.allow_omniscient and self.spectator_token and _const_eq(provided_tok, self.spectator_token))
-                        is_seat_owner = bool(
-                            target_seat
-                            and isinstance(provided_tok, str)
-                            and provided_tok
-                            and self._token_to_seat.get(provided_tok) == target_seat
-                        )
-                        if not target_seat or not (is_admin or is_seat_owner):
+                        has_read_only_token = bool(self.spectator_token and _const_eq(provided_tok, self.spectator_token))
+                        if not target_seat or target_seat not in self.game.players or not has_read_only_token:
                             err_reply = {
                                 "type": "error",
                                 "code": "spectator_view_denied",
-                                "message": "Seat spectator view requires matching seat and valid token.",
+                                "message": "Seat spectator view requires matching seat and read-only spectator_token.",
                             }
 
                     if err_reply is None:
@@ -753,6 +751,11 @@ class GameJackServer:
                     if "token" in msg and not _const_eq(msg["token"], seat_token):
                         await self._send_json(ws, {"type": "error", "code": "seat_invalid", "message": "Invalid token on reset."})
                         continue
+                    if "seed" in msg and msg["seed"] is not None:
+                        seed_val = msg["seed"]
+                        if not isinstance(seed_val, (int, str)) or isinstance(seed_val, bool):
+                            await self._send_json(ws, {"type": "error", "code": "invalid_message", "message": "Field 'seed' must be an integer or string."})
+                            continue
                     if not self.allow_reset:
                         await self._send_json(ws, {"type": "error", "code": "reset_disabled", "message": "Reset is disabled on this server."})
                         continue

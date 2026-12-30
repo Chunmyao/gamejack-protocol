@@ -40,9 +40,11 @@
 }
 ```
 
+- `role: "player"` **MUST NOT** 携带 `view` 或 `seat`。
 - 旁观（`role: "spectator"`）与视角（`view: "public" | "seat" | "omniscient"`）均为 **MAY**：
   - 不开放观战时，服务端 **MUST** 返回 `error`（`code: "spectator_disabled"`）。
-  - 跟看指定座位（`view: "seat"`）**MUST** 提供 `seat` 与有效 `token`，以只读镜像推帧（`actions: []`），且 **MUST NOT** 踢掉原在线玩家。
+  - 跟看指定座位（`view: "seat"`）与全知视角（`view: "omniscient"`）**MUST** 使用带外配置的独立只读 `spectator_token` 鉴权，**MUST NOT** 接受玩家写入 `token`。
+  - 跟看指定座位还 **MUST** 指定 `seat`，以只读镜像推帧（`actions: []`），且 **MUST NOT** 踢掉原在线玩家。
   - 全知视角（`view: "omniscient"`）**MUST** 默认关闭；未授权请求 **MUST** 返回 `spectator_view_denied` 或降级为 `"public"`。
 
 ### 1.2 `frame`
@@ -58,11 +60,12 @@
 }
 ```
 
+- `seq` 为单调递增的非负整数，在 `reset` 时 **MUST NOT** 归零（防止上一局在途指令误结算进新局）。
 - `phase` 为开放字符串（缺省 `"playing"`；终局为 `"finished"`）；客户端 **MUST** 仅以 `actions` 是否为空判断可否操作（兼容假标题页等 Meta 游戏）。
-- `state` 为开放的游戏层对象（不定义协议保留键，仅禁止 `seed`）。
+- `state` 为开放的游戏层对象（除禁止的 `state.seed`、`state.thought` 外不设协议保留键）。
 - `events[]` 每项必填 `text`；可选 `urgency`（`"interrupt" | "normal" | "background"`，默认 `"normal"`）、`trust`（`"system" | "player"`，默认 `"system"`；为 `"player"` 时 **MUST** 附 `from`）、`data`。
-- `actions[]` 每项必填 `name`；可选 `params`（默认 `{}`，`object` **MUST** 仅用 `properties`）、`label`、`description`、`destructive`（默认 `false`）。
-- `frame` **MUST NOT** 在任意嵌套层级包含 `seed` 或 `thought`，也 **MUST NOT** 重复顶层 `rules`。
+- `actions[]` 每项必填 `name`；可选 `params`（默认 `{}`，`object` **MUST** 仅用 `properties`，`enum` **MUST** 提供非空去重标量 `values`）、`label`、`description`、`destructive`（默认 `false`）。
+- 实时帧 **MUST NOT** 包含 `frame.seed`、`state.seed`、`thought`、`token` 或顶层 `rules`。（深层业务键如 `state.inventory[0].seed` 允许存在。）
 
 ### 1.3 `action` / `ack` / `error`
 
@@ -74,15 +77,17 @@
 ```
 
 - `action` **MUST NOT** 包含未知字段；已认证 WS 连接 **MAY** 省略 `token`（显式传错 **MUST** 返回 `seat_invalid`）。
-- 服务端 **SHOULD** 先发 `ack`，再广播新 `frame`；重复 `id` **MUST** 仅执行一次并返回 `duplicate: true`，且不推新帧。
+- 服务端 **SHOULD** 先发 `ack`，再广播新 `frame`。
+- **幂等语义**：服务端 **MUST** 缓存绑定 `(seq, name, params)` 摘要的成功回执（`ok: true`）。同 `(id, seq, name, params)` 重试 **MUST** 返回 `duplicate: true` 且不重复执行、不推新帧；同 `id` 换载荷 **MUST** 返回 `invalid_params`。失败回执 **SHOULD NOT** 缓存，以允许 `stale_frame` 等瞬态错误原 `id` 重试。
 - 局内 `ack.code` **MUST** 严格限定为 5 个：`stale_frame`、`illegal_action`、`invalid_params`、`not_your_turn`、`seat_invalid`。
+- `capabilities.error_recovery`：`"legal_list"` 在 `illegal_action` / `invalid_params` 回执中附带当前 `actions`；`"stop"` 与 `"silent"` 不附带。
 
 ---
 
 ## 2. 可选控制消息（2 条，MAY）
 
 - **`sync`**：`{ "type": "sync" }`（按需拉取最新帧，不涨 `seq`；可选 `token`）
-- **`reset`**：`{ "type": "reset", "seed": 42 }`（重开/读档，默认关闭；可选 `token`、`seed`）
+- **`reset`**：`{ "type": "reset", "seed": 42 }`（重开/读档并保持 `seq` 单调递增，默认关闭；可选 `token` 及 `int | string` 类型 `seed`）
 
 ---
 
@@ -90,16 +95,16 @@
 
 冷数据查询、多模态素材、赛后回放与可选本地调试后门走同端口标准 HTTP，不扩大 WS 控制面：
 
-- `GET /assets/<id>`：当前帧可见二进制素材（`frame` 内仅放相对路径与 `alt`，**MUST NOT** 内联 Base64）。
+- `GET /health`：轻量存活探针（仍强制校验回环 `Host`）。
+- `GET /assets/<id>`：当前座位可见二进制素材（`frame` 内仅放相对路径与 `alt`，**MUST NOT** 内联 Base64）。
 - `GET /query/<topic>`：按需查询大对象（科技树、背包详情等）。
-- `GET /replay`：仅在 `phase == "finished"` 且显式启用时返回赛后回放 JSON。
-- `POST /debug/state`（默认关闭，**MAY**）：本地自动化测试 / 复现场景专用的状态注入接口（如设置血量、跳关、给物品）；注入成功后服务端推进 `seq` 并广播最新帧。**MUST** 使用独立 `debug_token`（`Authorization: Bearer <debug_token>`），普通玩家/观战 `token` **MUST** 返回 HTTP `403`，且 **MUST NOT** 暴露在 WS 控制面中。
+- `GET /replay`：赛后回放 JSON（`type: "replay"`），仅在 `phase == "finished"` 且显式启用时返回。
+- `POST /debug/state`（默认关闭，**MAY**）：本地自动化测试 / 复现场景专用的状态注入接口；成功后服务端推进 `seq` 并广播最新帧。**MUST** 使用独立 `debug_token`（`Authorization: Bearer <debug_token>`），普通玩家/观战 `token` **MUST** 返回 HTTP `403`，且 **MUST NOT** 暴露在 WS 控制面中。
 
-**强制安全不变量**：启用 HTTP 数据面的服务端：
-- **MUST** 默认仅监听回环地址，并校验 `Host` 为回环主机。
-- **MUST** 仅接受 `Authorization: Bearer <token>` 鉴权，**MUST NOT** 接受 URL 查询参数传令牌（遇 `?token=` 返回 HTTP `403`）。
-- **MUST NOT** 在默认响应中添加 `Access-Control-Allow-Origin` 头。
-- **MUST** 与 WS 控制面共享座位可见性白名单（越权返回 HTTP `403`，超限返回 HTTP `413`）。
+**强制安全不变量**：
+- **WebSocket 控制面**：**MUST** 默认仅监听回环地址，**MUST** 在回环上拒绝非回环 `Origin`，对外暴露时 **MUST** 使用 `wss://`。
+- **HTTP 数据面**：**MUST** 校验回环 `Host`，**MUST** 仅接受 `Authorization: Bearer <token>` 鉴权，**MUST NOT** 接受 URL 查询令牌（遇 `?token=` 返回 HTTP `403`），**MUST NOT** 默认输出 `Access-Control-Allow-Origin`，私有响应 **MUST** 返回 `Cache-Control: private, no-store`，且 **MUST** 与 WS 共享座位可见性白名单。
+- **标准 HTTP 状态码**：`401` 缺失/空 Bearer、`403` 令牌无效/Host 非法/查询参数传令牌/越权/接口关闭、`404` 资源不存在、`405` HTTP 方法不允许、`413` 载荷超限。
 
 ---
 

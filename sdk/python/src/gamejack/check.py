@@ -108,8 +108,9 @@ def validate_v10_frame(frame: dict[str, Any], label: str = "frame") -> None:
             assert ev.get("from"), f"{label}: player event missing 'from'"
 
     keys = _walk_keys(frame)
-    assert "seed" not in keys, f"{label}: 'seed' MUST NOT appear in live frame"
+    assert "seed" not in frame and "seed" not in frame["state"], f"{label}: 'seed' MUST NOT appear at frame.seed or state.seed"
     assert "thought" not in keys, f"{label}: 'thought' MUST NOT appear in live frame"
+    assert "token" not in frame, f"{label}: 'token' MUST NOT appear in frame"
     assert "rules" not in frame, f"{label}: 'rules' MUST NOT repeat per frame"
     if frame.get("view") != "omniscient":
         assert "god_view" not in keys, f"{label}: 'god_view' leaked in player/public frame"
@@ -270,6 +271,7 @@ async def run_v10_conformance(uri: str, *, players: int = 1, skip_origin_check: 
             ), f"Unauthenticated omniscient must be denied/downgraded: {rep}"
 
         async with websockets.connect(uri) as ws_seat_spec:
+            # Player write token MUST NOT be accepted for read-only seat spectating
             await ws_seat_spec.send(
                 json.dumps(
                     {
@@ -284,13 +286,9 @@ async def run_v10_conformance(uri: str, *, players: int = 1, skip_origin_check: 
             )
             rep = json.loads(await asyncio.wait_for(ws_seat_spec.recv(), timeout=3.0))
             _validate_schema(rep, "seat_spec_reply")
-            if rep.get("type") == "joined":
-                assert rep.get("role") == "spectator" and rep.get("view") == "seat", rep
-                fs = json.loads(await asyncio.wait_for(ws_seat_spec.recv(), timeout=3.0))
-                validate_v10_frame(fs, "seat_spectator_frame")
-                assert fs["actions"] == [], "Seat spectator MUST be read-only (empty actions)"
-            else:
-                assert rep.get("type") == "error" and rep.get("code") == "spectator_disabled", rep
+            assert rep.get("type") == "error" and rep.get("code") in ("spectator_view_denied", "spectator_disabled"), (
+                f"Player write token MUST be rejected for view='seat': {rep}"
+            )
 
         # Original active player connection MUST still be alive after seat spectator joined
         await ws_re.send(json.dumps({"type": "sync"}))
