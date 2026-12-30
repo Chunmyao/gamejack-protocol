@@ -398,7 +398,7 @@ class _QuietHandler(SimpleHTTPRequestHandler):
         super().do_GET()
 
     def do_POST(self) -> None:  # noqa: N802
-        if self.path in ("/api/ai/start", "/api/ai/stop"):
+        if self.path in ("/api/ai/start", "/api/ai/stop", "/api/ai/takeback"):
             if not self._is_loopback_client():
                 self._send_json(403, {"error": "Loopback only."})
                 return
@@ -407,6 +407,9 @@ class _QuietHandler(SimpleHTTPRequestHandler):
                 return
             if self.path == "/api/ai/stop":
                 self._send_json(200, self.ai_driver.stop())
+                return
+            if self.path == "/api/ai/takeback":
+                self._send_json(200, self.ai_driver.stop(return_token=True))
                 return
             cfg = self._read_json_body()
             if cfg is None:

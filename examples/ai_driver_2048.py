@@ -318,6 +318,7 @@ class BuiltinAI2048Driver:
         self._provider = ""
         self._model = ""
         self._seat: str | None = None
+        self._seat_token: str | None = None
         self._turns = 0
         self._prompt_tokens = 0
         self._completion_tokens = 0
@@ -385,6 +386,7 @@ class BuiltinAI2048Driver:
         except (TypeError, ValueError):
             hist_turns = 8
         hist_turns = min(max(hist_turns, 2), 24)
+        takeover_token = str(cfg.get("token") or "").strip() or None
 
         self.stop()
         stop_ev = threading.Event()
@@ -394,6 +396,7 @@ class BuiltinAI2048Driver:
             self._provider = preset_key
             self._model = model
             self._seat = None
+            self._seat_token = takeover_token
             self._turns = 0
             self._prompt_tokens = 0
             self._completion_tokens = 0
@@ -412,6 +415,7 @@ class BuiltinAI2048Driver:
                 "thought_mode": thought_mode,
                 "step_delay": step_delay,
                 "history_turns": hist_turns,
+                "takeover_token": takeover_token,
             },
             daemon=True,
         )
@@ -419,7 +423,7 @@ class BuiltinAI2048Driver:
         t.start()
         return self.status()
 
-    def stop(self) -> dict[str, Any]:
+    def stop(self, *, return_token: bool = False) -> dict[str, Any]:
         with self._lock:
             ev = self._stop_event
             ev.set()
@@ -429,7 +433,11 @@ class BuiltinAI2048Driver:
         with self._lock:
             self._running = False
             self._thread = None
-        return self.status()
+            tok = self._seat_token
+        res = self.status()
+        if return_token:
+            res["handover_token"] = tok
+        return res
 
     def _run_thread(
         self,
@@ -443,6 +451,7 @@ class BuiltinAI2048Driver:
         thought_mode: str,
         step_delay: float,
         history_turns: int,
+        takeover_token: str | None = None,
     ) -> None:
         try:
             asyncio.run(
@@ -456,6 +465,7 @@ class BuiltinAI2048Driver:
                     thought_mode=thought_mode,
                     step_delay=step_delay,
                     history_turns=history_turns,
+                    takeover_token=takeover_token,
                 )
             )
         except Exception as exc:
@@ -477,14 +487,18 @@ class BuiltinAI2048Driver:
         thought_mode: str,
         step_delay: float,
         history_turns: int,
+        takeover_token: str | None = None,
     ) -> None:
         history: deque[dict[str, Any]] = deque(maxlen=history_turns * 2)
         async with GameJackClient(self.ws_uri) as client:
-            joined = await client.connect(name=f"AI:{model[:24]}")
+            joined = await client.connect(name=f"AI:{model[:24]}", token=takeover_token)
+            if takeover_token and joined.get("type") != "joined" and joined.get("code") == "seat_invalid":
+                joined = await client.connect(name=f"AI:{model[:24]}", token=None)
             if joined.get("type") != "joined":
                 raise RuntimeError(f"Failed to join game: {joined.get('code')} — {joined.get('message')}")
             with self._lock:
                 self._seat = str(joined.get("seat") or "player_1")
+                self._seat_token = client.token
 
             frame = await client.recv_frame(timeout=5.0)
             while not stop_ev.is_set():

@@ -86,6 +86,8 @@
     #syncBtn { min-width: 68px; }
     #resetBtn { min-width: 68px; }
     #restartRoomBtn { min-width: 96px; }
+    #aiTakeoverBtn { min-width: 98px; }
+    #humanTakebackBtn { min-width: 98px; }
     #aiBtn { min-width: 104px; }
     #langBtn { min-width: 48px; }
     #statusPill { min-width: 112px; text-align: center; }
@@ -684,6 +686,10 @@
 
       <div class="board-meta">
         <span id="lastMoveWrap"><span id="lblLastMove">上一步</span>：<span id="lastMoveBadge" class="move-badge">—</span></span>
+        <div style="display:flex;gap:6px;align-items:center">
+          <button id="aiTakeoverBtn" class="sm ai-btn">AI 接着打</button>
+          <button id="humanTakebackBtn" class="sm" style="display:none;background:var(--ok-bg);border-color:#1f6b5a;color:var(--ok-fg)">我来接管</button>
+        </div>
         <span id="recordWrap"><span id="lblRecord">本地纪录</span>：<strong id="stRecord" style="font-family:var(--mono);color:var(--accent)">0</strong></span>
       </div>
 
@@ -1017,6 +1023,8 @@
           restartRoom: "重置房间",
           roomReset: "房间已重置",
           aiBtn: "接入 AI",
+          aiTakeover: "AI 接着打",
+          humanTakeback: "我来接管",
           langToggle: "EN",
           gamepadOn: "手柄已连接",
           disconnected: "未连接",
@@ -1119,6 +1127,8 @@
           restartRoom: "Reset Room",
           roomReset: "Room reset",
           aiBtn: "Connect AI",
+          aiTakeover: "AI Takeover",
+          humanTakeback: "Take Back",
           langToggle: "中文",
           gamepadOn: "Gamepad Ready",
           disconnected: "Disconnected",
@@ -1275,6 +1285,8 @@
         $("syncBtn").textContent = t.sync;
         $("resetBtn").textContent = t.reset;
         $("restartRoomBtn").textContent = t.restartRoom;
+        $("aiTakeoverBtn").textContent = t.aiTakeover;
+        $("humanTakebackBtn").textContent = t.humanTakeback;
         $("aiBtn").textContent = t.aiBtn;
         $("langBtn").textContent = t.langToggle;
         $("gamepadPill").textContent = t.gamepadOn;
@@ -2096,6 +2108,8 @@ ${JSON.stringify({ type: "join", v: "1.0", role: "spectator", view: "public" })}
           errEl.classList.remove("show");
         }
         $("btnStopBuiltinAi").style.display = aiRunning ? "inline-flex" : "none";
+        $("humanTakebackBtn").style.display = aiRunning ? "inline-flex" : "none";
+        $("aiTakeoverBtn").style.display = aiRunning ? "none" : "inline-flex";
         $("btnStartBuiltinAi").textContent = aiRunning ? tr().aiRestart : tr().aiStart;
       }
 
@@ -2121,7 +2135,9 @@ ${JSON.stringify({ type: "join", v: "1.0", role: "spectator", view: "public" })}
         inp.type = show ? "text" : "password";
         $("btnToggleAiKey").textContent = show ? tr().aiHide : tr().aiShow;
       });
-      $("btnStartBuiltinAi").addEventListener("click", async () => {
+      async function startBuiltinAi() {
+        const uri = $("wsUri").value.trim();
+        const takeoverTok = playerToken || loadSavedToken(uri) || "";
         const payload = {
           preset: $("aiPreset").value,
           api_type: $("aiApiType").value,
@@ -2133,6 +2149,7 @@ ${JSON.stringify({ type: "join", v: "1.0", role: "spectator", view: "public" })}
           step_delay: Number($("aiStepDelay").value) || 0.6,
           history_turns: Number($("aiHistoryTurns").value) || 8,
           system_prompt: $("aiSysPrompt").value.trim(),
+          token: takeoverTok,
         };
         try {
           const resp = await fetch("/api/ai/start", {
@@ -2145,6 +2162,7 @@ ${JSON.stringify({ type: "join", v: "1.0", role: "spectator", view: "public" })}
             const errEl = $("aiDriverErr");
             errEl.textContent = data.error || `HTTP ${resp.status}`;
             errEl.classList.add("show");
+            openAiModal();
             return;
           }
           renderAiStatus(data);
@@ -2158,6 +2176,40 @@ ${JSON.stringify({ type: "join", v: "1.0", role: "spectator", view: "public" })}
           const errEl = $("aiDriverErr");
           errEl.textContent = String(err);
           errEl.classList.add("show");
+          openAiModal();
+        }
+      }
+
+      $("btnStartBuiltinAi").addEventListener("click", startBuiltinAi);
+      $("aiTakeoverBtn").addEventListener("click", async () => {
+        if (Object.keys(aiPresets).length === 0) await pollAiStatus();
+        const p = aiPresets[$("aiPreset").value];
+        const baseUrl = ($("aiBaseUrl").value || "").trim().toLowerCase();
+        const isLoopback = baseUrl.startsWith("http://127.0.0.1") || baseUrl.startsWith("http://localhost");
+        const needsKey = (!p || p.needs_key !== false) && !isLoopback;
+        if (needsKey && !$("aiApiKey").value.trim()) {
+          openAiModal();
+          $("tabDirect").click();
+          $("aiApiKey").focus();
+          return;
+        }
+        await startBuiltinAi();
+      });
+      $("humanTakebackBtn").addEventListener("click", async () => {
+        const uri = $("wsUri").value.trim();
+        try {
+          const resp = await fetch("/api/ai/takeback", { method: "POST" });
+          const data = await resp.json().catch(() => ({}));
+          if (resp.ok) {
+            renderAiStatus(data);
+            const tok = data.handover_token || loadSavedToken(uri);
+            if (tok) saveToken(uri, tok);
+            if (ws) disconnect();
+            $("modeSelect").value = "player";
+            connect(false);
+          }
+        } catch (err) {
+          setStatus(String(err), "error", true);
         }
       });
       $("btnStopBuiltinAi").addEventListener("click", async () => {
