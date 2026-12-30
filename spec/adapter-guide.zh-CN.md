@@ -124,9 +124,22 @@ from copy import deepcopy
 from typing import Any
 
 
+def _sanitize_event(ev: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {"text": ev["text"]}
+    if "urgency" in ev and ev["urgency"] != "normal":
+        out["urgency"] = ev["urgency"]
+    if ev.get("trust") == "player":
+        out["trust"] = "player"
+        out["from"] = ev["from"]
+    if isinstance(ev.get("data"), dict):
+        out["data"] = deepcopy(ev["data"])
+    return out
+
+
 def project_frame(
     full_state: dict[str, Any],
     *,
+    role: str = "player",
     seat: str | None = None,
     view: str = "public",
     allow_omniscient: bool = False,
@@ -135,7 +148,9 @@ def project_frame(
 
     Never serialize `full_state` directly to WebSocket clients.
     """
-    is_omniscient = seat is None and view == "omniscient" and allow_omniscient
+    is_spectator = role == "spectator"
+    is_omniscient = is_spectator and view == "omniscient" and allow_omniscient
+    is_seat_spectator = is_spectator and view == "seat" and seat in full_state["seats"]
 
     frame: dict[str, Any] = {
         "type": "frame",
@@ -148,14 +163,14 @@ def project_frame(
         frame["phase"] = phase
 
     events = [
-        deepcopy(ev)
+        _sanitize_event(ev)
         for ev in full_state.get("events", [])
-        if is_omniscient or ev.get("visibility", "public") == "public" or ev.get("to") == seat
+        if is_omniscient or ev.get("visibility", "public") == "public" or (seat is not None and ev.get("to") == seat)
     ]
     if events:
         frame["events"] = events
 
-    if seat is not None:
+    if not is_spectator and seat is not None:
         sdata = full_state["seats"][seat]
         priv = deepcopy(sdata.get("private", {}))
         pub = deepcopy(sdata.get("public", {}))
@@ -171,6 +186,16 @@ def project_frame(
             if full_state.get("active_seat") == seat and phase == "playing"
             else []
         )
+    elif is_seat_spectator and seat is not None:
+        sdata = full_state["seats"][seat]
+        frame["role"] = "spectator"
+        frame["view"] = "seat"
+        frame["self"] = {
+            "seat": seat,
+            "private": deepcopy(sdata.get("private", {})),
+            "public": deepcopy(sdata.get("public", {})),
+        }
+        frame["actions"] = []
     elif is_omniscient:
         frame["role"] = "spectator"
         frame["view"] = "omniscient"

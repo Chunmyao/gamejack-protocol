@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import copy
+import json
+import math
 from typing import Any
 
 PROTOCOL_VERSION = "1.0"
 PROTOCOL_MAJOR = 1
+DEFAULT_MAX_ITEMS = 4096
+MAX_ACTION_ID_LEN = 128
 
 ALLOWED_ROLES = frozenset({"player", "spectator"})
 ALLOWED_VIEWS = frozenset({"public", "seat", "omniscient"})
@@ -29,25 +33,42 @@ def parse_major(version: Any) -> int | None:
     return int(parts[0])
 
 
+def _reject_constant(token: str) -> Any:
+    raise ValueError(f"Non-finite JSON constant not allowed: {token}")
+
+
+def loads_strict(raw: str | bytes) -> Any:
+    """Parse JSON rejecting NaN/Infinity/-Infinity constants."""
+    return json.loads(raw, parse_constant=_reject_constant)
+
+
 def is_strict_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
 def is_strict_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def _validate_array_bounds(name: str, spec: dict[str, Any], value: list[Any]) -> str | None:
     if "min_items" in spec and len(value) < spec["min_items"]:
         return f"Parameter '{name}' requires at least {spec['min_items']} item(s)."
-    if "max_items" in spec and len(value) > spec["max_items"]:
-        return f"Parameter '{name}' allows at most {spec['max_items']} item(s)."
+    max_items = spec.get("max_items", DEFAULT_MAX_ITEMS)
+    if is_strict_int(max_items) and len(value) > max_items:
+        return f"Parameter '{name}' allows at most {max_items} item(s)."
     if spec.get("unique_items"):
-        seen: list[Any] = []
+        seen: set[tuple[type[Any], Any]] = set()
+        fallback: list[Any] = []
         for item in value:
-            if any(type(item) is type(s) and item == s for s in seen):
-                return f"Parameter '{name}' items must be unique."
-            seen.append(item)
+            try:
+                key = (type(item), item)
+                if key in seen:
+                    return f"Parameter '{name}' items must be unique."
+                seen.add(key)
+            except TypeError:
+                if any(type(item) is type(s) and item == s for s in fallback):
+                    return f"Parameter '{name}' items must be unique."
+                fallback.append(item)
     return None
 
 
@@ -113,10 +134,11 @@ def validate_param_value(name: str, spec: dict[str, Any], value: Any) -> str | N
         if err is not None:
             return err
         allowed = spec.get("values")
+        allowed_set = set(allowed) if isinstance(allowed, list) else None
         for idx, item in enumerate(value):
             if not isinstance(item, str):
                 return f"Parameter '{name}[{idx}]' must be a string."
-            if isinstance(allowed, list) and item not in allowed:
+            if allowed_set is not None and item not in allowed_set:
                 return f"Parameter '{name}[{idx}]' value {item!r} is not in {allowed!r}."
         return None
 
@@ -125,12 +147,12 @@ def validate_param_value(name: str, spec: dict[str, Any], value: Any) -> str | N
             return f"Parameter '{name}' must be an object."
         if "fields" in spec and "properties" not in spec:
             return f"Parameter '{name}' uses deprecated 'fields'; v1.0 requires 'properties'."
+        if "properties" in spec and not isinstance(spec["properties"], dict):
+            return f"Parameter '{name}' object schema 'properties' must be an object."
         sub_schema = spec.get("properties") or {}
-        if isinstance(sub_schema, dict):
-            return validate_params(sub_schema, value, prefix=f"{name}.")
-        return None
+        return validate_params(sub_schema, value, prefix=f"{name}.")
 
-    return None
+    return f"Unsupported parameter type {ptype!r} for '{name}'."
 
 
 def validate_params(schema: dict[str, Any], provided: Any, *, prefix: str = "") -> str | None:

@@ -116,12 +116,12 @@ class GameAdapter:
         raise NotImplementedError("Subclasses must implement on_action(seat, name, params).")
 
     def get_public_state(self) -> dict[str, Any]:
-        """Optional public-only state projection for `view='public'` spectators."""
-        if not self.players:
-            return {}
-        first_seat = next(iter(self.players))
-        _, _, state = self._unpack_state(first_seat)
-        return state
+        """Optional public-only state projection for `view='public'` spectators.
+
+        Defaults to `{}` (fail-closed) so single-player or private dict state is
+        never leaked to unauthenticated spectators unless explicitly overridden.
+        """
+        return {}
 
     def get_http_asset(self, seat: str | None, view: str, asset_id: str) -> tuple[bytes, str] | None:
         """Optional hook for HTTP `GET /assets/<id>`. Return `(data, content_type)` or None (404).
@@ -231,17 +231,34 @@ class GameAdapter:
         return self.build_frame(seat, events=None, increment_seq=False)
 
     def build_spectator_frame(self, view: str = "public", target_seat: str | None = None) -> dict[str, Any]:
-        """Read-only spectator projection (`public`, `seat`, or `omniscient`)."""
+        """Read-only spectator projection (`public`, `seat`, or `omniscient`).
+
+        Pure read: MUST NOT mutate `_seqs`, `_last_actions`, or adapter state.
+        """
         if view == "seat" and target_seat and target_seat in self.players:
-            base = self.build_frame(target_seat, events=None, increment_seq=False)
-            base["role"] = "spectator"
-            base["view"] = "seat"
-            base["actions"] = []
-            return base
+            priv, pub, state = self._unpack_state(target_seat)
+            frame: dict[str, Any] = {
+                "type": "frame",
+                "seq": self._seqs.get(target_seat, 0),
+                "role": "spectator",
+                "view": "seat",
+                "state": state,
+                "actions": [],
+            }
+            if self.phase != "playing":
+                frame["phase"] = self.phase
+            if priv or pub:
+                self_obj: dict[str, Any] = {}
+                if priv:
+                    self_obj["private"] = priv
+                if pub:
+                    self_obj["public"] = pub
+                frame["self"] = self_obj
+            return frame
 
         seq = max(self._seqs.values(), default=0)
+        state = copy.deepcopy(self.get_public_state())
         if view == "omniscient":
-            state = self.get_public_state()
             players_view: dict[str, Any] = {}
             for sid in self.players:
                 priv, pub, _ = self._unpack_state(sid)
@@ -249,9 +266,8 @@ class GameAdapter:
             state["players"] = players_view
         else:
             view = "public"
-            state = self.get_public_state()
 
-        frame: dict[str, Any] = {
+        frame = {
             "type": "frame",
             "seq": seq,
             "role": "spectator",

@@ -37,6 +37,17 @@ class GameJackClient:
         scheme = "https" if parsed.scheme == "wss" else "http"
         return f"{scheme}://{parsed.netloc}"
 
+    def _reset_state(self) -> None:
+        self.seat = None
+        self.token = None
+        self.role = "player"
+        self.view = None
+        self.game = None
+        self.rules = ""
+        self.capabilities = {}
+        self.last_frame = None
+        self.last_seq = 0
+
     async def connect(
         self,
         *,
@@ -46,8 +57,11 @@ class GameJackClient:
         view: str | None = None,
         seat: str | None = None,
         v: str = PROTOCOL_VERSION,
+        timeout: float = 5.0,
     ) -> dict[str, Any]:
-        self._ws = await websockets.connect(self.uri)
+        await self.close()
+        self._reset_state()
+        self._ws = await asyncio.wait_for(websockets.connect(self.uri), timeout=timeout)
         join_msg: dict[str, Any] = {"type": "join", "v": v}
         if name:
             join_msg["name"] = name
@@ -60,7 +74,7 @@ class GameJackClient:
         if seat is not None:
             join_msg["seat"] = seat
         await self._ws.send(json.dumps(join_msg))
-        reply = json.loads(await self._ws.recv())
+        reply = json.loads(await asyncio.wait_for(self._ws.recv(), timeout=timeout))
         if reply.get("type") == "joined":
             self.seat = reply.get("seat")
             self.token = reply.get("token") or token
@@ -82,10 +96,25 @@ class GameJackClient:
         return msg
 
     async def recv_frame(self, timeout: float = 5.0) -> dict[str, Any]:
+        deadline = asyncio.get_running_loop().time() + timeout
         while True:
-            msg = await self.recv(timeout=timeout)
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                raise asyncio.TimeoutError("Timed out waiting for GameJack frame.")
+            msg = await self.recv(timeout=remaining)
             if msg.get("type") == "frame":
                 return msg
+            if msg.get("type") == "error":
+                raise RuntimeError(f"GameJack error ({msg.get('code')}): {msg.get('message')}")
+
+    async def drain_frames(self, max_drain: int = 32) -> dict[str, Any] | None:
+        """Consume already-buffered frames so `last_frame` reflects the newest pushed state."""
+        for _ in range(max_drain):
+            try:
+                await self.recv(timeout=0.01)
+            except (asyncio.TimeoutError, TimeoutError):
+                break
+        return self.last_frame
 
     async def act(
         self,
@@ -97,7 +126,7 @@ class GameJackClient:
         include_token: bool = False,
         timeout: float = 5.0,
     ) -> dict[str, Any]:
-        aid = action_id or f"act_{uuid.uuid4().hex[:8]}"
+        aid = action_id or f"act_{uuid.uuid4().hex}"
         payload: dict[str, Any] = {
             "type": "action",
             "id": aid,
@@ -109,10 +138,16 @@ class GameJackClient:
         if include_token and self.token:
             payload["token"] = self.token
         await self._ws.send(json.dumps(payload))
+        deadline = asyncio.get_running_loop().time() + timeout
         while True:
-            msg = await self.recv(timeout=timeout)
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                raise asyncio.TimeoutError(f"Timed out waiting for ack of action '{aid}'.")
+            msg = await self.recv(timeout=remaining)
             if msg.get("type") == "ack" and msg.get("id") == aid:
                 return msg
+            if msg.get("type") == "error":
+                raise RuntimeError(f"GameJack error ({msg.get('code')}): {msg.get('message')}")
 
     async def sync(self, *, timeout: float = 5.0) -> dict[str, Any]:
         await self._ws.send(json.dumps({"type": "sync"}))
@@ -123,7 +158,7 @@ class GameJackClient:
         if seed is not None:
             payload["seed"] = seed
         await self._ws.send(json.dumps(payload))
-        return await self.recv(timeout=timeout)
+        return await self.recv_frame(timeout=timeout)
 
     async def http_get(self, path: str, *, token: str | None = None) -> tuple[int, dict[str, str], bytes]:
         """Fetch from same-port HTTP data plane using `Authorization: Bearer <token>`."""
@@ -176,5 +211,9 @@ class GameJackClient:
 
     async def close(self) -> None:
         if self._ws is not None:
-            await self._ws.close()
+            ws = self._ws
             self._ws = None
+            try:
+                await asyncio.wait_for(ws.close(), timeout=2.0)
+            except Exception:
+                pass

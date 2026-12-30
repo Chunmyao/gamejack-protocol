@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import http
 import json
 import secrets
@@ -15,7 +16,15 @@ import websockets
 from websockets.asyncio.server import Server, ServerConnection
 from websockets.datastructures import Headers
 from websockets.exceptions import InvalidMessage
-from websockets.http11 import HeaderLineTooLong, Request, RequestLineTooLong, Response, TooManyHeaders, parse_headers, parse_line
+from websockets.http11 import (
+    HeaderLineTooLong,
+    Request,
+    RequestLineTooLong,
+    Response,
+    TooManyHeaders,
+    parse_headers,
+    parse_line,
+)
 from websockets.protocol import CONNECTING, Protocol
 
 from gamejack.adapter import GameAdapter
@@ -23,21 +32,33 @@ from gamejack.protocol import (
     ALLOWED_ERROR_RECOVERY,
     ALLOWED_ROLES,
     ALLOWED_VIEWS,
+    MAX_ACTION_ID_LEN,
     PROTOCOL_MAJOR,
     PROTOCOL_VERSION,
+    loads_strict,
     parse_major,
 )
 
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
+
+def _const_eq(a: Any, b: Any) -> bool:
+    """Constant-time UTF-8 string equality (never raises TypeError on non-ASCII or non-str)."""
+    if not isinstance(a, str) or not isinstance(b, str):
+        return False
+    return secrets.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
 
 
-def _http_resp(status: int, reason: str, body: bytes, content_type: str = "text/plain; charset=utf-8") -> Response:
-    return Response(
-        status,
-        reason,
-        Headers([("Content-Type", content_type)]),
-        body,
-    )
+def _http_resp(
+    status: int,
+    reason: str,
+    body: bytes,
+    content_type: str = "text/plain; charset=utf-8",
+    *,
+    private: bool = False,
+) -> Response:
+    hdrs: list[tuple[str, str]] = [("Content-Type", content_type)]
+    if private:
+        hdrs.append(("Cache-Control", "private, no-store"))
+    return Response(status, reason, Headers(hdrs), body)
 
 
 def _is_loopback_host(host_header: str) -> bool:
@@ -45,15 +66,48 @@ def _is_loopback_host(host_header: str) -> bool:
     if not raw:
         return False
     if raw.startswith("["):
-        end = raw.find("]")
-        hostname = raw[: end + 1] if end != -1 else raw
-    else:
-        hostname = raw.split(":", 1)[0]
-    return hostname in _LOOPBACK_HOSTS
+        if raw == "[::1]":
+            return True
+        if raw.startswith("[::1]:"):
+            port = raw[6:]
+            return port.isdigit()
+        return False
+    parts = raw.split(":")
+    if len(parts) > 2:
+        return False
+    hostname = parts[0]
+    if len(parts) == 2 and not parts[1].isdigit():
+        return False
+    return hostname in ("127.0.0.1", "localhost")
+
+
+def _is_safe_http_segment(raw_segment: str) -> str | None:
+    """URL-decode a path segment and reject traversal, separators, empty strings, and NUL bytes."""
+    decoded = urllib.parse.unquote(raw_segment)
+    if not decoded or "/" in decoded or "\\" in decoded or ".." in decoded or "\x00" in decoded:
+        return None
+    return decoded
+
+
+def _action_digest(seq: Any, name: Any, params: Any) -> str:
+    canonical = json.dumps(
+        {"seq": seq, "name": name, "params": params},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+async def _safe_close(ws: ServerConnection, code: int = 1000, reason: str = "") -> None:
+    try:
+        await asyncio.wait_for(ws.close(code=code, reason=reason), timeout=2.0)
+    except Exception:
+        pass
 
 
 def _make_http_connection_cls(max_post_bytes: int) -> type[ServerConnection]:
-    """Create a `ServerConnection` subclass that reads bounded HTTP POST bodies on the same port."""
+    """Create a `ServerConnection` subclass that reads bounded HTTP POST bodies on `/debug/state`."""
 
     class _GameJackServerConnection(ServerConnection):
         def __init__(self, protocol: Any, server: Server, **kwargs: Any) -> None:
@@ -86,7 +140,8 @@ def _make_http_connection_cls(max_post_bytes: int) -> type[ServerConnection]:
                         if content_length < 0:
                             raise ValueError("negative Content-Length")
                         if content_length > 0:
-                            if method != "POST":
+                            route_path = urllib.parse.urlsplit(path).path
+                            if method != "POST" or route_path != "/debug/state":
                                 raise ValueError("unsupported request body")
                             if content_length > max_post_bytes:
                                 self._http_body_too_large = True
@@ -137,10 +192,15 @@ class GameJackServer:
         allow_replay: bool = False,
         allow_debug: bool | None = None,
         debug_token: str | None = None,
+        max_spectators: int = 32,
+        send_timeout: float = 2.0,
         max_asset_bytes: int = 2 * 1024 * 1024,
         max_debug_body_bytes: int = 64 * 1024,
         max_ack_cache: int = 512,
     ) -> None:
+        if spectator_token and debug_token and _const_eq(spectator_token, debug_token):
+            raise ValueError("debug_token MUST NOT equal spectator_token.")
+
         self._game_cls = game_cls
         self.game: GameAdapter = game_cls()
         self.host = host
@@ -155,6 +215,8 @@ class GameJackServer:
         self.allow_replay = allow_replay
         self.allow_debug = bool(game_cls.allow_debug) if allow_debug is None else allow_debug
         self.debug_token = debug_token
+        self.max_spectators = max_spectators
+        self.send_timeout = send_timeout
         self.max_asset_bytes = max_asset_bytes
         self.max_debug_body_bytes = max_debug_body_bytes
         self.max_ack_cache = max_ack_cache
@@ -165,7 +227,7 @@ class GameJackServer:
         self._token_to_seat: dict[str, str] = {}
         self._seat_to_token: dict[str, str] = {}
         self._spectators: dict[ServerConnection, dict[str, Any]] = {}
-        self._ack_cache: dict[str, OrderedDict[str, dict[str, Any]]] = {}
+        self._ack_cache: dict[str, OrderedDict[str, tuple[str, dict[str, Any]]]] = {}
         self._last_frames: dict[str, dict[str, Any]] = {}
 
     @property
@@ -184,18 +246,77 @@ class GameJackServer:
             caps["http_data"] = True
         return caps
 
-    def _cache_ack(self, seat: str, action_id: str, ack: dict[str, Any]) -> None:
+    def _cache_ack(self, seat: str, action_id: str, digest: str, ack: dict[str, Any]) -> None:
         bucket = self._ack_cache.setdefault(seat, OrderedDict())
-        bucket[action_id] = dict(ack)
+        bucket[action_id] = (digest, dict(ack))
         bucket.move_to_end(action_id)
         while len(bucket) > self.max_ack_cache:
             bucket.popitem(last=False)
 
-    async def _send_json(self, ws: ServerConnection, payload: dict[str, Any]) -> None:
+    async def _send_json(self, ws: ServerConnection, payload: dict[str, Any]) -> bool:
         try:
-            await ws.send(json.dumps(payload, ensure_ascii=False))
-        except websockets.ConnectionClosed:
-            pass
+            await asyncio.wait_for(
+                ws.send(json.dumps(payload, ensure_ascii=False)),
+                timeout=self.send_timeout,
+            )
+            return True
+        except (websockets.ConnectionClosed, asyncio.TimeoutError, TimeoutError):
+            return False
+
+    def _build_push_batch(
+        self,
+        frames: dict[str, dict[str, Any]],
+    ) -> tuple[list[tuple[ServerConnection, dict[str, Any]]], list[tuple[ServerConnection, dict[str, Any]]]]:
+        """Capture outgoing player + spectator frames while holding `self._lock` (zero I/O)."""
+        player_sends: list[tuple[ServerConnection, dict[str, Any]]] = []
+        for sid, frame in frames.items():
+            self._last_frames[sid] = frame
+            ws = self._connections.get(sid)
+            if ws is not None:
+                player_sends.append((ws, frame))
+
+        spectator_sends: list[tuple[ServerConnection, dict[str, Any]]] = []
+        public_frame: dict[str, Any] | None = None
+        for spec_ws, meta in list(self._spectators.items()):
+            view = meta["view"]
+            if view == "public":
+                if public_frame is None:
+                    public_frame = self.game.build_spectator_frame(view="public")
+                spectator_sends.append((spec_ws, public_frame))
+            else:
+                spec_frame = self.game.build_spectator_frame(
+                    view=view,
+                    target_seat=meta.get("seat"),
+                )
+                spectator_sends.append((spec_ws, spec_frame))
+
+        return player_sends, spectator_sends
+
+    async def _deliver_batch(
+        self,
+        player_sends: list[tuple[ServerConnection, dict[str, Any]]],
+        spectator_sends: list[tuple[ServerConnection, dict[str, Any]]],
+    ) -> None:
+        """Deliver prebuilt frames outside `self._lock`; drop slow/dead spectators."""
+        all_targets = player_sends + spectator_sends
+        if not all_targets:
+            return
+        results = await asyncio.gather(
+            *(self._send_json(ws, payload) for ws, payload in all_targets),
+            return_exceptions=True,
+        )
+        offset = len(player_sends)
+        stale_specs: list[ServerConnection] = []
+        for i, (spec_ws, _) in enumerate(spectator_sends):
+            res = results[offset + i]
+            if res is not True:
+                stale_specs.append(spec_ws)
+        if stale_specs:
+            async with self._lock:
+                for spec_ws in stale_specs:
+                    self._spectators.pop(spec_ws, None)
+            for spec_ws in stale_specs:
+                asyncio.create_task(_safe_close(spec_ws, code=1011, reason="slow_consumer"))
 
     def _resolve_http_auth(self, request: Any) -> tuple[str | None, str] | Response:
         """Validate loopback Host, reject query tokens, and resolve Bearer token -> (seat, view)."""
@@ -204,7 +325,7 @@ class GameJackServer:
             return _http_resp(403, "Forbidden", b"Forbidden Host")
 
         parsed = urllib.parse.urlsplit(request.path)
-        query = urllib.parse.parse_qs(parsed.query)
+        query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
         if "token" in query or "seat_token" in query:
             return _http_resp(403, "Forbidden", b"Token MUST NOT appear in URL query; use Authorization: Bearer")
 
@@ -215,11 +336,7 @@ class GameJackServer:
         if not token:
             return _http_resp(401, "Unauthorized", b"Empty Bearer token")
 
-        if (
-            self.allow_omniscient
-            and self.spectator_token
-            and secrets.compare_digest(token, self.spectator_token)
-        ):
+        if self.allow_omniscient and self.spectator_token and _const_eq(token, self.spectator_token):
             return None, "omniscient"
         seat = self._token_to_seat.get(token)
         if seat is not None:
@@ -233,7 +350,7 @@ class GameJackServer:
             return _http_resp(403, "Forbidden", b"Forbidden Host")
 
         parsed = urllib.parse.urlsplit(request.path)
-        query = urllib.parse.parse_qs(parsed.query)
+        query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
         if "token" in query or "seat_token" in query or "debug_token" in query:
             return _http_resp(403, "Forbidden", b"Token MUST NOT appear in URL query; use Authorization: Bearer")
 
@@ -249,7 +366,7 @@ class GameJackServer:
         token = auth[7:].strip()
         if not token:
             return _http_resp(401, "Unauthorized", b"Empty Bearer token")
-        if not secrets.compare_digest(token, self.debug_token):
+        if not _const_eq(token, self.debug_token):
             return _http_resp(403, "Forbidden", b"Invalid debug token")
 
         if getattr(connection, "_http_body_too_large", False):
@@ -257,27 +374,35 @@ class GameJackServer:
 
         raw_body: bytes = getattr(connection, "_http_body", b"")
         try:
-            patch = json.loads(raw_body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+            patch = loads_strict(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError, json.JSONDecodeError):
             return _http_resp(400, "Bad Request", b"Request body must be valid UTF-8 JSON")
         if not isinstance(patch, dict):
             return _http_resp(400, "Bad Request", b"Request body must be a JSON object")
 
+        player_sends: list[tuple[ServerConnection, dict[str, Any]]] = []
+        spectator_sends: list[tuple[ServerConnection, dict[str, Any]]] = []
         async with self._lock:
             try:
                 result, frames = self.game.apply_debug_state(patch)
-            except ValueError as exc:
-                return _http_resp(400, "Bad Request", str(exc).encode("utf-8"))
+            except ValueError:
+                return _http_resp(400, "Bad Request", b"Invalid debug state patch")
+            except Exception:
+                return _http_resp(500, "Internal Server Error", b"Internal server error")
             if result is None:
                 return _http_resp(501, "Not Implemented", b"Game adapter does not implement on_debug_state")
             if frames:
-                await self._push_frames(frames)
+                player_sends, spectator_sends = self._build_push_batch(frames)
+
+        if player_sends or spectator_sends:
+            await self._deliver_batch(player_sends, spectator_sends)
 
         return _http_resp(
             200,
             "OK",
             json.dumps({"ok": True, "result": result}, ensure_ascii=False).encode("utf-8"),
             "application/json",
+            private=True,
         )
 
     async def _process_request(self, connection: ServerConnection, request: Any) -> Response | None:
@@ -294,11 +419,23 @@ class GameJackServer:
                     return _http_resp(403, "Forbidden", b"Forbidden Origin")
             return None
 
+        host_hdr = request.headers.get("Host", "")
+        if not _is_loopback_host(host_hdr):
+            return _http_resp(403, "Forbidden", b"Forbidden Host")
+
         parsed = urllib.parse.urlsplit(request.path)
         path = parsed.path
+        method = getattr(request, "method", "GET")
 
         if path == "/health":
-            return _http_resp(200, "OK", json.dumps({"ok": True, "v": self.protocol_version}).encode("utf-8"), "application/json")
+            if method != "GET":
+                return _http_resp(405, "Method Not Allowed", b"Use GET /health")
+            return _http_resp(
+                200,
+                "OK",
+                json.dumps({"ok": True, "v": self.protocol_version}).encode("utf-8"),
+                "application/json",
+            )
 
         if path == "/debug/state":
             return await self._handle_debug_state(connection, request)
@@ -306,45 +443,67 @@ class GameJackServer:
         if not self.enable_http_data:
             return _http_resp(404, "Not Found", b"HTTP data plane disabled")
 
+        if method != "GET":
+            return _http_resp(405, "Method Not Allowed", b"Use GET for HTTP data plane routes")
+
         auth_res = self._resolve_http_auth(request)
         if isinstance(auth_res, Response):
             return auth_res
         seat, view = auth_res
 
         if path.startswith("/assets/"):
-            asset_id = path[len("/assets/") :]
-            if not asset_id or "/" in asset_id or ".." in asset_id:
+            asset_id = _is_safe_http_segment(path[len("/assets/") :])
+            if asset_id is None:
                 return _http_resp(400, "Bad Request", b"Invalid asset id")
             try:
                 res = self.game.get_http_asset(seat, view, asset_id)
             except PermissionError:
                 return _http_resp(403, "Forbidden", b"Asset not visible to this seat")
+            except Exception:
+                return _http_resp(500, "Internal Server Error", b"Internal server error")
             if res is None:
                 return _http_resp(404, "Not Found", b"Asset not found")
             data, content_type = res
             if len(data) > self.max_asset_bytes:
                 return _http_resp(413, "Payload Too Large", b"Asset exceeds size limit")
-            return _http_resp(200, "OK", data, content_type)
+            return _http_resp(200, "OK", data, content_type, private=True)
 
         if path.startswith("/query/"):
-            topic = path[len("/query/") :]
-            if not topic or "/" in topic or ".." in topic:
+            topic = _is_safe_http_segment(path[len("/query/") :])
+            if topic is None:
                 return _http_resp(400, "Bad Request", b"Invalid query topic")
             try:
                 data_obj = self.game.get_http_query(seat, view, topic)
             except PermissionError:
                 return _http_resp(403, "Forbidden", b"Query not permitted for this seat")
+            except Exception:
+                return _http_resp(500, "Internal Server Error", b"Internal server error")
             if data_obj is None:
                 return _http_resp(404, "Not Found", b"Query topic not found")
-            return _http_resp(200, "OK", json.dumps(data_obj, ensure_ascii=False).encode("utf-8"), "application/json")
+            return _http_resp(
+                200,
+                "OK",
+                json.dumps(data_obj, ensure_ascii=False).encode("utf-8"),
+                "application/json",
+                private=True,
+            )
 
         if path == "/replay":
             if not self.allow_replay or self.game.phase != "finished":
                 return _http_resp(403, "Forbidden", b"Replay is only available after match finishes")
-            rep = self.game.get_replay()
+            try:
+                rep = self.game.get_replay()
+            except Exception:
+                return _http_resp(500, "Internal Server Error", b"Internal server error")
             if rep is None:
                 return _http_resp(404, "Not Found", b"Replay not available")
-            return _http_resp(200, "OK", json.dumps(rep, ensure_ascii=False).encode("utf-8"), "application/json")
+            return _http_resp(
+                200,
+                "OK",
+                json.dumps(rep, ensure_ascii=False).encode("utf-8"),
+                "application/json",
+                private=True,
+            )
 
         return _http_resp(404, "Not Found", b"Not Found")
 
@@ -363,24 +522,6 @@ class GameJackServer:
             await self._ws_server.wait_closed()
             self._ws_server = None
 
-    async def _push_frames(self, frames: dict[str, dict[str, Any]]) -> None:
-        tasks = []
-        for sid, frame in frames.items():
-            self._last_frames[sid] = frame
-            ws = self._connections.get(sid)
-            if ws is not None:
-                tasks.append(self._send_json(ws, frame))
-
-        for spec_ws, meta in list(self._spectators.items()):
-            spec_frame = self.game.build_spectator_frame(
-                view=meta["view"],
-                target_seat=meta.get("seat"),
-            )
-            tasks.append(self._send_json(spec_ws, spec_frame))
-
-        if tasks:
-            await asyncio.gather(*tasks)
-
     async def _handle_client(self, ws: ServerConnection) -> None:
         seat: str | None = None
         seat_token: str | None = None
@@ -388,8 +529,8 @@ class GameJackServer:
         try:
             raw_join = await ws.recv()
             try:
-                join_msg = json.loads(raw_join)
-            except (TypeError, json.JSONDecodeError):
+                join_msg = loads_strict(raw_join)
+            except (TypeError, ValueError, RecursionError, json.JSONDecodeError):
                 await self._send_json(ws, {"type": "error", "code": "invalid_message", "message": "Handshake must be valid JSON."})
                 return
 
@@ -401,6 +542,10 @@ class GameJackServer:
             extra = set(join_msg.keys()) - allowed_join_keys
             if extra:
                 await self._send_json(ws, {"type": "error", "code": "invalid_message", "message": f"Unexpected join field(s): {sorted(extra)}"})
+                return
+
+            if "token" in join_msg and not isinstance(join_msg["token"], str):
+                await self._send_json(ws, {"type": "error", "code": "invalid_message", "message": "Field 'token' must be a string."})
                 return
 
             client_v = join_msg.get("v")
@@ -431,28 +576,23 @@ class GameJackServer:
                     return
                 provided_tok = join_msg.get("token")
                 target_seat: str | None = None
+                joined_reply: dict[str, Any] | None = None
+                init_spec_frame: dict[str, Any] | None = None
+                err_reply: dict[str, Any] | None = None
 
                 async with self._lock:
-                    if req_view == "omniscient":
-                        if (
-                            not self.allow_omniscient
-                            or not self.spectator_token
-                            or not isinstance(provided_tok, str)
-                            or not secrets.compare_digest(provided_tok, self.spectator_token)
-                        ):
-                            await self._send_json(
-                                ws,
-                                {"type": "error", "code": "spectator_view_denied", "message": "Omniscient spectator view is disabled or unauthorized."},
-                            )
-                            return
+                    if len(self._spectators) >= self.max_spectators:
+                        err_reply = {"type": "error", "code": "spectator_limit", "message": "Spectator capacity reached."}
+                    elif req_view == "omniscient":
+                        if not self.allow_omniscient or not self.spectator_token or not _const_eq(provided_tok, self.spectator_token):
+                            err_reply = {
+                                "type": "error",
+                                "code": "spectator_view_denied",
+                                "message": "Omniscient spectator view is disabled or unauthorized.",
+                            }
                     elif req_view == "seat":
                         target_seat = join_msg.get("seat")
-                        is_admin = bool(
-                            self.allow_omniscient
-                            and self.spectator_token
-                            and isinstance(provided_tok, str)
-                            and secrets.compare_digest(provided_tok, self.spectator_token)
-                        )
+                        is_admin = bool(self.allow_omniscient and self.spectator_token and _const_eq(provided_tok, self.spectator_token))
                         is_seat_owner = bool(
                             target_seat
                             and isinstance(provided_tok, str)
@@ -460,29 +600,42 @@ class GameJackServer:
                             and self._token_to_seat.get(provided_tok) == target_seat
                         )
                         if not target_seat or not (is_admin or is_seat_owner):
-                            await self._send_json(
-                                ws,
-                                {"type": "error", "code": "spectator_view_denied", "message": "Seat spectator view requires matching seat and valid token."},
-                            )
-                            return
+                            err_reply = {
+                                "type": "error",
+                                "code": "spectator_view_denied",
+                                "message": "Seat spectator view requires matching seat and valid token.",
+                            }
 
-                    self._spectators[ws] = {"view": req_view, "seat": target_seat}
-                    joined_reply: dict[str, Any] = {
-                        "type": "joined",
-                        "v": self.protocol_version,
-                        "role": "spectator",
-                        "view": req_view,
-                    }
-                    if target_seat:
-                        joined_reply["seat"] = target_seat
-                    if self.game.game_name:
-                        joined_reply["game"] = self.game.game_name
-                    await self._send_json(ws, joined_reply)
-                    if self.game.phase != "waiting":
-                        await self._send_json(ws, self.game.build_spectator_frame(view=req_view, target_seat=target_seat))
+                    if err_reply is None:
+                        self._spectators[ws] = {"view": req_view, "seat": target_seat}
+                        joined_reply = {
+                            "type": "joined",
+                            "v": self.protocol_version,
+                            "role": "spectator",
+                            "view": req_view,
+                        }
+                        if target_seat:
+                            joined_reply["seat"] = target_seat
+                        if self.game.game_name:
+                            joined_reply["game"] = self.game.game_name
+                        if self.game.phase != "waiting":
+                            try:
+                                init_spec_frame = self.game.build_spectator_frame(view=req_view, target_seat=target_seat)
+                            except Exception:
+                                self._spectators.pop(ws, None)
+                                err_reply = {"type": "error", "code": "internal_error", "message": "Failed to build spectator frame."}
+
+                if err_reply is not None:
+                    await self._send_json(ws, err_reply)
+                    return
+
+                assert joined_reply is not None
+                await self._send_json(ws, joined_reply)
+                if init_spec_frame is not None:
+                    await self._send_json(ws, init_spec_frame)
 
                 # Spectators are strictly read-only.
-                async for raw in ws:
+                async for _raw in ws:
                     await self._send_json(ws, {"type": "error", "code": "seat_invalid", "message": "Spectators are read-only."})
                 return
 
@@ -490,64 +643,79 @@ class GameJackServer:
             provided_tok = join_msg.get("token")
             player_name = str(join_msg.get("name") or "Player")[:64]
             old_ws: ServerConnection | None = None
-            start_frames: dict[str, dict[str, Any]] | None = None
             reconnect_frame: dict[str, Any] | None = None
+            player_sends: list[tuple[ServerConnection, dict[str, Any]]] = []
+            spectator_sends: list[tuple[ServerConnection, dict[str, Any]]] = []
+            joined_msg: dict[str, Any] | None = None
+            join_err: dict[str, Any] | None = None
 
             async with self._lock:
                 if provided_tok:
                     existing_seat = self._token_to_seat.get(provided_tok)
                     if existing_seat is None:
-                        await self._send_json(ws, {"type": "error", "code": "seat_invalid", "message": "Unknown reconnect token."})
-                        return
-                    seat = existing_seat
-                    seat_token = provided_tok
-                    old_ws = self._connections.get(seat)
-                    self._connections[seat] = ws
-                    if self.game.phase != "waiting":
-                        reconnect_frame = self.game.build_snapshot_frame(seat)
+                        join_err = {"type": "error", "code": "seat_invalid", "message": "Unknown reconnect token."}
+                    else:
+                        if self.game.phase != "waiting":
+                            try:
+                                reconnect_frame = self.game.build_snapshot_frame(existing_seat)
+                            except Exception:
+                                join_err = {"type": "error", "code": "internal_error", "message": "Failed to build snapshot frame."}
+                        if join_err is None:
+                            seat = existing_seat
+                            seat_token = provided_tok
+                            old_ws = self._connections.get(seat)
+                            self._connections[seat] = ws
                 else:
                     if self.game.is_full:
-                        await self._send_json(ws, {"type": "error", "code": "seat_taken", "message": "All seats are currently occupied."})
-                        return
-                    seat = self.game.add_player(player_name)
-                    seat_token = f"tok_{secrets.token_hex(16)}"
-                    self._token_to_seat[seat_token] = seat
-                    self._seat_to_token[seat] = seat_token
-                    self._connections[seat] = ws
-                    if self.game.is_full:
-                        start_frames = self.game.start_game()
+                        join_err = {"type": "error", "code": "seat_taken", "message": "All seats are currently occupied."}
+                    else:
+                        seat = self.game.add_player(player_name)
+                        seat_token = f"tok_{secrets.token_hex(16)}"
+                        self._token_to_seat[seat_token] = seat
+                        self._seat_to_token[seat] = seat_token
+                        self._connections[seat] = ws
+                        if self.game.is_full:
+                            try:
+                                start_frames = self.game.start_game()
+                                player_sends, spectator_sends = self._build_push_batch(start_frames)
+                            except Exception:
+                                join_err = {"type": "error", "code": "internal_error", "message": "Failed to start game."}
 
-                joined_msg: dict[str, Any] = {
-                    "type": "joined",
-                    "v": self.protocol_version,
-                    "seat": seat,
-                    "token": seat_token,
-                }
-                if self.game.game_name:
-                    joined_msg["game"] = self.game.game_name
-                if self.game.rules:
-                    joined_msg["rules"] = self.game.rules
-                caps = self._capabilities()
-                if caps:
-                    joined_msg["capabilities"] = caps
-                await self._send_json(ws, joined_msg)
+                if join_err is None:
+                    joined_msg = {
+                        "type": "joined",
+                        "v": self.protocol_version,
+                        "seat": seat,
+                        "token": seat_token,
+                    }
+                    if self.game.game_name:
+                        joined_msg["game"] = self.game.game_name
+                    if self.game.rules:
+                        joined_msg["rules"] = self.game.rules
+                    caps = self._capabilities()
+                    if caps:
+                        joined_msg["capabilities"] = caps
+
+            if join_err is not None:
+                await self._send_json(ws, join_err)
+                return
 
             if old_ws is not None and old_ws is not ws:
-                try:
-                    await old_ws.close(code=4000, reason="replaced_by_reconnect")
-                except Exception:
-                    pass
+                asyncio.create_task(_safe_close(old_ws, code=4000, reason="replaced_by_reconnect"))
+
+            assert joined_msg is not None
+            await self._send_json(ws, joined_msg)
 
             if reconnect_frame is not None:
                 await self._send_json(ws, reconnect_frame)
-            elif start_frames is not None:
-                await self._push_frames(start_frames)
+            elif player_sends or spectator_sends:
+                await self._deliver_batch(player_sends, spectator_sends)
 
             # Main message loop
             async for raw in ws:
                 try:
-                    msg = json.loads(raw)
-                except (TypeError, json.JSONDecodeError):
+                    msg = loads_strict(raw)
+                except (TypeError, ValueError, RecursionError, json.JSONDecodeError):
                     await self._send_json(ws, {"type": "error", "code": "invalid_message", "message": "Message must be valid JSON."})
                     continue
 
@@ -562,16 +730,19 @@ class GameJackServer:
                     if extra:
                         await self._send_json(ws, {"type": "error", "code": "invalid_message", "message": f"Unexpected sync field(s): {sorted(extra)}"})
                         continue
-                    if "token" in msg and (
-                        not isinstance(msg["token"], str)
-                        or not seat_token
-                        or not secrets.compare_digest(msg["token"], seat_token)
-                    ):
+                    if "token" in msg and not _const_eq(msg["token"], seat_token):
                         await self._send_json(ws, {"type": "error", "code": "seat_invalid", "message": "Invalid token on sync."})
                         continue
+                    snap: dict[str, Any] | None = None
+                    sync_err: dict[str, Any] | None = None
                     async with self._lock:
-                        snap = self.game.build_snapshot_frame(seat)
-                    await self._send_json(ws, snap)
+                        if self._connections.get(seat) is not ws:
+                            return
+                        try:
+                            snap = self.game.build_snapshot_frame(seat)
+                        except Exception:
+                            sync_err = {"type": "error", "code": "internal_error", "message": "Failed to build snapshot frame."}
+                    await self._send_json(ws, sync_err if sync_err is not None else snap)  # type: ignore[arg-type]
                     continue
 
                 if mtype == "reset":
@@ -579,20 +750,28 @@ class GameJackServer:
                     if extra:
                         await self._send_json(ws, {"type": "error", "code": "invalid_message", "message": f"Unexpected reset field(s): {sorted(extra)}"})
                         continue
-                    if "token" in msg and (
-                        not isinstance(msg["token"], str)
-                        or not seat_token
-                        or not secrets.compare_digest(msg["token"], seat_token)
-                    ):
+                    if "token" in msg and not _const_eq(msg["token"], seat_token):
                         await self._send_json(ws, {"type": "error", "code": "seat_invalid", "message": "Invalid token on reset."})
                         continue
                     if not self.allow_reset:
                         await self._send_json(ws, {"type": "error", "code": "reset_disabled", "message": "Reset is disabled on this server."})
                         continue
+                    r_players: list[tuple[ServerConnection, dict[str, Any]]] = []
+                    r_specs: list[tuple[ServerConnection, dict[str, Any]]] = []
+                    reset_err: dict[str, Any] | None = None
                     async with self._lock:
-                        self._ack_cache.clear()
-                        reset_frames = self.game.reset_game(seed=msg.get("seed"))
-                    await self._push_frames(reset_frames)
+                        if self._connections.get(seat) is not ws:
+                            return
+                        try:
+                            reset_frames = self.game.reset_game(seed=msg.get("seed"))
+                            self._ack_cache.clear()
+                            r_players, r_specs = self._build_push_batch(reset_frames)
+                        except Exception:
+                            reset_err = {"type": "error", "code": "internal_error", "message": "Failed to reset game."}
+                    if reset_err is not None:
+                        await self._send_json(ws, reset_err)
+                    else:
+                        await self._deliver_batch(r_players, r_specs)
                     continue
 
                 if mtype == "action":
@@ -610,61 +789,97 @@ class GameJackServer:
                             },
                         )
                         continue
-                    if not isinstance(aid, str) or not aid:
+                    if not isinstance(aid, str) or not aid or len(aid) > MAX_ACTION_ID_LEN:
                         await self._send_json(
                             ws,
-                            {"type": "ack", "id": None, "ok": False, "code": "invalid_params", "message": "Field 'id' must be a non-empty string."},
+                            {
+                                "type": "ack",
+                                "id": None,
+                                "ok": False,
+                                "code": "invalid_params",
+                                "message": f"Field 'id' must be a non-empty string (<= {MAX_ACTION_ID_LEN} chars).",
+                            },
                         )
                         continue
-                    if "token" in msg and (
-                        not isinstance(msg["token"], str)
-                        or not seat_token
-                        or not secrets.compare_digest(msg["token"], seat_token)
-                    ):
+                    if "token" in msg and not _const_eq(msg["token"], seat_token):
                         await self._send_json(
                             ws,
                             {"type": "ack", "id": aid, "ok": False, "code": "seat_invalid", "message": "Invalid token for this seat."},
                         )
                         continue
 
+                    try:
+                        digest = _action_digest(msg.get("seq"), msg.get("name"), msg.get("params", {}))
+                    except (TypeError, ValueError):
+                        await self._send_json(
+                            ws,
+                            {"type": "ack", "id": aid, "ok": False, "code": "invalid_params", "message": "Action payload must be valid JSON."},
+                        )
+                        continue
+
+                    ack_to_send: dict[str, Any] | None = None
+                    err_to_send: dict[str, Any] | None = None
+                    p_sends: list[tuple[ServerConnection, dict[str, Any]]] = []
+                    s_sends: list[tuple[ServerConnection, dict[str, Any]]] = []
+
                     async with self._lock:
+                        if self._connections.get(seat) is not ws:
+                            return
                         cached = self._ack_cache.get(seat, {}).get(aid)
                         if cached is not None:
-                            dup = dict(cached)
-                            dup["duplicate"] = True
-                            await self._send_json(ws, dup)
-                            continue
-
-                        ok, code, message, new_frames = self.game.apply_action(
-                            seat=seat,
-                            seq=msg.get("seq"),
-                            name=msg.get("name"),
-                            params=msg.get("params", {}),
-                        )
-                        if ok:
-                            ack: dict[str, Any] = {
-                                "type": "ack",
-                                "id": aid,
-                                "ok": True,
-                                "seq": new_frames[seat]["seq"],
-                            }
-                            self._cache_ack(seat, aid, ack)
-                            await self._send_json(ws, ack)
-                            await self._push_frames(new_frames)
+                            cached_digest, cached_ack = cached
+                            if cached_digest != digest:
+                                ack_to_send = {
+                                    "type": "ack",
+                                    "id": aid,
+                                    "ok": False,
+                                    "code": "invalid_params",
+                                    "message": "Action id reused with a different payload.",
+                                }
+                            else:
+                                ack_to_send = dict(cached_ack)
+                                ack_to_send["duplicate"] = True
                         else:
-                            ack = {
-                                "type": "ack",
-                                "id": aid,
-                                "ok": False,
-                                "code": code or "illegal_action",
-                                "message": message,
-                            }
-                            if self.error_recovery == "legal_list" and code in ("illegal_action", "invalid_params"):
-                                last_f = self._last_frames.get(seat)
-                                if isinstance(last_f, dict):
-                                    ack["actions"] = list(last_f.get("actions") or [])
-                            self._cache_ack(seat, aid, ack)
-                            await self._send_json(ws, ack)
+                            try:
+                                ok, code, message, new_frames = self.game.apply_action(
+                                    seat=seat,
+                                    seq=msg.get("seq"),
+                                    name=msg.get("name"),
+                                    params=msg.get("params", {}),
+                                )
+                            except Exception:
+                                err_to_send = {"type": "error", "code": "internal_error", "message": "Internal adapter error while applying action."}
+                            else:
+                                if ok:
+                                    ack_to_send = {
+                                        "type": "ack",
+                                        "id": aid,
+                                        "ok": True,
+                                        "seq": new_frames[seat]["seq"],
+                                    }
+                                    self._cache_ack(seat, aid, digest, ack_to_send)
+                                    p_sends, s_sends = self._build_push_batch(new_frames)
+                                else:
+                                    # Do NOT cache failed acks so transient errors (e.g. stale_frame) remain retryable.
+                                    ack_to_send = {
+                                        "type": "ack",
+                                        "id": aid,
+                                        "ok": False,
+                                        "code": code or "illegal_action",
+                                        "message": message,
+                                    }
+                                    if self.error_recovery == "legal_list" and code in ("illegal_action", "invalid_params"):
+                                        last_f = self._last_frames.get(seat)
+                                        if isinstance(last_f, dict):
+                                            ack_to_send["actions"] = list(last_f.get("actions") or [])
+
+                    if err_to_send is not None:
+                        await self._send_json(ws, err_to_send)
+                    else:
+                        assert ack_to_send is not None
+                        await self._send_json(ws, ack_to_send)
+                        if p_sends or s_sends:
+                            await self._deliver_batch(p_sends, s_sends)
                     continue
 
                 await self._send_json(ws, {"type": "error", "code": "invalid_message", "message": f"Unsupported message type: {mtype!r}"})
@@ -679,3 +894,10 @@ class GameJackServer:
                 async with self._lock:
                     if self._connections.get(seat) is ws:
                         del self._connections[seat]
+                        if self.game.phase == "waiting" and seat in self.game.players:
+                            self.game.players.pop(seat, None)
+                            self.game._seqs.pop(seat, None)
+                            self.game._last_actions.pop(seat, None)
+                            if seat_token is not None:
+                                self._token_to_seat.pop(seat_token, None)
+                            self._seat_to_token.pop(seat, None)

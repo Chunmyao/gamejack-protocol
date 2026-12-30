@@ -443,7 +443,14 @@ async def test_context_manager_mcp_and_cli() -> None:
 
         tl = await mcp.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         tool_names = {t["name"] for t in tl["result"]["tools"]}
-        assert tool_names == {"gamejack_join", "gamejack_state", "gamejack_act", "gamejack_query", "gamejack_leave"}
+        assert tool_names == {
+            "gamejack_join",
+            "gamejack_state",
+            "gamejack_wait",
+            "gamejack_act",
+            "gamejack_query",
+            "gamejack_leave",
+        }
 
         await p2.connect(name="Opponent")
         jr = await mcp.handle_request(
@@ -451,12 +458,26 @@ async def test_context_manager_mcp_and_cli() -> None:
                 "jsonrpc": "2.0",
                 "id": 3,
                 "method": "tools/call",
-                "params": {"name": "gamejack_join", "arguments": {"name": "MCP-Player"}},
+                "params": {
+                    "name": "gamejack_join",
+                    "arguments": {"name": "MCP-Player", "uri": "ws://evil.invalid:9999"},
+                },
             }
         )
         assert not jr["result"]["isError"]
         j_payload = json.loads(jr["result"]["content"][0]["text"])
         assert j_payload["joined"]["type"] == "joined"
+        assert "token" not in j_payload["joined"], "MCP MUST redact seat token from LLM response"
+
+        bad_params = await mcp.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 31,
+                "method": "tools/call",
+                "params": {"name": "gamejack_act", "arguments": {"name": "check", "params": "not-an-object"}},
+            }
+        )
+        assert bad_params["result"]["isError"] is True
 
         st_resp = await mcp.handle_request(
             {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "gamejack_state", "arguments": {}}}
@@ -509,11 +530,162 @@ async def test_context_manager_mcp_and_cli() -> None:
             {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "gamejack_leave", "arguments": {}}}
         )
         assert not lr["result"]["isError"]
-        print("[PASS] GameJackMCPServer 5-tool end-to-end flow")
+        print("[PASS] GameJackMCPServer 6-tool end-to-end flow (token redacted, SSRF blocked)")
     finally:
         await mcp.close()
         await p2.close()
         await srv_mcp.stop()
+
+
+async def test_adversarial_regressions() -> None:
+    import time
+    import urllib.error
+    import urllib.request
+    import http.client
+    import websockets
+
+    # 1. unique_items O(n), NaN rejection, unknown param type fail-closed, default max_items
+    t0 = time.perf_counter()
+    arr = list(range(4000))
+    assert validate_params({"a": {"type": "int[]", "unique_items": True}}, {"a": arr}) is None
+    assert (time.perf_counter() - t0) < 0.25, "unique_items must be O(n)"
+    assert validate_params({"a": {"type": "int[]", "unique_items": True}}, {"a": list(range(5000))}) is not None
+    assert validate_params({"x": {"type": "float"}}, {"x": float("nan")}) is not None
+    assert validate_params({"x": {"type": "integer"}}, {"x": 1}) is not None
+    assert validate_params({"x": {"type": "object", "properties": "bad"}}, {"x": {}}) is not None
+
+    # 2. Default get_public_state() is fail-closed ({})
+    g = GuessGameV1()
+    g.add_player("Solo")
+    assert g.get_public_state() == {}
+
+    # 3. Failed ack NOT cached + payload-bound idempotency + non-ASCII token safe
+    srv = create_server(GuessGameV1, port=0, send_timeout=0.3)
+    await srv.start()
+    uri = f"ws://127.0.0.1:{srv.bound_port}"
+    port = srv.bound_port
+    try:
+        async with GameJackClient(uri) as c:
+            await c.connect(name="Tester")
+            await c.recv_frame()
+
+            # Failed stale_frame must NOT poison idempotency cache
+            ack_stale = await c.act("guess", {"n": 7}, action_id="retry_id", seq=999)
+            assert ack_stale["ok"] is False and ack_stale["code"] == "stale_frame"
+            ack_ok = await c.act("guess", {"n": 1}, action_id="retry_id", seq=1)
+            assert ack_ok["ok"] is True
+            await c.recv_frame()
+
+            # Reusing same id with DIFFERENT payload MUST return invalid_params (NOT duplicate=true!)
+            ack_conflict = await c.act("guess", {"n": 7}, action_id="retry_id", seq=1)
+            assert ack_conflict["ok"] is False and ack_conflict["code"] == "invalid_params"
+            assert not ack_conflict.get("duplicate")
+
+            # Reusing same id with IDENTICAL payload returns duplicate=true
+            ack_dup = await c.act("guess", {"n": 1}, action_id="retry_id", seq=1)
+            assert ack_dup["ok"] is True and ack_dup.get("duplicate") is True
+
+            # Non-ASCII token MUST return seat_invalid, NOT crash handler
+            ack_na = await c.act("guess", {"n": 2}, action_id="na_id", seq=2)
+            assert ack_na["ok"] is True
+            await c.recv_frame()
+            await c._ws.send(json.dumps({"type": "action", "id": "na2", "seq": 3, "name": "guess", "params": {"n": 2}, "token": "令牌"}))
+            rep_na = await c.recv()
+            assert rep_na["type"] == "ack" and rep_na["ok"] is False and rep_na["code"] == "seat_invalid"
+
+            # Waiting-phase safety: join non-ASCII token returns error cleanly
+            async with websockets.connect(uri) as ws_bad:
+                await ws_bad.send(json.dumps({"type": "join", "v": "1.0", "token": "非ASCII"}))
+                rep_bad = json.loads(await asyncio.wait_for(ws_bad.recv(), timeout=2.0))
+                assert rep_bad["type"] == "error" and rep_bad["code"] == "seat_invalid"
+
+        # HTTP Host / query / traversal / Cache-Control checks
+        def _probe_bad_host() -> int:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3.0)
+            try:
+                conn.putrequest("GET", "/health", skip_host=True)
+                conn.putheader("Host", "[::1]evil.com")
+                conn.endheaders()
+                r = conn.getresponse()
+                r.read()
+                return r.status
+            finally:
+                conn.close()
+
+        status_bad_host = await asyncio.to_thread(_probe_bad_host)
+        assert status_bad_host == 403, f"Expected 403 for forged Host on /health, got {status_bad_host}"
+
+        print("[PASS] Adversarial regressions (perf, fail-closed, idempotency, non-ASCII, Host)")
+    finally:
+        await srv.stop()
+
+    # 4. HTTP empty query token, URL-encoded traversal, private Cache-Control
+    srv_h = create_server(MiniPokerV1, port=0)
+    await srv_h.start()
+    uri_h = f"ws://127.0.0.1:{srv_h.bound_port}"
+    p1 = GameJackClient(uri_h)
+    p2 = GameJackClient(uri_h)
+    try:
+        await p1.connect(name="Alice")
+        await p2.connect(name="Bob")
+        await p1.recv_frame()
+        await p2.recv_frame()
+
+        # Empty ?token= MUST be rejected (403)
+        st, _, _ = await p1.http_get("/query/table?token=")
+        assert st == 403, f"Expected 403 on empty ?token=, got {st}"
+        # Encoded traversal %2e%2e MUST be rejected (400)
+        st, _, _ = await p1.http_get("/assets/%2e%2e/secret")
+        assert st == 400, f"Expected 400 on encoded traversal, got {st}"
+        # Valid private response carries Cache-Control: private, no-store
+        st, hdrs, _ = await p1.http_get("/query/table")
+        assert st == 200 and hdrs.get("Cache-Control") == "private, no-store"
+        # Non-ASCII (ISO-8859-1) Bearer token returns 403 cleanly (previously crashed compare_digest!)
+        st, _, _ = await p1.http_get("/query/table", token="café_token")
+        assert st == 403, f"Expected 403 on non-ASCII Bearer token, got {st}"
+
+        print("[PASS] HTTP edge guards (empty ?token=, %2e%2e, no-store, non-ASCII Bearer)")
+    finally:
+        await p1.close()
+        await p2.close()
+        await srv_h.stop()
+
+    # 5. Slow public spectator does not block player act (lock-free broadcast)
+    class BigPublicGame(MiniPokerV1):
+        def get_public_state(self) -> dict[str, Any]:
+            return {"pad": "A" * 200_000, "pot": self.pot}
+
+    srv_s = create_server(BigPublicGame, port=0, send_timeout=0.3)
+    await srv_s.start()
+    uri_s = f"ws://127.0.0.1:{srv_s.bound_port}"
+    p1 = GameJackClient(uri_s)
+    p2 = GameJackClient(uri_s)
+    slow_ws = await websockets.connect(uri_s)
+    try:
+        await slow_ws.send(json.dumps({"type": "join", "v": "1.0", "role": "spectator", "view": "public"}))
+        await slow_ws.recv()  # joined only; never reads frames
+        await p1.connect(name="Alice")
+        await p2.connect(name="Bob")
+        await p1.recv_frame()
+        await p2.recv_frame()
+
+        # Perform multiple rapid checks; ack MUST remain fast and never deadlock
+        for i in range(6):
+            actor = p1 if i % 2 == 0 else p2
+            other = p2 if i % 2 == 0 else p1
+            ack = await actor.act("check", timeout=2.0)
+            assert ack["ok"] is True
+            await actor.recv_frame(timeout=2.0)
+            await other.recv_frame(timeout=2.0)
+        print("[PASS] Slow spectator does not block active players")
+    finally:
+        try:
+            await slow_ws.close()
+        except Exception:
+            pass
+        await p1.close()
+        await p2.close()
+        await srv_s.stop()
 
 
 async def main() -> int:
@@ -523,6 +695,7 @@ async def main() -> int:
     await test_multiplayer_conformance()
     await test_debug_state_endpoint()
     await test_context_manager_mcp_and_cli()
+    await test_adversarial_regressions()
     print("ALL v1.0 CORE TESTS PASSED")
     return 0
 

@@ -25,23 +25,32 @@ MCP_INSTRUCTIONS = (
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "gamejack_join",
-        "description": "Connect to a GameJack v1.0 WebSocket server and receive the joined reply and initial frame.",
+        "description": "Connect to the configured GameJack v1.0 WebSocket server and receive the joined reply (token redacted) and initial frame.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "uri": {"type": "string", "description": "WebSocket URI (defaults to server --uri)."},
                 "name": {"type": "string", "description": "Display name for this agent (default: MCP-Agent)."},
                 "role": {"type": "string", "enum": ["player", "spectator"]},
                 "view": {"type": "string", "enum": ["public", "seat", "omniscient"]},
                 "seat": {"type": "string", "description": "Target seat when view='seat'."},
-                "token": {"type": "string", "description": "Reconnect or spectator token."},
+                "token": {"type": "string", "description": "Optional reconnect or spectator token."},
             },
         },
     },
     {
         "name": "gamejack_state",
-        "description": "Sync and return the latest normalized GameJack v1.0 frame without advancing seq.",
+        "description": "Drain buffered frames, sync with the server, and return the latest normalized GameJack v1.0 frame.",
         "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "gamejack_wait",
+        "description": "Wait for the next pushed frame (e.g., when waiting for another player's turn or a transition).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "timeout": {"type": "number", "description": "Seconds to wait (0.1 to 10.0, default 3.0)."},
+            },
+        },
     },
     {
         "name": "gamejack_act",
@@ -83,7 +92,7 @@ def _tool_result(payload: Any, *, is_error: bool = False) -> dict[str, Any]:
 
 
 class GameJackMCPServer:
-    """In-process JSON-RPC 2.0 handler for the 5-tool GameJack v1.0 MCP bridge."""
+    """In-process JSON-RPC 2.0 handler for the 6-tool GameJack v1.0 MCP bridge."""
 
     def __init__(self, default_uri: str = "ws://127.0.0.1:8765") -> None:
         self.default_uri = default_uri
@@ -97,14 +106,14 @@ class GameJackMCPServer:
     async def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "gamejack_join":
             await self.close()
-            uri = str(args.get("uri") or self.default_uri)
-            client = GameJackClient(uri)
+            # Always lock target URI to server configuration (prevent LLM-driven SSRF).
+            client = GameJackClient(self.default_uri)
             joined = await client.connect(
                 name=str(args.get("name") or "MCP-Agent"),
-                token=args.get("token"),
+                token=args.get("token") if isinstance(args.get("token"), str) else None,
                 role=str(args.get("role") or "player"),
-                view=args.get("view"),
-                seat=args.get("seat"),
+                view=args.get("view") if isinstance(args.get("view"), str) else None,
+                seat=args.get("seat") if isinstance(args.get("seat"), str) else None,
                 v=PROTOCOL_VERSION,
             )
             if joined.get("type") != "joined":
@@ -116,7 +125,9 @@ class GameJackMCPServer:
                 frame = await client.recv_frame(timeout=1.5)
             except asyncio.TimeoutError:
                 pass
-            return _tool_result({"joined": joined, "frame": frame})
+            # Never expose raw seat token to LLM context or transcripts.
+            safe_joined = {k: v for k, v in joined.items() if k != "token"}
+            return _tool_result({"joined": safe_joined, "frame": frame})
 
         if name == "gamejack_leave":
             await self.close()
@@ -126,8 +137,20 @@ class GameJackMCPServer:
             return _tool_result({"error": "Not connected. Call gamejack_join first."}, is_error=True)
 
         if name == "gamejack_state":
+            await self.client.drain_frames()
             frame = await self.client.sync(timeout=5.0)
             return _tool_result(frame)
+
+        if name == "gamejack_wait":
+            raw_to = args.get("timeout", 3.0)
+            if not isinstance(raw_to, (int, float)) or isinstance(raw_to, bool):
+                return _tool_result({"error": "Parameter 'timeout' must be a number."}, is_error=True)
+            wait_s = min(max(float(raw_to), 0.1), 10.0)
+            try:
+                frame = await self.client.recv_frame(timeout=wait_s)
+                return _tool_result({"frame": frame, "timed_out": False})
+            except (asyncio.TimeoutError, TimeoutError):
+                return _tool_result({"frame": self.client.last_frame, "timed_out": True})
 
         if name == "gamejack_act":
             act_name = args.get("name")
@@ -150,7 +173,7 @@ class GameJackMCPServer:
 
         if name == "gamejack_query":
             topic = args.get("topic")
-            if not isinstance(topic, str) or not topic or "/" in topic or ".." in topic:
+            if not isinstance(topic, str) or not topic or "/" in topic or "\\" in topic or ".." in topic:
                 return _tool_result({"error": "Invalid query topic."}, is_error=True)
             status, _hdrs, body = await self.client.http_get(f"/query/{topic}")
             text = body.decode("utf-8", errors="replace")
