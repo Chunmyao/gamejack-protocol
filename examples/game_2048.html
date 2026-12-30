@@ -1,28 +1,33 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>GameJack v1.0 — 2048 Console</title>
+  <title>GameJack v1.0 — 2048</title>
   <style>
     :root {
       color-scheme: dark;
-      --bg: #0c1017;
-      --surface: #141b26;
-      --surface-2: #1c2635;
-      --border: #2a374b;
-      --text: #e6edf6;
-      --muted: #8fa1b9;
-      --accent: #38bdf8;
-      --in-bg: rgba(16, 185, 129, 0.16);
-      --in-fg: #34d399;
-      --out-bg: rgba(245, 158, 11, 0.16);
+      --bg: #0b0e14;
+      --surface: #131822;
+      --surface-2: #1b2230;
+      --surface-3: #222b3d;
+      --border: #283246;
+      --border-strong: #3b4965;
+      --text: #e6ebf5;
+      --muted: #8b97ad;
+      --accent: #f59e0b;
+      --accent-soft: rgba(245, 158, 11, 0.16);
+      --ok-bg: #113022;
+      --ok-fg: #5eead4;
+      --in-bg: #13253a;
+      --in-fg: #60a5fa;
+      --out-bg: #2a2110;
       --out-fg: #fbbf24;
-      --err-bg: rgba(239, 68, 68, 0.16);
-      --err-fg: #f87171;
-      --radius: 12px;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --err-bg: #361419;
+      --err-fg: #fb7185;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", Roboto, sans-serif;
+      --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
     }
 
     * { box-sizing: border-box; }
@@ -30,14 +35,15 @@
     body {
       margin: 0;
       font-family: var(--sans);
-      background: var(--bg);
+      background: radial-gradient(circle at top, #171e2c 0%, var(--bg) 52%);
       color: var(--text);
       min-height: 100vh;
       display: flex;
       flex-direction: column;
+      line-height: 1.45;
     }
 
-    :focus-visible {
+    button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible {
       outline: 2px solid var(--accent);
       outline-offset: 2px;
     }
@@ -46,110 +52,111 @@
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 10px;
-      padding: 12px 18px;
-      background: var(--surface);
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 20px;
+      background: rgba(19, 24, 34, 0.88);
+      backdrop-filter: blur(12px);
       border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 20;
     }
 
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      margin-right: auto;
-    }
-
+    .brand { display: flex; align-items: center; gap: 10px; }
     .brand-mark {
-      width: 34px;
-      height: 34px;
-      border-radius: 8px;
-      display: grid;
-      place-items: center;
-      background: linear-gradient(135deg, #0ea5e9, #6366f1);
-      font-weight: 800;
-      font-size: 13px;
-      color: #fff;
+      width: 38px; height: 38px; border-radius: 10px;
+      background: linear-gradient(135deg, #f59e0b, #d97706);
+      color: #0b0e14; font-weight: 800; font-size: 13px;
+      display: grid; place-items: center; letter-spacing: -0.02em;
+      box-shadow: 0 2px 10px rgba(245, 158, 11, 0.25);
     }
+    .brand h1 { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: -0.01em; }
+    .brand small { color: var(--muted); font-size: 12px; display: block; }
 
-    .brand h1 { margin: 0; font-size: 15px; font-weight: 700; }
-    .brand small { display: block; font-size: 11px; color: var(--muted); }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
-    .controls {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-    }
-
-    input[type="text"], select, button {
+    input[type="text"], input[type="password"], select {
       background: var(--bg);
-      border: 1px solid var(--border);
       color: var(--text);
+      border: 1px solid var(--border);
       border-radius: 8px;
-      padding: 7px 11px;
+      padding: 6px 10px;
       font-size: 13px;
       font-family: inherit;
     }
+    input.mono { font-family: var(--mono); font-size: 12px; }
 
     button {
       background: var(--surface-2);
-      cursor: pointer;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 13px;
       font-weight: 600;
-      transition: background 120ms ease, border-color 120ms ease, opacity 120ms ease;
+      font-family: inherit;
+      cursor: pointer;
+      transition: background 140ms var(--ease-out), border-color 140ms var(--ease-out), transform 100ms var(--ease-out);
+      white-space: nowrap;
     }
-
-    button:hover:not(:disabled) {
+    button:hover:not(:disabled) { background: var(--surface-3); border-color: var(--border-strong); }
+    button:active:not(:disabled) { transform: scale(0.97); }
+    button:disabled { opacity: 0.42; cursor: not-allowed; }
+    button.primary { background: var(--accent); color: #0b0e14; border-color: #d97706; }
+    button.primary:hover:not(:disabled) { background: #fbbf24; }
+    button.ai-btn {
+      background: rgba(96, 165, 250, 0.14);
+      border-color: rgba(96, 165, 250, 0.4);
+      color: #93c5fd;
+    }
+    button.ai-btn:hover:not(:disabled) { background: rgba(96, 165, 250, 0.24); }
+    button.sm { padding: 4px 8px; font-size: 12px; font-weight: 600; }
+    button.pill-btn.active {
+      background: var(--accent-soft);
       border-color: var(--accent);
-      background: #233044;
+      color: var(--accent);
     }
-
-    button.primary {
-      background: #0284c7;
-      border-color: #0ea5e9;
-      color: #fff;
-    }
-
-    button.primary:hover:not(:disabled) { background: #0369a1; }
-    button:disabled { opacity: 0.4; cursor: not-allowed; }
 
     .status-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 4px 10px;
-      border-radius: 999px;
       font-size: 12px;
       font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
       background: var(--surface-2);
       color: var(--muted);
+      border: 1px solid var(--border);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
     }
-
-    .status-pill.connected { background: var(--in-bg); color: var(--in-fg); }
-    .status-pill.error { background: var(--err-bg); color: var(--err-fg); }
+    .status-pill.connected { background: var(--ok-bg); color: var(--ok-fg); border-color: #1f6b5a; }
+    .status-pill.error { background: var(--err-bg); color: var(--err-fg); border-color: #7a2330; }
+    .status-pill.gamepad { background: var(--in-bg); color: var(--in-fg); border-color: #1f4f80; display: none; }
+    .status-pill.gamepad.show { display: inline-block; }
 
     main {
-      flex: 1;
-      display: grid;
-      grid-template-columns: minmax(340px, 480px) minmax(300px, 1fr);
-      gap: 16px;
-      padding: 16px 18px;
-      max-width: 1280px;
-      width: 100%;
+      width: min(1240px, 100%);
       margin: 0 auto;
+      padding: 18px 20px 28px;
+      display: grid;
+      grid-template-columns: minmax(340px, 460px) minmax(360px, 1fr);
+      gap: 18px;
+      flex: 1;
+      align-items: start;
     }
-
-    @media (max-width: 860px) {
-      main { grid-template-columns: 1fr; }
+    @media (max-width: 900px) {
+      main { grid-template-columns: 1fr; padding: 14px; }
     }
 
     .card {
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: var(--radius);
+      border-radius: 14px;
       padding: 16px;
       display: flex;
       flex-direction: column;
       gap: 14px;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.22);
     }
 
     .stats {
@@ -157,99 +164,136 @@
       grid-template-columns: repeat(5, 1fr);
       gap: 8px;
     }
-
     .stat {
       background: var(--bg);
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: 10px;
       padding: 8px 6px;
       text-align: center;
+      min-width: 0;
+    }
+    .stat .label {
+      font-size: 11px; color: var(--muted);
+      text-transform: uppercase; letter-spacing: 0.04em;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .stat .value {
+      font-size: 16px; font-weight: 700; margin-top: 2px;
+      font-family: var(--mono); font-variant-numeric: tabular-nums;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .stat .value.sm { font-size: 13px; }
+
+    .board-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted);
+      min-height: 24px;
+    }
+    .move-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 12px;
       font-variant-numeric: tabular-nums;
     }
 
-    .stat .label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
-    .stat .value { font-size: 17px; font-weight: 700; margin-top: 2px; }
-
-    .board-wrap {
-      position: relative;
-      background: #1a2332;
+    .board-wrap { position: relative; touch-action: none; user-select: none; }
+    .board {
+      background: #0f141d;
+      border: 1px solid var(--border);
       border-radius: 12px;
       padding: 10px;
-      aspect-ratio: 1 / 1;
-      width: 100%;
-    }
-
-    .board {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
-      grid-template-rows: repeat(4, 1fr);
       gap: 10px;
-      width: 100%;
-      height: 100%;
+      aspect-ratio: 1 / 1;
     }
-
     .tile {
+      border-radius: 9px;
       display: grid;
       place-items: center;
-      border-radius: 8px;
       font-weight: 800;
-      font-size: clamp(22px, 3.6vw, 34px);
+      font-size: clamp(20px, 4.4vw, 31px);
       font-variant-numeric: tabular-nums;
-      background: #233044;
-      color: transparent;
-      user-select: none;
-      transition: transform 110ms ease, background-color 110ms ease, color 110ms ease;
+      background: #1a2130;
+      color: var(--text);
+      border: 1px solid rgba(255,255,255,0.03);
+      position: relative;
+      transition: transform 120ms var(--ease-out), opacity 120ms var(--ease-out), background-color 140ms var(--ease-out);
     }
-
-    .tile.nonzero { color: #f8fafc; animation: pop 140ms ease; }
-    .tile[data-v="2"]    { background: #334155; color: #f1f5f9; }
-    .tile[data-v="4"]    { background: #475569; color: #f8fafc; }
-    .tile[data-v="8"]    { background: #ea580c; }
-    .tile[data-v="16"]   { background: #dc2626; }
-    .tile[data-v="32"]   { background: #e11d48; }
-    .tile[data-v="64"]   { background: #be123c; }
-    .tile[data-v="128"]  { background: #d97706; font-size: clamp(19px, 3vw, 28px); }
-    .tile[data-v="256"]  { background: #ca8a04; font-size: clamp(19px, 3vw, 28px); }
-    .tile[data-v="512"]  { background: #0d9488; font-size: clamp(19px, 3vw, 28px); }
-    .tile[data-v="1024"] { background: #0284c7; font-size: clamp(16px, 2.5vw, 24px); }
-    .tile[data-v="2048"] { background: #4f46e5; font-size: clamp(16px, 2.5vw, 24px); box-shadow: 0 0 18px rgba(99, 102, 241, 0.55); }
-    .tile.high           { background: #7c3aed; font-size: clamp(15px, 2.2vw, 22px); }
-
-    @keyframes pop {
-      0% { transform: scale(0.92); }
+    .tile.editable { cursor: pointer; }
+    .tile.editable:hover { border-color: var(--accent); transform: scale(1.03); }
+    .tile.spawned {
+      animation: tile-spawn 220ms var(--ease-out);
+      box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.72);
+    }
+    .tile.merged {
+      animation: tile-pop 190ms var(--ease-out);
+    }
+    @keyframes tile-spawn {
+      0%   { transform: scale(0.65); opacity: 0.4; }
+      100% { transform: scale(1); opacity: 1; }
+    }
+    @keyframes tile-pop {
+      0%   { transform: scale(1); }
+      50%  { transform: scale(1.1); }
       100% { transform: scale(1); }
     }
-
     @media (prefers-reduced-motion: reduce) {
-      .tile, button { transition: none; animation: none !important; }
+      .tile, button { transition: none !important; animation: none !important; }
     }
+
+    .tile[data-v="0"]    { color: transparent; }
+    .tile[data-v="2"]    { background: #263147; color: #e2e8f0; }
+    .tile[data-v="4"]    { background: #31415e; color: #f8fafc; }
+    .tile[data-v="8"]    { background: #92400e; color: #fff7ed; }
+    .tile[data-v="16"]   { background: #b45309; color: #fff7ed; }
+    .tile[data-v="32"]   { background: #c2410c; color: #fff7ed; }
+    .tile[data-v="64"]   { background: #b91c1c; color: #fef2f2; }
+    .tile[data-v="128"]  { background: #a16207; color: #fefce8; font-size: clamp(18px, 3.8vw, 26px); }
+    .tile[data-v="256"]  { background: #ca8a04; color: #fefce8; font-size: clamp(18px, 3.8vw, 26px); }
+    .tile[data-v="512"]  { background: #d97706; color: #fffbeb; font-size: clamp(18px, 3.8vw, 26px); }
+    .tile[data-v="1024"] { background: #0f766e; color: #f0fdfa; font-size: clamp(15px, 3.2vw, 22px); }
+    .tile[data-v="2048"] { background: #0d9488; color: #ffffff; font-size: clamp(15px, 3.2vw, 22px); box-shadow: 0 0 18px rgba(45, 212, 191, 0.35); }
+    .tile.high           { background: #7c3aed; color: #ffffff; font-size: clamp(14px, 2.9vw, 20px); }
 
     .overlay {
       position: absolute;
       inset: 0;
       border-radius: 12px;
-      background: rgba(12, 16, 23, 0.78);
+      background: rgba(11, 14, 20, 0.8);
+      backdrop-filter: blur(4px);
       display: none;
       flex-direction: column;
       align-items: center;
       justify-content: center;
       gap: 10px;
       text-align: center;
-      padding: 20px;
-      backdrop-filter: blur(2px);
+      padding: 16px;
     }
-
     .overlay.show { display: flex; }
-    .overlay h2 { margin: 0; font-size: 24px; }
+    .overlay h2 { margin: 0; font-size: 22px; }
+    .overlay-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
 
     .dpad {
       display: grid;
-      grid-template-columns: repeat(3, 68px);
-      grid-template-rows: repeat(2, 46px);
+      grid-template-columns: repeat(3, 1fr);
       gap: 8px;
-      justify-content: center;
+      max-width: 260px;
+      margin: 0 auto;
+      width: 100%;
     }
-
+    .dpad button { min-height: 38px; display: flex; align-items: center; justify-content: center; }
     .dpad button[data-dir="up"]    { grid-column: 2; grid-row: 1; }
     .dpad button[data-dir="left"]  { grid-column: 1; grid-row: 2; }
     .dpad button[data-dir="down"]  { grid-column: 2; grid-row: 2; }
@@ -257,69 +301,187 @@
 
     .hint { font-size: 12px; color: var(--muted); text-align: center; margin: 0; }
 
+    .replay-bar {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .replay-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .replay-bar input[type="range"] {
+      width: 100%;
+      accent-color: var(--accent);
+      margin: 0;
+    }
+    .replay-label { font-family: var(--mono); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+    .dir-stats {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+    }
+    .dir-stat {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 8px;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+    .dir-stat-head { display: flex; justify-content: space-between; color: var(--muted); font-family: var(--mono); }
+    .dir-stat-head strong { color: var(--text); }
+    .dir-bar-track {
+      height: 4px;
+      background: var(--surface-2);
+      border-radius: 99px;
+      margin-top: 5px;
+      overflow: hidden;
+    }
+    .dir-bar-fill {
+      height: 100%;
+      background: var(--accent);
+      border-radius: 99px;
+      transform-origin: left center;
+      transition: transform 180ms var(--ease-out);
+      transform: scaleX(0);
+    }
+
+    details.debug-drawer {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 10px;
+    }
+    details.debug-drawer summary {
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--muted);
+      letter-spacing: 0.03em;
+      list-style: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    details.debug-drawer summary::-webkit-details-marker { display: none; }
+    .debug-body {
+      margin-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .debug-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .debug-status { font-family: var(--mono); font-size: 11px; color: var(--muted); min-height: 16px; }
+    .debug-status.ok { color: var(--ok-fg); }
+    .debug-status.err { color: var(--err-fg); }
+
     .panel-title {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      font-size: 13px;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 12px;
       font-weight: 700;
       color: var(--muted);
       text-transform: uppercase;
       letter-spacing: 0.04em;
     }
+    .panel-actions { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+
+    .thought-timeline {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 10px;
+      min-height: 120px;
+      max-height: 220px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 13px;
+    }
+    .thought-timeline.empty {
+      color: var(--muted);
+      font-style: italic;
+      justify-content: center;
+      align-items: center;
+      text-align: center;
+    }
+    .thought-item {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: 8px;
+      padding: 7px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .thought-item-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      font-size: 11px;
+      color: var(--muted);
+      font-family: var(--mono);
+    }
+    .thought-seat { color: var(--accent); font-weight: 700; }
+    .thought-intent {
+      display: inline-block;
+      font-size: 11px;
+      font-family: var(--sans);
+      padding: 1px 7px;
+      border-radius: 5px;
+      background: var(--out-bg);
+      color: var(--out-fg);
+      border: 1px solid rgba(251, 191, 36, 0.25);
+      font-weight: 600;
+    }
+    .thought-text { color: var(--text); white-space: pre-wrap; word-break: break-word; font-size: 13px; }
 
     .events-box {
       background: var(--bg);
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: 10px;
       padding: 8px 10px;
-      min-height: 84px;
-      max-height: 150px;
+      min-height: 76px;
+      max-height: 120px;
       overflow-y: auto;
       display: flex;
       flex-direction: column;
-      gap: 6px;
-      font-size: 13px;
+      gap: 5px;
+      font-size: 12px;
     }
-
     .event-item { color: var(--text); }
-    .event-item .seq { font-family: var(--mono); color: var(--accent); font-size: 11px; margin-right: 6px; }
-
-    .thought-box {
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 8px 10px;
-      min-height: 44px;
-      max-height: 110px;
-      overflow-y: auto;
-      font-size: 13px;
-      color: var(--text);
-      white-space: pre-wrap;
-      word-break: break-word;
-    }
-    .thought-box.empty { color: var(--muted); font-style: italic; }
-    .thought-entry { margin: 0; }
-    .thought-entry + .thought-entry { margin-top: 4px; }
-    .thought-seat { font-family: var(--mono); color: var(--accent); font-size: 11px; margin-right: 6px; }
-    .thought-intent { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--out-bg); color: var(--out-fg); margin-right: 6px; font-weight: 600; }
+    .event-item .seq { font-family: var(--mono); color: var(--accent); font-size: 11px; margin-right: 6px; font-variant-numeric: tabular-nums; }
 
     .wire-log {
       background: var(--bg);
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: 10px;
       padding: 8px;
       flex: 1;
-      min-height: 280px;
-      max-height: 480px;
+      min-height: 220px;
+      max-height: 360px;
       overflow-y: auto;
       font-family: var(--mono);
-      font-size: 12px;
+      font-size: 11px;
       display: flex;
       flex-direction: column;
       gap: 6px;
     }
-
     .log-entry {
       border-radius: 6px;
       padding: 6px 8px;
@@ -327,29 +489,74 @@
       border-left: 3px solid var(--border);
       word-break: break-word;
     }
-
     .log-entry.in  { border-left-color: var(--in-fg); }
     .log-entry.out { border-left-color: var(--out-fg); }
     .log-entry.err { border-left-color: var(--err-fg); }
-
-    .log-head {
-      display: flex;
-      gap: 8px;
-      align-items: center;
-      margin-bottom: 3px;
-      font-weight: 700;
-      font-size: 11px;
-    }
-
-    .badge {
-      padding: 1px 6px;
-      border-radius: 4px;
-      font-size: 10px;
-    }
+    .log-head { display: flex; gap: 8px; align-items: center; margin-bottom: 2px; font-weight: 700; font-size: 10px; }
+    .badge { padding: 1px 6px; border-radius: 4px; font-size: 10px; }
     .badge.in  { background: var(--in-bg); color: var(--in-fg); }
     .badge.out { background: var(--out-bg); color: var(--out-fg); }
     .badge.err { background: var(--err-bg); color: var(--err-fg); }
     .log-body { margin: 0; white-space: pre-wrap; color: #cbd5e1; font-size: 11px; }
+
+    /* Accessible Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(5, 8, 13, 0.76);
+      backdrop-filter: blur(4px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 50;
+    }
+    .modal-backdrop.show { display: flex; }
+    .modal {
+      width: min(640px, 100%);
+      max-height: 90vh;
+      overflow-y: auto;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+    }
+    .modal-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+    .modal-head h2 { margin: 0; font-size: 17px; }
+    .snippet-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .snippet-head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted); font-weight: 600; }
+    .snippet-code {
+      margin: 0;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: #dbeafe;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+
+    .summary-metrics {
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted);
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+    }
+    .summary-metrics strong { color: var(--text); }
   </style>
 </head>
 <body>
@@ -358,80 +565,351 @@
       <div class="brand-mark">2048</div>
       <div>
         <h1>GameJack v1.0 — 2048</h1>
-        <small>WS control plane + live protocol inspector</small>
+        <small id="brandSub">WS 控制面 + 推理围观 + 协议检查器</small>
       </div>
     </div>
     <div class="controls">
-      <input id="wsUri" type="text" value="ws://127.0.0.1:8765" size="22" aria-label="WebSocket URI">
+      <input id="wsUri" class="mono" type="text" value="ws://127.0.0.1:8765" size="21" aria-label="WebSocket URI">
       <select id="modeSelect" aria-label="Connection mode">
-        <option value="player">Play</option>
-        <option value="spectator">Spectate (public)</option>
+        <option value="player" id="optPlayer">游玩 (Player)</option>
+        <option value="spectator" id="optSpectator">围观 (Public)</option>
       </select>
-      <button id="connectBtn" class="primary">Connect</button>
-      <button id="syncBtn" disabled>Sync</button>
-      <button id="resetBtn" disabled>Reset</button>
-      <span id="statusPill" class="status-pill">Disconnected</span>
+      <button id="connectBtn" class="primary">连接</button>
+      <button id="syncBtn" disabled>同步</button>
+      <button id="resetBtn" disabled>重开</button>
+      <button id="aiBtn" class="ai-btn">接入 AI</button>
+      <button id="langBtn" class="sm" aria-label="Toggle language">EN</button>
+      <span id="gamepadPill" class="status-pill gamepad">手柄已连接</span>
+      <span id="statusPill" class="status-pill">未连接</span>
     </div>
   </header>
 
   <main>
     <section class="card">
       <div class="stats">
-        <div class="stat"><div class="label">Score</div><div id="stScore" class="value">0</div></div>
-        <div class="stat"><div class="label">Best</div><div id="stBest" class="value">0</div></div>
-        <div class="stat"><div class="label">Moves</div><div id="stMoves" class="value">0</div></div>
-        <div class="stat"><div class="label">Seq</div><div id="stSeq" class="value">0</div></div>
-        <div class="stat"><div class="label">Phase</div><div id="stPhase" class="value" style="font-size:13px">idle</div></div>
+        <div class="stat"><div class="label" id="lblScore">得分</div><div id="stScore" class="value">0</div></div>
+        <div class="stat"><div class="label" id="lblBest">最高块</div><div id="stBest" class="value">0</div></div>
+        <div class="stat"><div class="label" id="lblMoves">步数</div><div id="stMoves" class="value">0</div></div>
+        <div class="stat"><div class="label" id="lblSeq">帧号</div><div id="stSeq" class="value">0</div></div>
+        <div class="stat"><div class="label" id="lblPhase">状态</div><div id="stPhase" class="value sm">idle</div></div>
       </div>
 
-      <div class="board-wrap">
+      <div class="board-meta">
+        <span id="lastMoveWrap"><span id="lblLastMove">上一步</span>：<span id="lastMoveBadge" class="move-badge">—</span></span>
+        <span id="recordWrap"><span id="lblRecord">本地纪录</span>：<strong id="stRecord" style="font-family:var(--mono);color:var(--accent)">0</strong></span>
+      </div>
+
+      <div class="board-wrap" id="boardWrap">
         <div id="board" class="board" aria-label="2048 game board"></div>
         <div id="overlay" class="overlay">
-          <h2 id="overlayTitle">Game Over</h2>
+          <h2 id="overlayTitle">游戏结束</h2>
           <p id="overlayText" class="hint"></p>
-          <button id="overlayResetBtn" class="primary">Play Again</button>
+          <div class="overlay-actions">
+            <button id="overlayResetBtn" class="primary">再来一局</button>
+            <button id="overlayReplayBtn">查看回放</button>
+          </div>
         </div>
       </div>
 
       <div class="dpad" role="group" aria-label="Move controls">
-        <button data-dir="up" disabled>↑ Up</button>
-        <button data-dir="left" disabled>← Left</button>
-        <button data-dir="down" disabled>↓ Down</button>
-        <button data-dir="right" disabled>→ Right</button>
+        <button data-dir="up" id="btnUp" disabled>↑ 上</button>
+        <button data-dir="left" id="btnLeft" disabled>← 左</button>
+        <button data-dir="down" id="btnDown" disabled>↓ 下</button>
+        <button data-dir="right" id="btnRight" disabled>→ 右</button>
       </div>
-      <p class="hint">Use Arrow keys / WASD or buttons. Controls reflect <code>frame.actions</code> strictly.</p>
+      <p class="hint" id="controlHint">支持方向键 / WASD / 触屏滑动 / 手柄；按钮严格跟随 <code>frame.actions</code>。</p>
+
+      <div class="summary-metrics">
+        <span><span id="lblEmpty">空格</span>: <strong id="stEmpty">16</strong></span>
+        <span><span id="lblAvg">均分/步</span>: <strong id="stAvg">0.0</strong></span>
+        <span><span id="lblGoal">目标</span>: <strong id="stGoal">2048</strong></span>
+        <button id="fetchStatsBtn" class="sm">/query/stats</button>
+      </div>
+      <div class="dir-stats">
+        <div class="dir-stat"><div class="dir-stat-head"><span>↑</span><strong id="dcUp">0</strong></div><div class="dir-bar-track"><div id="dbUp" class="dir-bar-fill"></div></div></div>
+        <div class="dir-stat"><div class="dir-stat-head"><span>↓</span><strong id="dcDown">0</strong></div><div class="dir-bar-track"><div id="dbDown" class="dir-bar-fill"></div></div></div>
+        <div class="dir-stat"><div class="dir-stat-head"><span>←</span><strong id="dcLeft">0</strong></div><div class="dir-bar-track"><div id="dbLeft" class="dir-bar-fill"></div></div></div>
+        <div class="dir-stat"><div class="dir-stat-head"><span>→</span><strong id="dcRight">0</strong></div><div class="dir-bar-track"><div id="dbRight" class="dir-bar-fill"></div></div></div>
+      </div>
+
+      <div class="replay-bar">
+        <div class="replay-row">
+          <strong style="font-size:12px;color:var(--muted)" id="lblReplay">回放播放器</strong>
+          <span class="replay-label" id="replayCounter">0 / 0</span>
+        </div>
+        <input id="replaySlider" type="range" min="0" max="0" value="0" disabled aria-label="Replay step">
+        <div class="replay-row">
+          <div style="display:flex;gap:4px">
+            <button id="rpPrev" class="sm" disabled>⏮</button>
+            <button id="rpPlay" class="sm" disabled>▶</button>
+            <button id="rpNext" class="sm" disabled>⏭</button>
+            <select id="rpSpeed" style="padding:3px 6px;font-size:12px" aria-label="Replay speed">
+              <option value="600">1x</option>
+              <option value="300">2x</option>
+              <option value="140">4x</option>
+            </select>
+          </div>
+          <div style="display:flex;gap:4px">
+            <button id="rpFetchBtn" class="sm">拉取 /replay</button>
+            <button id="rpExitBtn" class="sm" style="display:none">回到实时</button>
+          </div>
+        </div>
+      </div>
+
+      <details class="debug-drawer" id="debugDrawer">
+        <summary><span id="lblDebug">调试面板 (POST /debug/state)</span><span>▾</span></summary>
+        <div class="debug-body">
+          <div class="debug-row">
+            <input id="debugToken" class="mono" type="password" placeholder="debug_token" style="flex:1;min-width:140px" aria-label="Debug token">
+            <select id="debugGoal" aria-label="Debug goal">
+              <option value="512">512</option>
+              <option value="2048" selected>2048</option>
+              <option value="4096">4096</option>
+            </select>
+            <button id="debugGoalBtn" class="sm">设目标</button>
+          </div>
+          <div class="debug-row">
+            <button id="presetWinBtn" class="sm">1024+1024 冲刺</button>
+            <button id="presetDeadBtn" class="sm">绝境残局</button>
+            <button id="presetFreshBtn" class="sm">双格开局</button>
+            <button id="editTileBtn" class="sm pill-btn">点格子改数</button>
+          </div>
+          <div id="debugStatus" class="debug-status"></div>
+        </div>
+      </details>
     </section>
 
     <section class="card">
-      <div class="panel-title"><span>AI Thought</span><span id="thoughtHint">spectator</span></div>
-      <div id="thoughtBox" class="thought-box empty">No thought yet.</div>
+      <div class="panel-title">
+        <span id="lblThoughtPanel">AI 思考时间线</span>
+        <div class="panel-actions">
+          <span id="thoughtCount" style="font-family:var(--mono);font-size:11px">0</span>
+          <button id="clearThoughtBtn" class="sm">清空</button>
+        </div>
+      </div>
+      <div id="thoughtBox" class="thought-timeline empty">暂无推理记录。</div>
 
-      <div class="panel-title"><span>Events</span><span id="seatLabel"></span></div>
+      <div class="panel-title">
+        <span id="lblEvents">事件流</span>
+        <span id="seatLabel" style="font-family:var(--mono);font-size:11px;color:var(--accent)"></span>
+      </div>
       <div id="eventsBox" class="events-box"></div>
 
       <div class="panel-title">
-        <span>Wire Log (v1.0)</span>
-        <button id="clearLogBtn" style="padding:3px 8px;font-size:11px">Clear</button>
+        <span id="lblWire">协议日志 (v1.0)</span>
+        <div class="panel-actions">
+          <button class="sm pill-btn active" data-filter="all" id="fltAll">全部</button>
+          <button class="sm pill-btn" data-filter="frame" id="fltFrame">frame</button>
+          <button class="sm pill-btn" data-filter="ack" id="fltAck">ack</button>
+          <button class="sm pill-btn" data-filter="error" id="fltErr">error</button>
+          <button id="pauseLogBtn" class="sm">暂停</button>
+          <button id="exportLogBtn" class="sm">导出</button>
+          <button id="clearLogBtn" class="sm">清空</button>
+        </div>
       </div>
       <div id="wireLog" class="wire-log"></div>
     </section>
   </main>
 
+  <div id="aiModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="aiModalTitle">
+    <div class="modal">
+      <div class="modal-head">
+        <h2 id="aiModalTitle">接入 AI Agent (MCP)</h2>
+        <button id="closeAiModal" class="sm" aria-label="Close">✕</button>
+      </div>
+      <p class="hint" style="text-align:left" id="aiModalDesc">
+        让 AI 通过 MCP 控制 2048，并在此页选择「围观 (Public)」即可实时看到棋盘与 <code>intent + thought</code> 推理时间线。
+      </p>
+
+      <div class="snippet-box">
+        <div class="snippet-head">
+          <span id="snip1Title">1. 一键启动 MCP 桥（自动持久化重连令牌）</span>
+          <button class="sm" data-copy="snipMcpCmd">复制</button>
+        </div>
+        <pre id="snipMcpCmd" class="snippet-code"></pre>
+      </div>
+
+      <div class="snippet-box">
+        <div class="snippet-head">
+          <span id="snip2Title">2. MCP 客户端配置 JSON（Antigravity / Cursor / Claude Desktop）</span>
+          <button class="sm" data-copy="snipMcpJson">复制</button>
+        </div>
+        <pre id="snipMcpJson" class="snippet-code"></pre>
+      </div>
+
+      <div class="snippet-box">
+        <div class="snippet-head">
+          <span id="snip3Title">3. 黑盒一致性自检（可选）</span>
+          <button class="sm" data-copy="snipCheckCmd">复制</button>
+        </div>
+        <pre id="snipCheckCmd" class="snippet-code"></pre>
+      </div>
+
+      <p class="hint" style="text-align:left" id="aiModalTip">
+        提示：将 <code>--thought-mode</code> 改为 <code>required</code> 可强制 AI 每步输出推理；改为 <code>off</code> 可隐藏思考省 Token。
+      </p>
+    </div>
+  </div>
+
   <script>
     (() => {
       const $ = (id) => document.getElementById(id);
+
+      const I18N = {
+        zh: {
+          brandSub: "WS 控制面 + 推理围观 + 协议检查器",
+          optPlayer: "游玩 (Player)",
+          optSpectator: "围观 (Public)",
+          connect: "连接",
+          disconnect: "断开",
+          sync: "同步",
+          reset: "重开",
+          aiBtn: "接入 AI",
+          langToggle: "EN",
+          gamepadOn: "手柄已连接",
+          disconnected: "未连接",
+          connecting: "连接中…",
+          handshaking: "握手中…",
+          connected: "已连接",
+          reconnecting: "重连中…",
+          connError: "连接错误",
+          score: "得分",
+          best: "最高块",
+          moves: "步数",
+          seq: "帧号",
+          phase: "状态",
+          lastMove: "上一步",
+          record: "本地纪录",
+          up: "↑ 上",
+          left: "← 左",
+          down: "↓ 下",
+          right: "→ 右",
+          controlHint: "支持方向键 / WASD / 触屏滑动 / 手柄；按钮严格跟随 frame.actions。",
+          empty: "空格",
+          avg: "均分/步",
+          goal: "目标",
+          replay: "回放播放器",
+          fetchReplay: "拉取 /replay",
+          exitReplay: "回到实时",
+          debug: "调试面板 (POST /debug/state)",
+          setGoal: "设目标",
+          presetWin: "1024+1024 冲刺",
+          presetDead: "绝境残局",
+          presetFresh: "双格开局",
+          editTile: "点格子改数",
+          thoughtPanel: "AI 思考时间线",
+          clear: "清空",
+          noThought: "暂无推理记录。",
+          thoughtHidden: "玩家视角（按协议不展示思考）。",
+          events: "事件流",
+          wire: "协议日志 (v1.0)",
+          all: "全部",
+          pause: "暂停",
+          resume: "继续",
+          export: "导出",
+          gameOver: "游戏结束",
+          youWin: (g) => `达成 ${g}！`,
+          finalStats: (s, m) => `最终得分：${s} · 总步数：${m}`,
+          playAgain: "再来一局",
+          viewReplay: "查看回放",
+          aiTitle: "接入 AI Agent (MCP)",
+          aiDesc: "让 AI 通过 MCP 控制 2048，并在此页选择「围观 (Public)」即可实时看到棋盘与 intent + thought 推理时间线。",
+          snip1: "1. 一键启动 MCP 桥（自动持久化重连令牌）",
+          snip2: "2. MCP 客户端配置 JSON（Antigravity / Cursor / Claude Desktop）",
+          snip3: "3. 黑盒一致性自检（可选）",
+          aiTip: "提示：将 --thought-mode 改为 required 可强制 AI 每步输出推理；改为 off 可隐藏思考省 Token。",
+          copy: "复制",
+          copied: "已复制",
+          noToken: "无 debug_token",
+          dirNames: { up: "↑ 上", down: "↓ 下", left: "← 左", right: "→ 右" },
+        },
+        en: {
+          brandSub: "WS control plane + live thoughts + protocol inspector",
+          optPlayer: "Play (Player)",
+          optSpectator: "Spectate (Public)",
+          connect: "Connect",
+          disconnect: "Disconnect",
+          sync: "Sync",
+          reset: "Reset",
+          aiBtn: "Connect AI",
+          langToggle: "中文",
+          gamepadOn: "Gamepad Ready",
+          disconnected: "Disconnected",
+          connecting: "Connecting…",
+          handshaking: "Handshaking…",
+          connected: "Connected",
+          reconnecting: "Reconnecting…",
+          connError: "Connection error",
+          score: "Score",
+          best: "Best",
+          moves: "Moves",
+          seq: "Seq",
+          phase: "Phase",
+          lastMove: "Last",
+          record: "Local Best",
+          up: "↑ Up",
+          left: "← Left",
+          down: "↓ Down",
+          right: "→ Right",
+          controlHint: "Arrow keys / WASD / Swipe / Gamepad. Buttons mirror frame.actions strictly.",
+          empty: "Empty",
+          avg: "Avg/Move",
+          goal: "Goal",
+          replay: "Replay Player",
+          fetchReplay: "Fetch /replay",
+          exitReplay: "Back to Live",
+          debug: "Debug Panel (POST /debug/state)",
+          setGoal: "Set Goal",
+          presetWin: "1024+1024 Win",
+          presetDead: "Deadlock",
+          presetFresh: "2-Tile Start",
+          editTile: "Edit Tiles",
+          thoughtPanel: "AI Thought Timeline",
+          clear: "Clear",
+          noThought: "No thoughts recorded yet.",
+          thoughtHidden: "Player view (thoughts hidden by protocol).",
+          events: "Events",
+          wire: "Wire Log (v1.0)",
+          all: "All",
+          pause: "Pause",
+          resume: "Resume",
+          export: "Export",
+          gameOver: "Game Over",
+          youWin: (g) => `Reached ${g}!`,
+          finalStats: (s, m) => `Final Score: ${s} · Moves: ${m}`,
+          playAgain: "Play Again",
+          viewReplay: "View Replay",
+          aiTitle: "Connect AI Agent (MCP)",
+          aiDesc: "Drive 2048 via MCP and switch this page to Spectate (Public) to watch live intent + thought updates.",
+          snip1: "1. Start MCP bridge (persists reconnect token)",
+          snip2: "2. MCP client config JSON (Antigravity / Cursor / Claude Desktop)",
+          snip3: "3. Black-box conformance check (optional)",
+          aiTip: "Tip: use --thought-mode required to force reasoning every move, or off to save tokens.",
+          copy: "Copy",
+          copied: "Copied",
+          noToken: "Missing debug_token",
+          dirNames: { up: "↑ Up", down: "↓ Down", left: "← Left", right: "→ Right" },
+        },
+      };
+
+      let lang = localStorage.getItem("gj2048_lang") === "en" ? "en" : "zh";
+      let localBest = Number(localStorage.getItem("gj2048_best") || "0") || 0;
+      $("stRecord").textContent = String(localBest);
+
       const boardEl = $("board");
       const tiles = [];
       for (let i = 0; i < 16; i++) {
         const cell = document.createElement("div");
         cell.className = "tile";
         cell.setAttribute("data-v", "0");
+        cell.addEventListener("click", () => handleTileClick(Math.floor(i / 4), i % 4));
         boardEl.appendChild(cell);
         tiles.push(cell);
       }
 
       let ws = null;
       let role = "player";
+      let playerToken = null;
       let currentSeq = 0;
       let legalActions = new Set();
       let actionCounter = 0;
@@ -439,6 +917,90 @@
       let userDisconnected = false;
       let fatalError = false;
       let reconnectTimer = null;
+      let currentStatusKey = "disconnected";
+      let currentStatusCls = "";
+
+      let lastBoard = Array.from({ length: 4 }, () => [0, 0, 0, 0]);
+      let lastGoal = 2048;
+      let editTilesMode = false;
+
+      let thoughtHistory = [];
+      let lastThoughtSig = "";
+      let frameHistory = [];
+      let replayMode = false;
+      let replayIndex = 0;
+      let replayTimer = null;
+
+      let wireEntries = [];
+      let logFilter = "all";
+      let logPaused = false;
+
+      function tr() { return I18N[lang]; }
+
+      function setStatus(keyOrText, cls = "", isRaw = false) {
+        currentStatusKey = isRaw ? null : keyOrText;
+        currentStatusCls = cls;
+        const pill = $("statusPill");
+        pill.textContent = isRaw ? keyOrText : (tr()[keyOrText] || keyOrText);
+        pill.className = "status-pill" + (cls ? " " + cls : "");
+      }
+
+      function applyLanguage() {
+        const t = tr();
+        document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+        $("brandSub").textContent = t.brandSub;
+        $("optPlayer").textContent = t.optPlayer;
+        $("optSpectator").textContent = t.optSpectator;
+        $("connectBtn").textContent = (ws || reconnectTimer !== null) ? t.disconnect : t.connect;
+        $("syncBtn").textContent = t.sync;
+        $("resetBtn").textContent = t.reset;
+        $("aiBtn").textContent = t.aiBtn;
+        $("langBtn").textContent = t.langToggle;
+        $("gamepadPill").textContent = t.gamepadOn;
+        if (currentStatusKey) setStatus(currentStatusKey, currentStatusCls);
+        $("lblScore").textContent = t.score;
+        $("lblBest").textContent = t.best;
+        $("lblMoves").textContent = t.moves;
+        $("lblSeq").textContent = t.seq;
+        $("lblPhase").textContent = t.phase;
+        $("lblLastMove").textContent = t.lastMove;
+        $("lblRecord").textContent = t.record;
+        $("btnUp").textContent = t.up;
+        $("btnLeft").textContent = t.left;
+        $("btnDown").textContent = t.down;
+        $("btnRight").textContent = t.right;
+        $("controlHint").textContent = t.controlHint;
+        $("lblEmpty").textContent = t.empty;
+        $("lblAvg").textContent = t.avg;
+        $("lblGoal").textContent = t.goal;
+        $("lblReplay").textContent = t.replay;
+        $("rpFetchBtn").textContent = t.fetchReplay;
+        $("rpExitBtn").textContent = t.exitReplay;
+        $("lblDebug").textContent = t.debug;
+        $("debugGoalBtn").textContent = t.setGoal;
+        $("presetWinBtn").textContent = t.presetWin;
+        $("presetDeadBtn").textContent = t.presetDead;
+        $("presetFreshBtn").textContent = t.presetFresh;
+        $("editTileBtn").textContent = t.editTile;
+        $("lblThoughtPanel").textContent = t.thoughtPanel;
+        $("clearThoughtBtn").textContent = t.clear;
+        $("lblEvents").textContent = t.events;
+        $("lblWire").textContent = t.wire;
+        $("fltAll").textContent = t.all;
+        $("pauseLogBtn").textContent = logPaused ? t.resume : t.pause;
+        $("exportLogBtn").textContent = t.export;
+        $("clearLogBtn").textContent = t.clear;
+        $("overlayResetBtn").textContent = t.playAgain;
+        $("overlayReplayBtn").textContent = t.viewReplay;
+        $("aiModalTitle").textContent = t.aiTitle;
+        $("aiModalDesc").textContent = t.aiDesc;
+        $("snip1Title").textContent = t.snip1;
+        $("snip2Title").textContent = t.snip2;
+        $("snip3Title").textContent = t.snip3;
+        $("aiModalTip").textContent = t.aiTip;
+        document.querySelectorAll("[data-copy]").forEach((b) => { b.textContent = t.copy; });
+        renderThoughtTimeline();
+      }
 
       function clearReconnectTimer() {
         if (reconnectTimer !== null) {
@@ -447,32 +1009,68 @@
         }
       }
 
-      function setStatus(text, cls = "") {
-        const pill = $("statusPill");
-        pill.textContent = text;
-        pill.className = "status-pill" + (cls ? " " + cls : "");
+      function stopReplayTimer() {
+        if (replayTimer !== null) {
+          clearInterval(replayTimer);
+          replayTimer = null;
+        }
+        $("rpPlay").textContent = "▶";
+      }
+
+      function updateAiSnippets() {
+        const uri = $("wsUri").value.trim() || "ws://127.0.0.1:8765";
+        $("snipMcpCmd").textContent = `gj mcp --uri ${uri} --thought-mode required`;
+        $("snipMcpJson").textContent = JSON.stringify({
+          mcpServers: {
+            gamejack: {
+              command: "gj",
+              args: ["mcp", "--uri", uri, "--thought-mode", "auto"],
+            },
+          },
+        }, null, 2);
+        $("snipCheckCmd").textContent = `gj check ${uri} --players 1`;
       }
 
       function appendLog(dir, msgObj) {
-        const box = $("wireLog");
         const isErr = msgObj.type === "error" || (msgObj.type === "ack" && msgObj.ok === false);
-        const cls = isErr ? "err" : dir;
-        const entry = document.createElement("div");
-        entry.className = "log-entry " + cls;
-        const head = document.createElement("div");
-        head.className = "log-head";
-        const badge = document.createElement("span");
-        badge.className = "badge " + cls;
-        badge.textContent = dir === "out" ? "TX" : "RX";
-        const kind = document.createElement("span");
-        kind.textContent = msgObj.type || "msg";
-        head.append(badge, kind);
-        const body = document.createElement("pre");
-        body.className = "log-body";
-        body.textContent = JSON.stringify(msgObj);
-        entry.append(head, body);
-        box.prepend(entry);
-        while (box.children.length > 80) box.removeChild(box.lastChild);
+        const kind = isErr ? "error" : (msgObj.type || "msg");
+        const rec = { ts: new Date().toISOString(), dir, kind, isErr, msg: msgObj };
+        wireEntries.unshift(rec);
+        if (wireEntries.length > 300) wireEntries.pop();
+        if (!logPaused) renderWireLog();
+      }
+
+      function matchesLogFilter(rec) {
+        if (logFilter === "all") return true;
+        if (logFilter === "error") return rec.isErr;
+        return rec.msg.type === logFilter;
+      }
+
+      function renderWireLog() {
+        const box = $("wireLog");
+        box.textContent = "";
+        let shown = 0;
+        for (const rec of wireEntries) {
+          if (!matchesLogFilter(rec)) continue;
+          if (shown >= 80) break;
+          shown += 1;
+          const cls = rec.isErr ? "err" : rec.dir;
+          const entry = document.createElement("div");
+          entry.className = "log-entry " + cls;
+          const head = document.createElement("div");
+          head.className = "log-head";
+          const badge = document.createElement("span");
+          badge.className = "badge " + cls;
+          badge.textContent = rec.dir === "out" ? "TX" : "RX";
+          const kind = document.createElement("span");
+          kind.textContent = rec.msg.type || "msg";
+          head.append(badge, kind);
+          const body = document.createElement("pre");
+          body.className = "log-body";
+          body.textContent = JSON.stringify(rec.msg);
+          entry.append(head, body);
+          box.appendChild(entry);
+        }
       }
 
       function appendEvent(seq, ev) {
@@ -484,88 +1082,248 @@
         s.textContent = "#" + seq;
         item.append(s, document.createTextNode(ev.text || ""));
         box.prepend(item);
-        while (box.children.length > 30) box.removeChild(box.lastChild);
+        while (box.children.length > 40) box.removeChild(box.lastChild);
+      }
+
+      function renderThoughtTimeline() {
+        const box = $("thoughtBox");
+        box.textContent = "";
+        $("thoughtCount").textContent = String(thoughtHistory.length);
+        if (thoughtHistory.length === 0) {
+          box.className = "thought-timeline empty";
+          box.textContent = role === "player" && ws ? tr().thoughtHidden : tr().noThought;
+          return;
+        }
+        box.className = "thought-timeline";
+        for (const entry of thoughtHistory) {
+          const card = document.createElement("div");
+          card.className = "thought-item";
+          const head = document.createElement("div");
+          head.className = "thought-item-head";
+          const seqEl = document.createElement("span");
+          seqEl.textContent = "#" + entry.seq;
+          const seatEl = document.createElement("span");
+          seatEl.className = "thought-seat";
+          seatEl.textContent = entry.seat;
+          head.append(seqEl, seatEl);
+          if (entry.move) {
+            const mv = document.createElement("span");
+            mv.textContent = tr().dirNames[entry.move] || entry.move;
+            head.append(mv);
+          }
+          if (entry.intent) {
+            const badge = document.createElement("span");
+            badge.className = "thought-intent";
+            badge.textContent = entry.intent;
+            head.append(badge);
+          }
+          card.append(head);
+          if (entry.thought) {
+            const body = document.createElement("div");
+            body.className = "thought-text";
+            body.textContent = entry.thought;
+            card.append(body);
+          }
+          box.appendChild(card);
+        }
+      }
+
+      function recordThoughts(seq, move, thoughts, intents) {
+        const tMap = thoughts && typeof thoughts === "object" ? thoughts : {};
+        const iMap = intents && typeof intents === "object" ? intents : {};
+        const seats = Array.from(new Set([...Object.keys(iMap), ...Object.keys(tMap)]));
+        if (seats.length === 0) return;
+        const sig = JSON.stringify([seq, iMap, tMap]);
+        if (sig === lastThoughtSig) return;
+        lastThoughtSig = sig;
+        for (const seat of seats) {
+          const intent = typeof iMap[seat] === "string" ? iMap[seat].trim() : "";
+          const thought = typeof tMap[seat] === "string" ? tMap[seat].trim() : "";
+          if (!intent && !thought) continue;
+          thoughtHistory.unshift({ seq, seat, move: move || "", intent, thought });
+        }
+        if (thoughtHistory.length > 60) thoughtHistory.length = 60;
+        renderThoughtTimeline();
       }
 
       function updateButtons() {
+        const canAct = Boolean(ws && role === "player" && !replayMode);
         document.querySelectorAll(".dpad button").forEach((btn) => {
           const d = btn.getAttribute("data-dir");
-          btn.disabled = !ws || role !== "player" || !legalActions.has(d);
+          btn.disabled = !canAct || !legalActions.has(d);
         });
-        $("syncBtn").disabled = !ws || role !== "player";
+        // Spectator read-only sync is enabled in GameJack v1.0.
+        $("syncBtn").disabled = !ws;
         $("resetBtn").disabled = !ws || role !== "player" || !canReset;
         $("overlayResetBtn").disabled = !ws || role !== "player" || !canReset;
+        tiles.forEach((el) => el.classList.toggle("editable", editTilesMode));
       }
 
-      function renderThoughts(thoughts, intents) {
-        const box = $("thoughtBox");
-        box.textContent = "";
-        const tMap = thoughts && typeof thoughts === "object" ? thoughts : {};
-        const iMap = intents && typeof intents === "object" ? intents : {};
-        const seats = Array.from(new Set([...Object.keys(iMap), ...Object.keys(tMap)]))
-          .filter((seat) => (typeof iMap[seat] === "string" && iMap[seat].trim()) || (typeof tMap[seat] === "string" && tMap[seat].trim()));
-        if (seats.length === 0) {
-          box.className = "thought-box empty";
-          box.textContent = role === "spectator" ? "Waiting for agent thought…" : "Player view (thoughts hidden).";
-          return;
-        }
-        box.className = "thought-box";
-        for (const seat of seats) {
-          const line = document.createElement("div");
-          line.className = "thought-entry";
-          const s = document.createElement("span");
-          s.className = "thought-seat";
-          s.textContent = seat + ":";
-          line.append(s);
-          const intentText = typeof iMap[seat] === "string" ? iMap[seat].trim() : "";
-          if (intentText) {
-            const badge = document.createElement("span");
-            badge.className = "thought-intent";
-            badge.textContent = intentText;
-            line.append(badge);
-          }
-          const thoughtText = typeof tMap[seat] === "string" ? tMap[seat] : "";
-          if (thoughtText.trim()) {
-            line.append(document.createTextNode(thoughtText));
-          }
-          box.appendChild(line);
-        }
+      function updateDirStats(counts) {
+        const c = counts || {};
+        const vals = { up: c.up || 0, down: c.down || 0, left: c.left || 0, right: c.right || 0 };
+        const maxV = Math.max(1, vals.up, vals.down, vals.left, vals.right);
+        $("dcUp").textContent = String(vals.up);
+        $("dcDown").textContent = String(vals.down);
+        $("dcLeft").textContent = String(vals.left);
+        $("dcRight").textContent = String(vals.right);
+        $("dbUp").style.transform = `scaleX(${vals.up / maxV})`;
+        $("dbDown").style.transform = `scaleX(${vals.down / maxV})`;
+        $("dbLeft").style.transform = `scaleX(${vals.left / maxV})`;
+        $("dbRight").style.transform = `scaleX(${vals.right / maxV})`;
       }
 
-      function renderFrame(frame) {
-        currentSeq = frame.seq ?? 0;
-        const st = frame.state || {};
-        const phase = frame.phase || "playing";
-        const board = Array.isArray(st.board) ? st.board : [];
-
+      function renderBoard(board, prevBoard, spawnInfo, animate = true) {
+        const sr = Array.isArray(spawnInfo) ? spawnInfo[0] : -1;
+        const sc = Array.isArray(spawnInfo) ? spawnInfo[1] : -1;
         for (let r = 0; r < 4; r++) {
           for (let c = 0; c < 4; c++) {
             const v = (board[r] && board[r][c]) || 0;
+            const prev = (prevBoard && prevBoard[r] && prevBoard[r][c]) || 0;
             const el = tiles[r * 4 + c];
             el.setAttribute("data-v", String(v));
-            el.className = "tile" + (v > 0 ? " nonzero" : "") + (v > 2048 ? " high" : "");
+            let cls = "tile";
+            if (v > 2048) cls += " high";
+            if (editTilesMode) cls += " editable";
+            if (animate && v > 0) {
+              if (r === sr && c === sc) cls += " spawned";
+              else if (prev > 0 && v > prev) cls += " merged";
+            }
+            el.className = cls;
             el.textContent = v > 0 ? String(v) : "";
           }
         }
+      }
 
-        $("stScore").textContent = String(st.score ?? 0);
-        $("stBest").textContent = String(st.best_tile ?? 0);
-        $("stMoves").textContent = String(st.moves ?? 0);
-        $("stSeq").textContent = String(currentSeq);
-        $("stPhase").textContent = phase;
+      function updateReplayControls() {
+        const total = frameHistory.length;
+        const slider = $("replaySlider");
+        slider.max = String(Math.max(0, total - 1));
+        slider.disabled = total <= 1;
+        const idx = replayMode ? replayIndex : Math.max(0, total - 1);
+        slider.value = String(idx);
+        $("replayCounter").textContent = total > 0 ? `${idx + 1} / ${total}` : "0 / 0";
+        $("rpPrev").disabled = total <= 1 || idx <= 0;
+        $("rpNext").disabled = total <= 1 || idx >= total - 1;
+        $("rpPlay").disabled = total <= 1;
+        $("rpExitBtn").style.display = replayMode ? "inline-block" : "none";
+      }
 
-        legalActions = new Set((frame.actions || []).map((a) => a.name));
-        (frame.events || []).forEach((ev) => appendEvent(currentSeq, ev));
-        renderThoughts(frame.thoughts, frame.intents);
+      function showReplayAt(idx) {
+        if (frameHistory.length === 0) return;
+        replayMode = true;
+        replayIndex = Math.max(0, Math.min(frameHistory.length - 1, idx));
+        const snap = frameHistory[replayIndex];
+        const prev = replayIndex > 0 ? frameHistory[replayIndex - 1].board : null;
+        renderBoard(snap.board, prev, snap.last_spawn, false);
+        $("stScore").textContent = String(snap.score ?? 0);
+        $("stBest").textContent = String(snap.best_tile ?? 0);
+        $("stMoves").textContent = String(snap.moves ?? 0);
+        $("stSeq").textContent = String(snap.seq ?? replayIndex);
+        $("stPhase").textContent = "replay";
+        $("lastMoveBadge").textContent = snap.last_move ? (tr().dirNames[snap.last_move] || snap.last_move) : "—";
+        $("overlay").classList.remove("show");
+        updateReplayControls();
+        updateButtons();
+      }
+
+      function exitReplay() {
+        stopReplayTimer();
+        replayMode = false;
+        if (frameHistory.length > 0) {
+          const latest = frameHistory[frameHistory.length - 1];
+          renderFrameData(latest, false);
+        }
+        updateReplayControls();
+        updateButtons();
+      }
+
+      function renderFrameData(st, animate = true) {
+        const board = Array.isArray(st.board) ? st.board : Array.from({ length: 4 }, () => [0, 0, 0, 0]);
+        renderBoard(board, lastBoard, st.last_spawn, animate);
+        lastBoard = board.map((row) => row.slice());
+
+        const score = st.score ?? 0;
+        const moves = st.moves ?? 0;
+        const best = st.best_tile ?? 0;
+        const empty = st.empty ?? board.flat().filter((v) => v === 0).length;
+        const goal = st.goal ?? lastGoal;
+        lastGoal = goal;
+
+        if (score > localBest) {
+          localBest = score;
+          localStorage.setItem("gj2048_best", String(localBest));
+          $("stRecord").textContent = String(localBest);
+        }
+
+        $("stScore").textContent = String(score);
+        $("stBest").textContent = String(best);
+        $("stMoves").textContent = String(moves);
+        $("stSeq").textContent = String(st.seq ?? currentSeq);
+        $("stPhase").textContent = st.phase || "playing";
+        $("stEmpty").textContent = String(empty);
+        $("stAvg").textContent = moves > 0 ? (score / moves).toFixed(1) : "0.0";
+        $("stGoal").textContent = String(goal);
+        $("lastMoveBadge").textContent = st.last_move ? (tr().dirNames[st.last_move] || st.last_move) : "—";
+        updateDirStats(st.direction_counts);
 
         const overlay = $("overlay");
-        if (phase === "finished") {
-          $("overlayTitle").textContent = st.won ? "You reached " + (st.goal ?? 2048) + "!" : "Game Over";
-          $("overlayText").textContent = "Final Score: " + (st.score ?? 0) + " · Moves: " + (st.moves ?? 0);
+        if (st.phase === "finished") {
+          $("overlayTitle").textContent = st.won ? tr().youWin(goal) : tr().gameOver;
+          $("overlayText").textContent = tr().finalStats(score, moves);
           overlay.classList.add("show");
         } else {
           overlay.classList.remove("show");
         }
+      }
+
+      function renderFrame(frame) {
+        const prevSeq = currentSeq;
+        currentSeq = frame.seq ?? 0;
+        const st = frame.state || {};
+        const phase = frame.phase || "playing";
+        const moves = st.moves ?? 0;
+
+        // Detect new match (moves dropped to 0 after playing)
+        if (frameHistory.length > 0 && moves === 0 && (frameHistory[frameHistory.length - 1].moves ?? 0) > 0) {
+          frameHistory = [];
+          thoughtHistory = [];
+          lastThoughtSig = "";
+          if (replayMode) { stopReplayTimer(); replayMode = false; }
+        }
+
+        const snap = {
+          seq: currentSeq,
+          phase,
+          board: Array.isArray(st.board) ? st.board.map((r) => r.slice()) : Array.from({ length: 4 }, () => [0, 0, 0, 0]),
+          score: st.score ?? 0,
+          best_tile: st.best_tile ?? 0,
+          moves,
+          empty: st.empty,
+          goal: st.goal ?? 2048,
+          won: Boolean(st.won),
+          last_move: st.last_move || null,
+          last_spawn: st.last_spawn || null,
+          direction_counts: st.direction_counts || {},
+        };
+
+        if (frameHistory.length === 0 || frameHistory[frameHistory.length - 1].seq !== currentSeq) {
+          frameHistory.push(snap);
+          if (frameHistory.length > 600) frameHistory.shift();
+        }
+
+        legalActions = new Set((frame.actions || []).map((a) => a.name));
+        (frame.events || []).forEach((ev) => appendEvent(currentSeq, ev));
+        if (frame.thoughts || frame.intents) {
+          recordThoughts(currentSeq, snap.last_move, frame.thoughts, frame.intents);
+        } else if (role === "spectator" && thoughtHistory.length === 0) {
+          renderThoughtTimeline();
+        }
+
+        if (!replayMode) {
+          renderFrameData(snap, prevSeq !== currentSeq);
+        }
+        updateReplayControls();
         updateButtons();
       }
 
@@ -576,7 +1334,7 @@
       }
 
       function sendMove(dir) {
-        if (role !== "player" || !legalActions.has(dir)) return;
+        if (replayMode || role !== "player" || !legalActions.has(dir)) return;
         actionCounter += 1;
         const id = "web_" + actionCounter + "_" + Math.random().toString(16).slice(2, 8);
         sendJson({ type: "action", id, seq: currentSeq, name: dir });
@@ -584,17 +1342,20 @@
 
       function disconnect() {
         userDisconnected = true;
+        fatalError = false;
         clearReconnectTimer();
+        stopReplayTimer();
         if (ws) {
           ws.close();
           ws = null;
         }
+        playerToken = null;
         legalActions.clear();
         canReset = false;
-        $("connectBtn").textContent = "Connect";
+        $("connectBtn").textContent = tr().connect;
         $("seatLabel").textContent = "";
-        renderThoughts(null, null);
-        setStatus("Disconnected");
+        setStatus("disconnected");
+        renderThoughtTimeline();
         updateButtons();
       }
 
@@ -608,14 +1369,13 @@
         clearReconnectTimer();
         const uri = $("wsUri").value.trim();
         role = $("modeSelect").value;
-        setStatus("Connecting…");
+        setStatus("connecting");
         const socket = new WebSocket(uri);
         ws = socket;
-        $("connectBtn").textContent = "Disconnect";
+        $("connectBtn").textContent = tr().disconnect;
 
         socket.addEventListener("open", () => {
-          $("connectBtn").textContent = "Disconnect";
-          setStatus("Handshaking…");
+          setStatus("handshaking");
           const join = role === "spectator"
             ? { type: "join", v: "1.0", role: "spectator", view: "public" }
             : { type: "join", v: "1.0", name: "Web-Player" };
@@ -628,55 +1388,254 @@
           appendLog("in", msg);
           if (msg.type === "joined") {
             canReset = Boolean(msg.capabilities && msg.capabilities.reset);
+            playerToken = msg.token || null;
             $("seatLabel").textContent = msg.role === "spectator"
-              ? "spectator (" + (msg.view || "public") + ")"
+              ? `spectator (${msg.view || "public"})`
               : (msg.seat || "player");
-            setStatus("Connected", "connected");
+            setStatus("connected", "connected");
+            renderThoughtTimeline();
             updateButtons();
           } else if (msg.type === "frame") {
             renderFrame(msg);
           } else if (msg.type === "error") {
             fatalError = true;
-            setStatus(msg.code || "error", "error");
+            setStatus(msg.code || "error", "error", true);
           }
         });
 
         socket.addEventListener("close", () => {
           if (ws === socket) {
             ws = null;
+            playerToken = null;
             legalActions.clear();
             canReset = false;
             $("seatLabel").textContent = "";
-            renderThoughts(null, null);
             updateButtons();
             if (!userDisconnected && !fatalError && role === "spectator") {
-              $("connectBtn").textContent = "Disconnect";
-              setStatus("Reconnecting…");
+              $("connectBtn").textContent = tr().disconnect;
+              setStatus("reconnecting");
               reconnectTimer = setTimeout(() => {
                 reconnectTimer = null;
                 if (!userDisconnected && !fatalError && !ws) connect();
               }, 1500);
             } else {
-              $("connectBtn").textContent = "Connect";
-              if (!fatalError) setStatus("Disconnected");
+              $("connectBtn").textContent = tr().connect;
+              if (!fatalError) setStatus("disconnected");
             }
           }
         });
 
         socket.addEventListener("error", () => {
-          setStatus("Connection error", "error");
+          setStatus("connError", "error");
         });
       }
 
+      // ----------------------------------------------------------- HTTP proxy calls
+      async function pushDebugPatch(patch) {
+        const tok = $("debugToken").value.trim();
+        const stEl = $("debugStatus");
+        if (!tok) {
+          stEl.className = "debug-status err";
+          stEl.textContent = tr().noToken;
+          return;
+        }
+        try {
+          const resp = await fetch("/api/debug/state", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Authorization": `Bearer ${tok}`,
+            },
+            body: JSON.stringify(patch),
+          });
+          const text = await resp.text();
+          stEl.className = resp.ok ? "debug-status ok" : "debug-status err";
+          stEl.textContent = `HTTP ${resp.status}: ${text.slice(0, 120)}`;
+        } catch (err) {
+          stEl.className = "debug-status err";
+          stEl.textContent = String(err);
+        }
+      }
+
+      async function handleTileClick(r, c) {
+        if (!editTilesMode) return;
+        const cur = (lastBoard[r] && lastBoard[r][c]) || 0;
+        const raw = window.prompt(`(${r}, ${c}) value (0, 2, 4, 8, ..., 2048):`, String(cur));
+        if (raw === null) return;
+        const val = Number(raw.trim());
+        if (!Number.isInteger(val) || val < 0) return;
+        const next = lastBoard.map((row) => row.slice());
+        next[r][c] = val;
+        await pushDebugPatch({ board: next });
+      }
+
+      async function fetchStats() {
+        const headers = playerToken ? { Authorization: `Bearer ${playerToken}` } : {};
+        try {
+          const resp = await fetch("/api/query/stats", { headers });
+          const text = await resp.text();
+          if (!resp.ok) {
+            appendLog("in", { type: "http_error", path: "/query/stats", status: resp.status, body: text });
+            return;
+          }
+          const data = JSON.parse(text);
+          updateDirStats(data.direction_counts);
+          $("stEmpty").textContent = String(data.empty ?? 0);
+          $("stGoal").textContent = String(data.goal ?? lastGoal);
+          appendLog("in", { type: "query_stats", data });
+        } catch (err) {
+          appendLog("in", { type: "error", message: String(err) });
+        }
+      }
+
+      async function fetchReplay() {
+        const headers = playerToken ? { Authorization: `Bearer ${playerToken}` } : {};
+        try {
+          const resp = await fetch("/api/replay", { headers });
+          const text = await resp.text();
+          if (!resp.ok) {
+            const stEl = $("debugStatus");
+            stEl.className = "debug-status err";
+            stEl.textContent = `/replay HTTP ${resp.status}: ${text.slice(0, 120)}`;
+            return;
+          }
+          const data = JSON.parse(text);
+          if (Array.isArray(data.history) && data.history.length > 0 && Array.isArray(data.history[0].board)) {
+            frameHistory = data.history.map((h) => ({
+              seq: h.move,
+              phase: "replay",
+              board: h.board,
+              score: h.score ?? 0,
+              best_tile: h.best_tile ?? 0,
+              moves: h.move ?? 0,
+              last_move: h.action || null,
+              last_spawn: h.spawn || null,
+            }));
+            showReplayAt(0);
+          }
+          appendLog("in", { type: "replay_loaded", steps: data.steps, winner: data.winner });
+        } catch (err) {
+          appendLog("in", { type: "error", message: String(err) });
+        }
+      }
+
+      // ----------------------------------------------------------- Input bindings
       $("connectBtn").addEventListener("click", connect);
       $("syncBtn").addEventListener("click", () => sendJson({ type: "sync" }));
-      $("resetBtn").addEventListener("click", () => sendJson({ type: "reset" }));
-      $("overlayResetBtn").addEventListener("click", () => sendJson({ type: "reset" }));
-      $("clearLogBtn").addEventListener("click", () => { $("wireLog").innerHTML = ""; });
+      $("resetBtn").addEventListener("click", () => { exitReplay(); sendJson({ type: "reset" }); });
+      $("overlayResetBtn").addEventListener("click", () => { exitReplay(); sendJson({ type: "reset" }); });
+      $("overlayReplayBtn").addEventListener("click", () => { if (frameHistory.length > 0) showReplayAt(0); else fetchReplay(); });
+      $("langBtn").addEventListener("click", () => {
+        lang = lang === "zh" ? "en" : "zh";
+        localStorage.setItem("gj2048_lang", lang);
+        applyLanguage();
+      });
+      $("fetchStatsBtn").addEventListener("click", fetchStats);
+      $("clearThoughtBtn").addEventListener("click", () => { thoughtHistory = []; lastThoughtSig = ""; renderThoughtTimeline(); });
+
+      // Wire log controls
+      document.querySelectorAll("[data-filter]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          logFilter = btn.getAttribute("data-filter");
+          document.querySelectorAll("[data-filter]").forEach((b) => b.classList.toggle("active", b === btn));
+          renderWireLog();
+        });
+      });
+      $("pauseLogBtn").addEventListener("click", () => {
+        logPaused = !logPaused;
+        $("pauseLogBtn").textContent = logPaused ? tr().resume : tr().pause;
+        if (!logPaused) renderWireLog();
+      });
+      $("clearLogBtn").addEventListener("click", () => { wireEntries = []; renderWireLog(); });
+      $("exportLogBtn").addEventListener("click", () => {
+        const lines = wireEntries.slice().reverse().map((r) => JSON.stringify(r)).join("\n");
+        const blob = new Blob([lines + "\n"], { type: "application/x-ndjson" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `gamejack-2048-${Date.now()}.jsonl`;
+        a.click();
+        URL.revokeObjectURL(url);
+      });
+
+      // Replay controls
+      $("replaySlider").addEventListener("input", (e) => showReplayAt(Number(e.target.value)));
+      $("rpPrev").addEventListener("click", () => showReplayAt((replayMode ? replayIndex : frameHistory.length - 1) - 1));
+      $("rpNext").addEventListener("click", () => showReplayAt((replayMode ? replayIndex : 0) + 1));
+      $("rpExitBtn").addEventListener("click", exitReplay);
+      $("rpFetchBtn").addEventListener("click", fetchReplay);
+      $("rpPlay").addEventListener("click", () => {
+        if (replayTimer !== null) {
+          stopReplayTimer();
+          return;
+        }
+        if (frameHistory.length <= 1) return;
+        if (!replayMode || replayIndex >= frameHistory.length - 1) showReplayAt(0);
+        $("rpPlay").textContent = "⏸";
+        const interval = Number($("rpSpeed").value) || 300;
+        replayTimer = setInterval(() => {
+          if (replayIndex >= frameHistory.length - 1) {
+            stopReplayTimer();
+            return;
+          }
+          showReplayAt(replayIndex + 1);
+        }, interval);
+      });
+
+      // Debug drawer controls
+      $("debugGoalBtn").addEventListener("click", () => pushDebugPatch({ goal: Number($("debugGoal").value) }));
+      $("presetWinBtn").addEventListener("click", () => pushDebugPatch({
+        board: [[1024, 1024, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]],
+        score: 0,
+        goal: 2048,
+      }));
+      $("presetDeadBtn").addEventListener("click", () => pushDebugPatch({
+        board: [[2, 4, 2, 4], [4, 2, 4, 2], [2, 4, 2, 4], [4, 2, 4, 0]],
+        score: 120,
+      }));
+      $("presetFreshBtn").addEventListener("click", () => pushDebugPatch({
+        board: [[0, 0, 0, 0], [0, 0, 0, 0], [0, 2, 0, 0], [0, 0, 2, 0]],
+        score: 0,
+      }));
+      $("editTileBtn").addEventListener("click", () => {
+        editTilesMode = !editTilesMode;
+        $("editTileBtn").classList.toggle("active", editTilesMode);
+        updateButtons();
+      });
+
+      // AI Modal
+      const modal = $("aiModal");
+      function openAiModal() {
+        updateAiSnippets();
+        modal.classList.add("show");
+        $("closeAiModal").focus();
+      }
+      function closeAiModal() { modal.classList.remove("show"); $("aiBtn").focus(); }
+      $("aiBtn").addEventListener("click", openAiModal);
+      $("closeAiModal").addEventListener("click", closeAiModal);
+      modal.addEventListener("click", (e) => { if (e.target === modal) closeAiModal(); });
+      window.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && modal.classList.contains("show")) closeAiModal();
+      });
+      document.querySelectorAll("[data-copy]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const target = $(btn.getAttribute("data-copy"));
+          if (!target) return;
+          try {
+            await navigator.clipboard.writeText(target.textContent);
+            const old = btn.textContent;
+            btn.textContent = tr().copied;
+            setTimeout(() => { btn.textContent = old; }, 1200);
+          } catch {
+            btn.textContent = tr().copy;
+          }
+        });
+      });
+
+      // D-pad & Keyboard
       document.querySelectorAll(".dpad button").forEach((btn) => {
         btn.addEventListener("click", () => sendMove(btn.getAttribute("data-dir")));
       });
-
       const keyMap = {
         ArrowUp: "up", w: "up", W: "up",
         ArrowDown: "down", s: "down", S: "down",
@@ -684,6 +1643,7 @@
         ArrowRight: "right", d: "right", D: "right",
       };
       window.addEventListener("keydown", (e) => {
+        if (modal.classList.contains("show")) return;
         const tag = (e.target && e.target.tagName) || "";
         if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
         const dir = keyMap[e.key];
@@ -691,6 +1651,55 @@
         e.preventDefault();
         sendMove(dir);
       });
+
+      // Touch swipe
+      let touchStart = null;
+      const boardWrap = $("boardWrap");
+      boardWrap.addEventListener("touchstart", (e) => {
+        if (e.touches.length !== 1) return;
+        touchStart = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+      }, { passive: true });
+      boardWrap.addEventListener("touchend", (e) => {
+        if (!touchStart || e.changedTouches.length !== 1) return;
+        const dx = e.changedTouches[0].clientX - touchStart.x;
+        const dy = e.changedTouches[0].clientY - touchStart.y;
+        touchStart = null;
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < 24) return;
+        if (Math.abs(dx) > Math.abs(dy)) sendMove(dx > 0 ? "right" : "left");
+        else sendMove(dy > 0 ? "down" : "up");
+      }, { passive: true });
+
+      // Gamepad API polling (edge-triggered D-pad + left stick)
+      let gpLastDir = null;
+      window.addEventListener("gamepadconnected", () => $("gamepadPill").classList.add("show"));
+      window.addEventListener("gamepaddisconnected", () => $("gamepadPill").classList.remove("show"));
+      function pollGamepad() {
+        const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+        let activeDir = null;
+        for (const gp of pads) {
+          if (!gp) continue;
+          $("gamepadPill").classList.add("show");
+          if (gp.buttons[12]?.pressed) activeDir = "up";
+          else if (gp.buttons[13]?.pressed) activeDir = "down";
+          else if (gp.buttons[14]?.pressed) activeDir = "left";
+          else if (gp.buttons[15]?.pressed) activeDir = "right";
+          else {
+            const ax = gp.axes[0] || 0;
+            const ay = gp.axes[1] || 0;
+            if (Math.abs(ax) > 0.55 || Math.abs(ay) > 0.55) {
+              activeDir = Math.abs(ax) > Math.abs(ay) ? (ax > 0 ? "right" : "left") : (ay > 0 ? "down" : "up");
+            }
+          }
+          break;
+        }
+        if (activeDir && activeDir !== gpLastDir) sendMove(activeDir);
+        gpLastDir = activeDir;
+        requestAnimationFrame(pollGamepad);
+      }
+      if (navigator.getGamepads) requestAnimationFrame(pollGamepad);
+
+      applyLanguage();
+      updateAiSnippets();
     })();
   </script>
 </body>

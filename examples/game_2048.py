@@ -7,6 +7,8 @@ import asyncio
 import functools
 import random
 import threading
+import urllib.error
+import urllib.request
 from collections import Counter
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -101,6 +103,8 @@ class Game2048(GameAdapter):
         self.won: bool = False
         self._history: list[dict[str, Any]] = []
         self._dir_counts: Counter[str] = Counter()
+        self._last_move: str | None = None
+        self._last_spawn: list[int] | None = None
 
     def _empty_cells(self) -> list[tuple[int, int]]:
         return [(r, c) for r in range(self.size) for c in range(self.size) if self.board[r][c] == 0]
@@ -130,6 +134,8 @@ class Game2048(GameAdapter):
         self.winner = None
         self._history = []
         self._dir_counts = Counter()
+        self._last_move = None
+        self._last_spawn = None
         self._spawn_tile()
         self._spawn_tile()
         self.active_seat = "player_1"
@@ -143,6 +149,9 @@ class Game2048(GameAdapter):
             "moves": self.moves,
             "empty": len(self._empty_cells()),
             "won": self.won,
+            "last_move": self._last_move,
+            "last_spawn": list(self._last_spawn) if self._last_spawn is not None else None,
+            "direction_counts": dict(self._dir_counts),
         }
 
     # ------------------------------------------------------------ GameAdapter hooks
@@ -177,15 +186,38 @@ class Game2048(GameAdapter):
         self.score += gained
         self.moves += 1
         self._dir_counts[name] += 1
-        self._history.append({"move": self.moves, "action": name, "gained": gained, "score": self.score})
+        self._last_move = name
 
         best = self._best_tile()
         if best >= self.goal:
+            self._last_spawn = None
+            self._history.append(
+                {
+                    "move": self.moves,
+                    "action": name,
+                    "gained": gained,
+                    "score": self.score,
+                    "best_tile": best,
+                    "board": [row[:] for row in self.board],
+                }
+            )
             self.won = True
             self.finish(winner=seat)
             return f"Slid {name} (+{gained}). Reached {best} — you win!"
 
         spawned = self._spawn_tile()
+        self._last_spawn = list(spawned) if spawned else None
+        self._history.append(
+            {
+                "move": self.moves,
+                "action": name,
+                "gained": gained,
+                "score": self.score,
+                "best_tile": best,
+                "board": [row[:] for row in self.board],
+                "spawn": list(spawned) if spawned else None,
+            }
+        )
         spawn_note = f" Spawned {spawned[2]} at ({spawned[0]}, {spawned[1]})." if spawned else ""
         if not self._has_any_move():
             self.finish(winner=None)
@@ -243,17 +275,84 @@ class Game2048(GameAdapter):
             if not isinstance(g, int) or isinstance(g, bool) or g <= 0:
                 raise ValueError("goal must be a positive int")
             self.goal = g
+        self._last_move = None
+        self._last_spawn = None
         return {"score": self.score, "best_tile": self._best_tile(), "goal": self.goal}
 
 
 class _QuietHandler(SimpleHTTPRequestHandler):
+    api_host: str = "127.0.0.1"
+    api_port: int = 8765
+
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         pass
 
+    def _proxy(self, method: str, target_path: str, body: bytes | None = None) -> None:
+        url = f"http://{self.api_host}:{self.api_port}{target_path}"
+        headers: dict[str, str] = {}
+        auth = self.headers.get("Authorization")
+        if auth:
+            headers["Authorization"] = auth
+        ctype = self.headers.get("Content-Type")
+        if ctype:
+            headers["Content-Type"] = ctype
+        req = urllib.request.Request(url, data=body, headers=headers, method=method)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(req, timeout=5.0) as resp:
+                data = resp.read()
+                status = resp.status
+                resp_ctype = resp.headers.get("Content-Type", "application/json; charset=utf-8")
+        except urllib.error.HTTPError as exc:
+            data = exc.read()
+            status = exc.code
+            resp_ctype = exc.headers.get("Content-Type", "application/json; charset=utf-8")
+        except Exception as exc:
+            data = f'{{"error":"upstream unreachable: {type(exc).__name__}"}}'.encode("utf-8")
+            status = 502
+            resp_ctype = "application/json; charset=utf-8"
 
-def _start_ui_server(host: str, ui_port: int) -> ThreadingHTTPServer:
+        self.send_response(status)
+        self.send_header("Content-Type", resp_ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self) -> None:  # noqa: N802
+        if self.path.startswith("/api/query/") or self.path == "/api/replay" or self.path == "/api/health":
+            self._proxy("GET", self.path[len("/api"):])
+            return
+        super().do_GET()
+
+    def do_POST(self) -> None:  # noqa: N802
+        if self.path == "/api/debug/state":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = -1
+            if length < 0 or length > 64 * 1024:
+                self.send_response(413)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            body = self.rfile.read(length) if length > 0 else b"{}"
+            self._proxy("POST", "/debug/state", body=body)
+            return
+        self.send_response(405)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+
+def _start_ui_server(host: str, ui_port: int, api_port: int = 8765) -> ThreadingHTTPServer:
     examples_dir = Path(__file__).resolve().parent
-    handler = functools.partial(_QuietHandler, directory=str(examples_dir))
+
+    class _BoundHandler(_QuietHandler):
+        pass
+
+    _BoundHandler.api_host = host
+    _BoundHandler.api_port = api_port
+    handler = functools.partial(_BoundHandler, directory=str(examples_dir))
     httpd = ThreadingHTTPServer((host, ui_port), handler)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
@@ -274,7 +373,7 @@ async def _run(args: argparse.Namespace) -> None:
 
     httpd: ThreadingHTTPServer | None = None
     if not args.no_ui:
-        httpd = _start_ui_server(args.host, args.ui_port)
+        httpd = _start_ui_server(args.host, args.ui_port, api_port=srv.bound_port)
 
     ws_url = f"ws://{args.host}:{srv.bound_port}"
     print(f"GameJack v1.0 2048 running:")
