@@ -414,6 +414,15 @@
       let legalActions = new Set();
       let actionCounter = 0;
       let canReset = false;
+      let userDisconnected = false;
+      let reconnectTimer = null;
+
+      function clearReconnectTimer() {
+        if (reconnectTimer !== null) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+      }
 
       function setStatus(text, cls = "") {
         const pill = $("statusPill");
@@ -515,6 +524,8 @@
       }
 
       function disconnect() {
+        userDisconnected = true;
+        clearReconnectTimer();
         if (ws) {
           ws.close();
           ws = null;
@@ -528,10 +539,12 @@
       }
 
       function connect() {
-        if (ws) {
+        if (ws || reconnectTimer !== null) {
           disconnect();
           return;
         }
+        userDisconnected = false;
+        clearReconnectTimer();
         const uri = $("wsUri").value.trim();
         role = $("modeSelect").value;
         setStatus("Connecting…");
@@ -570,10 +583,19 @@
             ws = null;
             legalActions.clear();
             canReset = false;
-            $("connectBtn").textContent = "Connect";
             $("seatLabel").textContent = "";
-            setStatus("Disconnected");
             updateButtons();
+            if (!userDisconnected && role === "spectator") {
+              $("connectBtn").textContent = "Disconnect";
+              setStatus("Reconnecting…");
+              reconnectTimer = setTimeout(() => {
+                reconnectTimer = null;
+                if (!userDisconnected && !ws) connect();
+              }, 1500);
+            } else {
+              $("connectBtn").textContent = "Connect";
+              setStatus("Disconnected");
+            }
           }
         });
 

@@ -98,6 +98,7 @@ class GameJackMCPServer:
     def __init__(self, default_uri: str = "ws://127.0.0.1:8765") -> None:
         self.default_uri = default_uri
         self.client: GameJackClient | None = None
+        self._last_token: str | None = None
 
     async def close(self) -> None:
         if self.client is not None:
@@ -108,18 +109,39 @@ class GameJackMCPServer:
         if name == "gamejack_join":
             await self.close()
             # Always lock target URI to server configuration (prevent LLM-driven SSRF).
+            role = str(args.get("role") or "player")
+            name_arg = str(args.get("name") or "MCP-Agent")
+            view = args.get("view") if isinstance(args.get("view"), str) else None
+            seat = args.get("seat") if isinstance(args.get("seat"), str) else None
+            explicit_token = args.get("token") if isinstance(args.get("token"), str) else None
+            use_cached = role == "player" and explicit_token is None and self._last_token is not None
+
             client = GameJackClient(self.default_uri)
             joined = await client.connect(
-                name=str(args.get("name") or "MCP-Agent"),
-                token=args.get("token") if isinstance(args.get("token"), str) else None,
-                role=str(args.get("role") or "player"),
-                view=args.get("view") if isinstance(args.get("view"), str) else None,
-                seat=args.get("seat") if isinstance(args.get("seat"), str) else None,
+                name=name_arg,
+                token=self._last_token if use_cached else explicit_token,
+                role=role,
+                view=view,
+                seat=seat,
                 v=PROTOCOL_VERSION,
             )
+            if use_cached and joined.get("type") != "joined" and joined.get("code") == "seat_invalid":
+                await client.close()
+                self._last_token = None
+                client = GameJackClient(self.default_uri)
+                joined = await client.connect(
+                    name=name_arg,
+                    token=None,
+                    role="player",
+                    view=view,
+                    seat=seat,
+                    v=PROTOCOL_VERSION,
+                )
             if joined.get("type") != "joined":
                 await client.close()
                 return _tool_result({"error": joined}, is_error=True)
+            if role == "player" and isinstance(client.token, str) and client.token:
+                self._last_token = client.token
             self.client = client
             frame: dict[str, Any] | None = None
             try:

@@ -1037,6 +1037,110 @@ async def test_game_2048_example() -> None:
         await srv.stop()
 
 
+async def test_mcp_reconnect_and_finished_room_recycle() -> None:
+    examples_dir = _REPO_ROOT / "examples"
+    if str(examples_dir) not in sys.path:
+        sys.path.insert(0, str(examples_dir))
+    from game_2048 import Game2048  # noqa: E402
+
+    dbg_tok = "dbg_recycle_1"
+    srv = create_server(Game2048, port=0, allow_debug=True, debug_token=dbg_tok)
+    await srv.start()
+    uri = f"ws://127.0.0.1:{srv.bound_port}"
+    mcp = GameJackMCPServer(default_uri=uri)
+    intruder = GameJackClient(uri)
+    fresh = GameJackClient(uri)
+    srv2 = None
+    mcp2 = None
+    try:
+        j1 = await mcp.handle_request(
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "gamejack_join", "arguments": {"name": "MCP-2048"}}}
+        )
+        assert j1 is not None and j1["result"]["isError"] is False
+        j1_payload = json.loads(j1["result"]["content"][0]["text"])
+        assert "token" not in j1_payload["joined"]
+        assert j1_payload["joined"]["seat"] == "player_1"
+        assert j1_payload["frame"]["seq"] == 1
+        assert isinstance(mcp._last_token, str) and mcp._last_token
+        saved_tok = mcp._last_token
+
+        lv1 = await mcp.handle_request(
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "gamejack_leave", "arguments": {}}}
+        )
+        assert lv1 is not None and lv1["result"]["isError"] is False
+        assert mcp.client is None and mcp._last_token == saved_tok
+
+        # Re-join without passing token: MCP transparently reuses _last_token and keeps token redacted.
+        j2 = await mcp.handle_request(
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "gamejack_join", "arguments": {"name": "MCP-2048"}}}
+        )
+        assert j2 is not None and j2["result"]["isError"] is False
+        j2_payload = json.loads(j2["result"]["content"][0]["text"])
+        assert "token" not in j2_payload["joined"]
+        assert j2_payload["joined"]["seat"] == "player_1"
+        assert j2_payload["frame"]["seq"] == 1
+
+        # Active connected player MUST still reject unauthenticated intruders with seat_taken.
+        int_resp = await intruder.connect(name="Intruder")
+        assert int_resp.get("type") == "error" and int_resp.get("code") == "seat_taken"
+        await intruder.close()
+
+        # Finish the game via debug injection + move, then leave.
+        st, _, _ = await mcp.client.http_post(
+            "/debug/state",
+            {"board": [[1024, 1024, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]], "score": 0, "goal": 2048},
+            token=dbg_tok,
+        )
+        assert st == 200
+        await mcp.client.recv_frame()
+        act_win = await mcp.handle_request(
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "gamejack_act", "arguments": {"name": "left"}}}
+        )
+        assert act_win is not None and act_win["result"]["isError"] is False
+        win_payload = json.loads(act_win["result"]["content"][0]["text"])
+        assert win_payload["frame"]["phase"] == "finished"
+
+        await mcp.handle_request(
+            {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "gamejack_leave", "arguments": {}}}
+        )
+
+        # Wait briefly for server finally cleanup to remove disconnected player connection.
+        await asyncio.sleep(0.05)
+
+        # A brand-new player joining without token after finished + all disconnected recycles the room.
+        fj = await fresh.connect(name="Fresh-Player")
+        assert fj.get("type") == "joined" and fj.get("seat") == "player_1"
+        ff = await fresh.recv_frame()
+        assert ff["phase"] == "playing" and ff["seq"] == 1
+        await fresh.close()
+
+        # Stale cached token against a restarted server falls back to a fresh seat transparently.
+        srv2 = create_server(Game2048, port=0)
+        await srv2.start()
+        uri2 = f"ws://127.0.0.1:{srv2.bound_port}"
+        mcp2 = GameJackMCPServer(default_uri=uri2)
+        mcp2._last_token = "tok_stale_from_restarted_server"
+        j_rec = await mcp2.handle_request(
+            {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "gamejack_join", "arguments": {"name": "MCP-2048-Restart"}}}
+        )
+        assert j_rec is not None and j_rec["result"]["isError"] is False
+        rec_payload = json.loads(j_rec["result"]["content"][0]["text"])
+        assert "token" not in rec_payload["joined"]
+        assert rec_payload["joined"]["seat"] == "player_1"
+        assert rec_payload["frame"]["seq"] == 1
+        assert isinstance(mcp2._last_token, str) and mcp2._last_token != "tok_stale_from_restarted_server"
+        print("[PASS] MCP auto-reconnect + stale-token fallback + finished-room recycle")
+    finally:
+        await mcp.close()
+        if mcp2 is not None:
+            await mcp2.close()
+        await intruder.close()
+        await fresh.close()
+        await srv.stop()
+        if srv2 is not None:
+            await srv2.stop()
+
+
 async def main() -> int:
     test_validate_params_v10()
     await test_single_player_and_client()
@@ -1046,6 +1150,7 @@ async def main() -> int:
     await test_context_manager_mcp_and_cli()
     await test_adversarial_regressions()
     await test_game_2048_example()
+    await test_mcp_reconnect_and_finished_room_recycle()
     print("ALL v1.0 CORE TESTS PASSED")
     return 0
 

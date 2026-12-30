@@ -688,6 +688,12 @@ class GameJackServer:
                             old_ws = self._connections.get(seat)
                             self._connections[seat] = ws
                 else:
+                    if self.game.is_full and self.game.phase == "finished" and not self._connections:
+                        self.game = self._game_cls()
+                        self._token_to_seat.clear()
+                        self._seat_to_token.clear()
+                        self._ack_cache.clear()
+                        self._last_frames.clear()
                     if self.game.is_full:
                         join_err = {"type": "error", "code": "seat_taken", "message": "All seats are currently occupied."}
                     else:
