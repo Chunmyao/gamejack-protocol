@@ -131,6 +131,7 @@ class GameJackClient:
         *,
         action_id: str | None = None,
         seq: int | None = None,
+        omit_seq: bool = False,
         thought: str | None = None,
         intent: str | None = None,
         include_token: bool = False,
@@ -140,9 +141,10 @@ class GameJackClient:
         payload: dict[str, Any] = {
             "type": "action",
             "id": aid,
-            "seq": self.last_seq if seq is None else seq,
             "name": name,
         }
+        if not omit_seq:
+            payload["seq"] = self.last_seq if seq is None else seq
         if params:
             payload["params"] = params
         if thought is not None:

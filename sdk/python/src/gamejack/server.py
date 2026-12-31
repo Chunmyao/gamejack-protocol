@@ -1005,6 +1005,12 @@ class GameJackServer:
                         )
                         continue
 
+                    if "seq" in msg and msg["seq"] is None:
+                        await self._send_json(
+                            ws,
+                            {"type": "ack", "id": aid, "ok": False, "code": "invalid_params", "message": "Field 'seq' must be an integer when present, not null."},
+                        )
+                        continue
                     if "params" in msg and msg["params"] is None:
                         await self._send_json(
                             ws,

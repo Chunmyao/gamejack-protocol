@@ -18,7 +18,7 @@
 | **`join`** | 客 → 服 | `type`, `v` | `name`, `token`, `role` (`player`\|`spectator`), `view` (`public`\|`seat`\|`omniscient`), `seat` |
 | **`joined`** | 服 → 客 | `type`, `v`（玩家另必填 `seat`, `token`） | `game`, `role`, `view`, `rules`（只发一次）, `capabilities` (`error_recovery`, `reset`, `http_data`) |
 | **`frame`** | 服 → 客 | `type`, `seq`, `state`, `actions` | `v`, `phase`（默认 `"playing"`）, `self` (`private`, `public`, `seat`), `events`, `role`, `view` |
-| **`action`** | 客 → 服 | `type`, `id`, `seq`, `name` | `params`（默认 `{}`）, `token`（已认证 WS 可省） |
+| **`action`** | 客 → 服 | `type`, `id`, `name` | `seq`（`strict` 动作必填，`immediate` 动作可省）, `params`（默认 `{}`）, `token`（已认证 WS 可省） |
 | **`ack`** | 服 → 客 | `type`, `id`, `ok`（`ok=false` 必填 `code`） | `seq`（结算帧号）, `message`, `duplicate`, `actions`（`legal_list` 纠错） |
 | **`error`** | 服 → 客 | `type`, `code` | `message` |
 
@@ -64,7 +64,7 @@
 - `phase` 为开放字符串（缺省 `"playing"`；终局为 `"finished"`）；客户端 **MUST** 仅以 `actions` 是否为空判断可否操作（兼容假标题页等 Meta 游戏）。
 - `state` 为开放的游戏层对象（除禁止的 `state.seed`、`state.thought` 外不设协议保留键）。
 - `events[]` 每项必填 `text`；可选 `urgency`（`"interrupt" | "normal" | "background"`，默认 `"normal"`）、`trust`（`"system" | "player"`，默认 `"system"`；为 `"player"` 时 **MUST** 附 `from`）、`data`。
-- `actions[]` 每项必填 `name`；可选 `params`（默认 `{}`，`object` **MUST** 仅用 `properties`，`enum` **MUST** 提供非空去重标量 `values`）、`label`、`description`、`destructive`（默认 `false`）。
+- `actions[]` 每项必填 `name`；可选 `params`（默认 `{}`，`object` 与单层扁平 `object[]` **MUST** 仅用 `properties` 且子字段仅限基础类型，`enum` **MUST** 提供非空去重标量 `values`）、`label`、`description`、`destructive`（默认 `false`）、`sync`（`"strict" | "immediate"`，默认 `"strict"`）。
 - 实时玩家帧（`role` 省略或为 `"player"`）**MUST NOT** 包含 `frame.seed`、`state.seed`、`thought`、`thoughts`、顶层 `intent`、顶层 `intents`、`token` 或顶层 `rules`。（深层业务键如 `state.inventory[0].seed`、`state.enemy.intent` 允许存在。）
 - 观战帧（`role: "spectator"`）在服务端开启时（`capabilities.thoughts: true`）**MAY** 携带可选 `thoughts` 与 `intents`（`seat -> string` 映射）。
 
@@ -78,9 +78,10 @@
 ```
 
 - `action` **MUST NOT** 包含未知字段；已认证 WS 连接 **MAY** 省略 `token`（显式传错 **MUST** 返回 `seat_invalid`）。
+- 对于 `sync: "strict"`（默认）动作，`action.seq` **MUST** 显式提供并与该座位最新帧号一致（缺失返回 `invalid_params`，不匹配返回 `stale_frame`）；对于 `sync: "immediate"` 动作，客户端 **MAY** 省略 `seq` 以按最新状态即时生效（若显式传入 `seq` 则仍按最新帧号校验）。回放（`/replay`）**SHOULD** 记录 `immediate` 动作实际落地生效时的 `seq`。
 - `action` **MAY** 携带可选 `thought`（`string`）与可选 `intent`（`string`），供观战席与回放展示推理过程与短意图标签。服务端 **MAY** 实施可配置的长度上限（超限返回 `invalid_params`），按策略决定是否开放展示（默认关闭；开启时 **SHOULD** 在 `joined` 中声明 `capabilities.thoughts: true`），且 **MUST NOT** 将 `thought`、`thoughts`、顶层 `intent` 或 `intents` 下发至任何玩家帧。
 - 服务端 **SHOULD** 先发 `ack`，再广播新 `frame`。
-- **幂等语义**：在当前对局每座位的有界保留窗口内（`reset` 时清空），服务端 **MUST** 缓存绑定 `(seq, name, params)` 摘要的成功回执（`ok: true`）。窗口内同 `(id, seq, name, params)` 重试 **MUST** 返回 `duplicate: true` 且不重复执行、不推新帧；同 `id` 换载荷 **MUST** 返回 `invalid_params`。失败回执 **SHOULD NOT** 缓存，以允许 `stale_frame` 等瞬态错误原 `id` 重试。
+- **幂等语义**：在当前对局每座位的有界保留窗口内（`reset` 时清空），服务端 **MUST** 缓存绑定 `(seq, name, params)` 摘要的成功回执（`ok: true`；`immediate` 动作省略 `seq` 时记为 `seq = null`）。窗口内同 `(id, seq, name, params)` 重试 **MUST** 返回 `duplicate: true` 且不重复执行、不推新帧；同 `id` 换载荷 **MUST** 返回 `invalid_params`。失败回执 **SHOULD NOT** 缓存，以允许 `stale_frame` 等瞬态错误原 `id` 重试。
 - 局内 `ack.code` **MUST** 严格限定为 5 个：`stale_frame`、`illegal_action`、`invalid_params`、`not_your_turn`、`seat_invalid`。
 - 标准控制面 `error.code`：`version_mismatch`、`invalid_message`、`seat_taken`、`seat_invalid`、`spectator_disabled`、`spectator_view_denied`、`spectator_limit`、`reset_disabled`、`internal_error`。
 - `capabilities.error_recovery`：`"legal_list"` 在 `illegal_action` / `invalid_params` 回执中附带当前 `actions`；`"stop"` 与 `"silent"` 不附带。

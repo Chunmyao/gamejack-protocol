@@ -49,6 +49,10 @@
       "type": "string",
       "enum": ["legal_list", "stop", "silent"]
     },
+    "action_sync": {
+      "type": "string",
+      "enum": ["strict", "immediate"]
+    },
     "capabilities": {
       "type": "object",
       "additionalProperties": false,
@@ -197,6 +201,22 @@
               "additionalProperties": { "$ref": "#/$defs/primitive_param_spec" }
             }
           }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "properties"],
+          "properties": {
+            "type": { "const": "object[]" },
+            "optional": { "type": "boolean" },
+            "min_items": { "type": "integer", "minimum": 0 },
+            "max_items": { "type": "integer", "minimum": 0 },
+            "unique_items": { "type": "boolean" },
+            "properties": {
+              "type": "object",
+              "additionalProperties": { "$ref": "#/$defs/primitive_param_spec" }
+            }
+          }
         }
       ]
     },
@@ -208,6 +228,7 @@
         "label": { "type": "string" },
         "description": { "type": "string" },
         "destructive": { "type": "boolean", "default": false },
+        "sync": { "$ref": "#/$defs/action_sync", "default": "strict" },
         "params": {
           "type": "object",
           "default": {},
@@ -290,7 +311,7 @@
     "action": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "id", "seq", "name"],
+      "required": ["type", "id", "name"],
       "properties": {
         "type": { "const": "action" },
         "token": { "type": "string", "minLength": 1 },

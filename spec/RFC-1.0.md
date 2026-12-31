@@ -18,7 +18,7 @@ English | [简体中文](RFC-1.0.zh-CN.md)
 | **`join`** | Client -> Server | `type`, `v` | `name`, `token`, `role` (`player`\|`spectator`), `view` (`public`\|`seat`\|`omniscient`), `seat` |
 | **`joined`** | Server -> Client | `type`, `v` (players also require `seat`, `token`) | `game`, `role`, `view`, `rules` (sent once), `capabilities` (`error_recovery`, `reset`, `http_data`) |
 | **`frame`** | Server -> Client | `type`, `seq`, `state`, `actions` | `v`, `phase` (default `"playing"`), `self` (`private`, `public`, `seat`), `events`, `role`, `view` |
-| **`action`** | Client -> Server | `type`, `id`, `seq`, `name` | `params` (default `{}`), `token` (optional on authenticated WS) |
+| **`action`** | Client -> Server | `type`, `id`, `name` | `seq` (required for `strict` actions, optional for `immediate`), `params` (default `{}`), `token` (optional on authenticated WS) |
 | **`ack`** | Server -> Client | `type`, `id`, `ok` (`code` required when `ok=false`) | `seq` (settled sequence), `message`, `duplicate`, `actions` (`legal_list` recovery) |
 | **`error`** | Server -> Client | `type`, `code` | `message` |
 
@@ -64,7 +64,7 @@ A minimal valid frame requires only 4 fields:
 - `phase` is an open string (default `"playing"`; terminal state `"finished"`). Clients **MUST** determine playability solely from whether `actions` is non-empty (supporting meta-games such as fake title screens).
 - `state` is an open game-layer object with no protocol-reserved keys other than forbidden `state.seed` and `state.thought`.
 - Each item in `events[]` requires `text`; optional fields are `urgency` (`"interrupt" | "normal" | "background"`, default `"normal"`), `trust` (`"system" | "player"`, default `"system"`; when `"player"`, `from` **MUST** be present), and `data`.
-- Each item in `actions[]` requires `name`; optional fields are `params` (default `{}`; `object` specs **MUST** use `properties`; `enum` specs **MUST** define non-empty unique scalar `values`), `label`, `description`, and `destructive` (default `false`).
+- Each item in `actions[]` requires `name`; optional fields are `params` (default `{}`; `object` and flat `object[]` specs **MUST** use `properties` with primitive values only; `enum` specs **MUST** define non-empty unique scalar `values`), `label`, `description`, `destructive` (default `false`), and `sync` (`"strict" | "immediate"`, default `"strict"`).
 - Live player frames (`role` omitted or `"player"`) **MUST NOT** contain `frame.seed`, `state.seed`, `thought`, `thoughts`, top-level `intent`, top-level `intents`, `token`, or top-level `rules`. (Nested business keys such as `state.inventory[0].seed` or `state.enemy.intent` are permitted.)
 - Spectator frames (`role: "spectator"`) **MAY** carry optional `thoughts` and `intents` (maps of `seat -> string`) when enabled by the server (`capabilities.thoughts: true`).
 
@@ -78,9 +78,10 @@ A minimal valid frame requires only 4 fields:
 ```
 
 - `action` **MUST NOT** contain unknown fields; an authenticated WebSocket connection **MAY** omit `token` (an explicitly mismatched `token` **MUST** fail with `seat_invalid`).
+- For actions with `sync: "strict"` (default), `action.seq` **MUST** be provided and match the seat's latest frame `seq` (missing `seq` returns `invalid_params`; mismatched `seq` returns `stale_frame`). For actions with `sync: "immediate"`, clients **MAY** omit `seq` to execute against the latest state immediately; if `seq` is explicitly provided, it is still validated against the latest frame `seq`. Replays (`/replay`) **SHOULD** record the effective settled `seq` of immediate actions.
 - `action` **MAY** carry optional `thought` (`string`) and optional `intent` (`string`) as reasoning/short labels for spectators/replays. Servers **MAY** enforce configurable length limits (returning `invalid_params` when exceeded), decide exposure via policy (default off; exposed servers **SHOULD** set `capabilities.thoughts: true` in `joined`), and **MUST NOT** deliver `thought`, `thoughts`, top-level `intent`, or `intents` in any player frame.
 - Servers **SHOULD** send `ack` before broadcasting the resulting `frame`.
-- **Idempotency**: Within a bounded per-seat retention window in the current match (cleared on `reset`), servers **MUST** cache successful (`ok: true`) acks bound to `(seq, name, params)`. Retrying an identical `(id, seq, name, params)` within that window **MUST** return `duplicate: true` without re-executing or pushing a new frame; reusing an `id` with a different payload **MUST** fail with `invalid_params`. Failed acks **SHOULD NOT** be cached so transient errors (e.g., `stale_frame`) remain retryable.
+- **Idempotency**: Within a bounded per-seat retention window in the current match (cleared on `reset`), servers **MUST** cache successful (`ok: true`) acks bound to `(seq, name, params)` (with `seq = null` when omitted on an `immediate` action). Retrying an identical `(id, seq, name, params)` within that window **MUST** return `duplicate: true` without re-executing or pushing a new frame; reusing an `id` with a different payload **MUST** fail with `invalid_params`. Failed acks **SHOULD NOT** be cached so transient errors (e.g., `stale_frame`) remain retryable.
 - In-game `ack.code` values **MUST** be one of the 5 codes: `stale_frame`, `illegal_action`, `invalid_params`, `not_your_turn`, `seat_invalid`.
 - Standard control-plane `error.code` values: `version_mismatch`, `invalid_message`, `seat_taken`, `seat_invalid`, `spectator_disabled`, `spectator_view_denied`, `spectator_limit`, `reset_disabled`, `internal_error`.
 - `capabilities.error_recovery`: `"legal_list"` attaches current `actions` to `illegal_action` / `invalid_params` acks; `"stop"` and `"silent"` omit them.

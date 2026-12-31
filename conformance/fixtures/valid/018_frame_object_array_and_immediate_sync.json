@@ -1,0 +1,27 @@
+{
+  "type": "frame",
+  "seq": 3,
+  "state": { "cycle": 1, "paused": true },
+  "actions": [
+    {
+      "name": "build_line",
+      "description": "Place wires along grid points.",
+      "params": {
+        "points": {
+          "type": "object[]",
+          "min_items": 1,
+          "max_items": 64,
+          "properties": {
+            "x": { "type": "int" },
+            "y": { "type": "int" }
+          }
+        }
+      }
+    },
+    {
+      "name": "pause",
+      "label": "Pause simulation",
+      "sync": "immediate"
+    }
+  ]
+}

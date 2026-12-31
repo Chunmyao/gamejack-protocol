@@ -40,6 +40,8 @@ def _compact_action_spec(spec: dict[str, Any]) -> dict[str, Any]:
         out.pop("params", None)
     if out.get("destructive") is False:
         out.pop("destructive", None)
+    if out.get("sync") == "strict":
+        out.pop("sync", None)
     return out
 
 
@@ -303,18 +305,25 @@ class GameAdapter:
             return False, "seat_invalid", f"Unknown seat: {seat!r}", {}
         if self.phase in ("waiting", "finished") or (self.active_seat is not None and self.active_seat != seat):
             return False, "not_your_turn", "Not your turn.", {}
-        if not is_strict_int(seq):
-            return False, "invalid_params", "Field 'seq' must be an integer.", {}
-        expected_seq = self._seqs.get(seat, 0)
-        if seq != expected_seq:
-            return False, "stale_frame", f"Expected seq {expected_seq}, got {seq}.", {}
+        if seq is not None and (not is_strict_int(seq) or seq < 0):
+            return False, "invalid_params", "Field 'seq' must be a non-negative integer.", {}
         if not isinstance(name, str) or not name:
             return False, "invalid_params", "Field 'name' must be a non-empty string.", {}
 
+        expected_seq = self._seqs.get(seat, 0)
         legal = self._last_actions.get(seat, [])
         action_spec = next((a for a in legal if a.get("name") == name), None)
         if action_spec is None:
+            if seq is not None and seq != expected_seq:
+                return False, "stale_frame", f"Expected seq {expected_seq}, got {seq}.", {}
             return False, "illegal_action", f"Action '{name}' is not available in seq {expected_seq}.", {}
+
+        sync_mode = action_spec.get("sync", "strict")
+        if seq is None:
+            if sync_mode != "immediate":
+                return False, "invalid_params", f"Field 'seq' is required for strict action '{name}'.", {}
+        elif seq != expected_seq:
+            return False, "stale_frame", f"Expected seq {expected_seq}, got {seq}.", {}
 
         schema = action_spec.get("params") or {}
         if not isinstance(schema, dict):

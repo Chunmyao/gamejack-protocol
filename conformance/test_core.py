@@ -2061,6 +2061,133 @@ async def test_undercover_example() -> None:
     print("[PASS] undercover.py example (isolation, thoughts, PK, blank, HTTP data plane, reset, AI driver, UI proxy)")
 
 
+async def test_object_array_and_immediate_sync() -> None:
+    # 1. Unit tests for flat object[] parameter validation
+    points_schema = {
+        "points": {
+            "type": "object[]",
+            "min_items": 1,
+            "max_items": 3,
+            "unique_items": True,
+            "properties": {
+                "x": {"type": "int", "min": 0},
+                "y": {"type": "int", "min": 0},
+                "tag": {"type": "string", "optional": True},
+            },
+        }
+    }
+    assert validate_params(points_schema, {"points": [{"x": 1, "y": 2}, {"x": 2, "y": 2, "tag": "corner"}]}) is None
+    assert validate_params(points_schema, {"points": []}) is not None  # min_items
+    assert validate_params(points_schema, {"points": [{"x": i, "y": 0} for i in range(4)]}) is not None  # max_items
+    assert validate_params(points_schema, {"points": [{"x": 1, "y": 2}, {"x": 1, "y": 2}]}) is not None  # unique_items
+    assert validate_params(points_schema, {"points": [{"x": -1, "y": 2}]}) is not None  # nested primitive min
+    assert validate_params(points_schema, {"points": [{"x": 1}]}) is not None  # missing required sub-field
+    assert validate_params(points_schema, {"points": [{"x": 1, "y": 2, "extra": 9}]}) is not None  # unexpected sub-field
+    assert validate_params(points_schema, {"points": ["not_an_object"]}) is not None  # non-object item
+    # Disallow nested object/object[] inside object[]
+    nested_schema = {
+        "items": {
+            "type": "object[]",
+            "properties": {"inner": {"type": "object", "properties": {"a": {"type": "int"}}}},
+        }
+    }
+    assert validate_params(nested_schema, {"items": [{"inner": {"a": 1}}]}) is not None
+
+    # 2. End-to-end WS test for object[] + sync="immediate" (optional seq)
+    class ColonySyncGame(GameAdapter):
+        game_name = "colony-sync-test"
+        max_players = 1
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.paused = False
+            self.wires: list[dict[str, Any]] = []
+
+        def get_state(self, seat: str) -> dict[str, Any]:
+            return {"paused": self.paused, "wire_count": len(self.wires)}
+
+        def get_actions(self, seat: str) -> list[dict[str, Any]]:
+            return [
+                {
+                    "name": "build_line",
+                    "params": {
+                        "points": {
+                            "type": "object[]",
+                            "min_items": 1,
+                            "max_items": 16,
+                            "properties": {
+                                "x": {"type": "int"},
+                                "y": {"type": "int"},
+                            },
+                        }
+                    },
+                },
+                {
+                    "name": "toggle_pause",
+                    "sync": "immediate",
+                },
+            ]
+
+        def on_action(self, seat: str, name: str, params: dict[str, Any]) -> str:
+            if name == "toggle_pause":
+                self.paused = not self.paused
+                return f"paused={self.paused}"
+            self.wires.extend(params["points"])
+            return f"built {len(params['points'])}"
+
+    srv = create_server(ColonySyncGame, port=0)
+    await srv.start()
+    uri = f"ws://127.0.0.1:{srv.bound_port}"
+    client = GameJackClient(uri)
+    try:
+        joined = await client.connect(name="Commander")
+        _assert_schema_valid(joined, "colony_joined")
+        f1 = await client.recv_frame()
+        _assert_schema_valid(f1, "colony_f1")
+
+        # Strict action omitting seq MUST fail with invalid_params
+        ack_no_seq_strict = await client.act("build_line", {"points": [{"x": 1, "y": 2}]}, omit_seq=True)
+        _assert_schema_valid(ack_no_seq_strict, "colony_strict_omit_seq")
+        assert ack_no_seq_strict["ok"] is False and ack_no_seq_strict["code"] == "invalid_params"
+
+        # Strict action with valid object[] and matching seq succeeds
+        ack_build = await client.act("build_line", {"points": [{"x": 1, "y": 2}, {"x": 2, "y": 2}]})
+        _assert_schema_valid(ack_build, "colony_build_ack")
+        assert ack_build["ok"] is True
+        f2 = await client.recv_frame()
+        assert f2["state"]["wire_count"] == 2
+
+        # Immediate action omitting seq succeeds and returns settled seq
+        ack_imm = await client.act("toggle_pause", action_id="imm_1", omit_seq=True)
+        _assert_schema_valid(ack_imm, "colony_imm_ack")
+        assert ack_imm["ok"] is True and ack_imm["seq"] == f2["seq"] + 1
+        f3 = await client.recv_frame()
+        assert f3["state"]["paused"] is True
+
+        # Idempotent retry of immediate action omitting seq returns duplicate=True
+        ack_imm_dup = await client.act("toggle_pause", action_id="imm_1", omit_seq=True)
+        assert ack_imm_dup["ok"] is True and ack_imm_dup.get("duplicate") is True
+        assert ack_imm_dup["seq"] == ack_imm["seq"]
+
+        # Reusing immediate action id with different payload fails with invalid_params
+        ack_imm_diff = await client.act("toggle_pause", action_id="imm_1", seq=f3["seq"])
+        assert ack_imm_diff["ok"] is False and ack_imm_diff["code"] == "invalid_params"
+
+        # Explicit stale seq on immediate action still returns stale_frame
+        ack_imm_stale = await client.act("toggle_pause", seq=1)
+        assert ack_imm_stale["ok"] is False and ack_imm_stale["code"] == "stale_frame"
+
+        # Explicit seq=null on wire MUST be rejected as invalid_params
+        await client._ws.send(json.dumps({"type": "action", "id": "imm_null", "seq": None, "name": "toggle_pause"}))
+        ack_null = await client.recv()
+        assert ack_null["type"] == "ack" and ack_null["ok"] is False and ack_null["code"] == "invalid_params"
+    finally:
+        await client.close()
+        await srv.stop()
+
+    print("[PASS] object[] params & immediate sync (optional seq, idempotency, stale guard)")
+
+
 async def main() -> int:
     test_validate_params_v10()
     await test_single_player_and_client()
@@ -2074,6 +2201,7 @@ async def main() -> int:
     await test_mcp_reconnect_and_finished_room_recycle()
     await test_thought_controls()
     await test_crash_recovery_intent_and_spectator_sync()
+    await test_object_array_and_immediate_sync()
     print("ALL v1.0 CORE TESTS PASSED")
     return 0
 

@@ -23,6 +23,7 @@ ALLOWED_ERROR_CODES = frozenset(
     {"stale_frame", "illegal_action", "invalid_params", "not_your_turn", "seat_invalid"}
 )
 ALLOWED_ERROR_RECOVERY = frozenset({"legal_list", "stop", "silent"})
+ALLOWED_ACTION_SYNC = frozenset({"strict", "immediate"})
 FORBIDDEN_KEY_PREFIXES = ("omniscient_", "debug_", "_internal_")
 
 
@@ -155,7 +156,32 @@ def validate_param_value(name: str, spec: dict[str, Any], value: Any) -> str | N
         if "properties" in spec and not isinstance(spec["properties"], dict):
             return f"Parameter '{name}' object schema 'properties' must be an object."
         sub_schema = spec.get("properties") or {}
+        for sub_name, sub_spec in sub_schema.items():
+            if isinstance(sub_spec, dict) and sub_spec.get("type") in ("object", "object[]"):
+                return f"Parameter '{name}.{sub_name}' MUST NOT nest '{sub_spec.get('type')}' inside 'object'."
         return validate_params(sub_schema, value, prefix=f"{name}.")
+
+    if ptype == "object[]":
+        if not isinstance(value, list):
+            return f"Parameter '{name}' must be an array of objects."
+        if "fields" in spec and "properties" not in spec:
+            return f"Parameter '{name}' uses deprecated 'fields'; v1.0 requires 'properties'."
+        if "properties" not in spec or not isinstance(spec["properties"], dict):
+            return f"Parameter '{name}' object[] schema requires 'properties' object."
+        sub_schema = spec["properties"]
+        for sub_name, sub_spec in sub_schema.items():
+            if isinstance(sub_spec, dict) and sub_spec.get("type") in ("object", "object[]"):
+                return f"Parameter '{name}[].{sub_name}' MUST NOT nest '{sub_spec.get('type')}' inside 'object[]'."
+        err = _validate_array_bounds(name, spec, value)
+        if err is not None:
+            return err
+        for idx, item in enumerate(value):
+            if not isinstance(item, dict):
+                return f"Parameter '{name}[{idx}]' must be an object."
+            item_err = validate_params(sub_schema, item, prefix=f"{name}[{idx}].")
+            if item_err is not None:
+                return item_err
+        return None
 
     return f"Unsupported parameter type {ptype!r} for '{name}'."
 
@@ -222,6 +248,7 @@ def normalize_frame(frame: dict[str, Any], *, default_seat: str | None = None) -
             nact = dict(act)
             nact.setdefault("params", {})
             nact.setdefault("destructive", False)
+            nact.setdefault("sync", "strict")
             norm_actions.append(nact)
     out["actions"] = norm_actions
     return out
