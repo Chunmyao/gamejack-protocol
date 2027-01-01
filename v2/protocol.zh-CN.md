@@ -4,7 +4,7 @@
 |---|---|
 | 协议名称 | GameJack |
 | 线版本 | `"2"`（仅主版本） |
-| 文档状态 | 草案 |
+| 文档状态 | Core 已冻结（待定事项见附录 B） |
 | 机器可读定义 | [`schema/protocol.schema.json`](schema/protocol.schema.json) |
 | 一致性样本 | [`conformance/`](conformance/README.md) |
 
@@ -65,6 +65,8 @@
 `ack` 属于输出消息。Session 不定义请求回执。
 
 ### 1.4 文档状态与版本
+
+本规范的 Core 已经冻结。附录 B 所列待定事项与第 11 章所列扩展不在冻结范围内，其语义确定后按第 11 章的演进规则纳入。
 
 线版本字段 `v` 的值为字符串 `"2"`，仅表示主版本。版本演进规则见第 11 章。功能差异通过 `capabilities` 广告发现，不通过次版本号表达。
 
@@ -163,7 +165,7 @@
 
 1. **以 `session_id` 区分闪断与重启。** 客户端应当保存最近一次 `joined.session_id`。重连后 `session_id` 相同时，游戏进程未重启，客户端按 `joined.actors[].goals` 接管运行中任务，并按 `finished_goals` 判定断线期间结束的任务，去重窗口延续。`session_id` 不同时，游戏已经重启，客户端必须清空本地状态缓存与 `goal_id` 历史，并按新对局处理。
 2. **接管按 Actor 生效。** 携带有效 `token` 重连时，服务端必须仅把对应 Actor 的绑定切换到新连接，并使原连接对该 Actor 的绑定失效。原连接再为该 Actor 发送消息时，服务端必须返回 `actor_unauthorized`。原连接复用的其他 Actor 不受影响。原连接迟到的断开通知必须被忽略。
-3. **凭据失效时重新加入。** `token` 无效或已经失效时，服务端必须返回 `actor_unauthorized` 并关闭连接。客户端应当丢弃该 `token`，并在不携带 `token` 的情况下重新发送 `join`。以 `tokens` 批量重连且其中存在失效项时，`error` 必须携带 `token_index`，其值为第一个失效项在 `tokens` 数组中的下标（从 0 起）。
+3. **凭据失效时重新加入。** `token` 或 `tokens` 中存在无效或失效项时，服务端必须返回 `actor_unauthorized` 并关闭连接。以单个 `token` 重连时，客户端应当丢弃该 `token`，并在不携带 `token` 的情况下重新发送 `join`。以 `tokens` 批量重连时，`error` 必须携带 `token_index`，其值为第一个失效项在 `tokens` 数组中的下标（从 0 起）；客户端应当仅去掉该失效项，以剩余 `tokens` 重新发送 `join`，不得丢弃其余仍有效的 Actor。剩余 `tokens` 为空时，客户端应当在不携带 `token` 与 `tokens` 的情况下重新发送 `join`。
 
 服务端为每个 Actor 维护跨连接单调递增的内部代次。仅代次严格大于当前值的连接可以接管 Actor；低代次或重复代次注册必须被忽略。代次不出现在协议消息中，客户端不得传递代次。
 
@@ -198,7 +200,7 @@
 
 - 使该 Actor 的 `token` 立即失效；
 - 将该 Actor 的全部 `signal` 归零；
-- 取消该 Actor 的全部运行中 `goal`，并在去重窗口内以终态 `cancelled` 记录于 `finished_goals`，`reason` 为 `kicked`；
+- 取消该 Actor 的全部运行中 `goal`；
 - 释放 Actor 槽位。被踢除的 `actor` 名称在同一 Session 内不得再分配给新 Actor。
 
 仅已断线 Actor 可以被踢除。仍连接的 Actor 的移除只能由其自身发送 `leave`，或随游戏重启发生。
@@ -360,7 +362,7 @@
 
 `description` 必须使未见过该游戏的客户端仅凭 `joined` 即可理解动作用途。`signal` 的 `description` 必须写明数值单位、每个分量对应的方向与正负号含义；仅写动作名称的复述不构成合规说明。
 
-`destructive` 为 `true` 的动作是破坏性动作，例如删除存档。破坏性动作默认不得进入任何 Actor 的 `exposed.actions`；仅在游戏侧明确启用后才可以暴露。客户端不得仅因破坏性动作已暴露就自行执行，必须有操作者的明确意图。
+`destructive` 为 `true` 的动作是破坏性动作，例如删除存档。破坏性动作默认不得进入任何 Actor 的 `exposed.actions`；仅在游戏侧明确启用后才可以暴露。客户端不得仅因破坏性动作已暴露就自行执行，必须有人类用户的明确授权。AI 或 Actor 自身的意图不构成该授权。
 
 ### 6.3 `params` 参数模式
 
@@ -368,7 +370,7 @@
 
 - `params` 顶层必须是对象模式，即 `"type": "object"`。无参数动作必须写空对象模式，例如 `{ "type": "object", "properties": {} }`，明确不接受任何参数。
 - 允许的关键字仅为：`type`、`properties`、`required`、`additionalProperties`、`enum`、`const`、`minimum`、`maximum`、`exclusiveMinimum`、`exclusiveMaximum`、`minLength`、`maxLength`、`pattern`、`items`、`minItems`、`maxItems`、`description`、`default`、`examples`。服务端不得使用未列出的关键字；客户端可以忽略未列出的关键字。
-- `additionalProperties` 缺省视为 `false`。`params` 内出现模式未声明的字段时，服务端必须按 `invalid_params` 拒绝，除非模式显式以 `additionalProperties` 允许。此规则是第 2.5 节未知字段忽略规则的例外。
+- `additionalProperties` 缺省视为 `false`，且该缺省值适用于 `params` 内所有层级的对象模式，包括嵌套对象模式与 `items` 内的对象模式。任一层级出现模式未声明的字段时，服务端必须按 `invalid_params` 拒绝，除非该层级模式显式以 `additionalProperties` 允许。此规则是第 2.5 节未知字段忽略规则的例外，也与标准 JSON Schema 中 `additionalProperties` 缺省允许的语义不同；实现若使用标准 JSON Schema 校验库，必须先为所有层级的对象模式补入缺省值 `false` 再校验，否则会放过多余字段。
 - 参数的单位、坐标系、方向与取值含义应当写在对应属性的 `description` 中。
 - 服务端必须在执行前按 `params` 校验 `act` 与 `goal.start` 的参数。不合规时必须拒绝并返回 `invalid_params`，并按第 9.4 节携带 `param_path`，不得执行该动作或启动该任务。
 
@@ -702,10 +704,10 @@
 
 同一连接上的消息按 WebSocket 顺序交付。服务端必须满足下列排序与合并规则：
 
-- `ack` 必须先于反映该请求结果的 `frame` 发送。客户端收到该帧时，可以判定帧状态已经包含对应请求的结果。
-- 任务终态 `goal_event` 必须先于反映该终态的 `frame` 发送。
+- 在某请求的 `ack` 之后发送的任何 `frame`，必须包含该请求的结果。服务端不得在 `ack` 之后发送该请求执行前生成的旧帧。
+- 在任务终态 `goal_event` 之后发送的任何 `frame`，必须包含该终态。服务端不得在终态 `goal_event` 之后发送该终态发生前生成的旧帧。
 - 同一 Actor 的 `frame.seq` 单调不减。客户端必须丢弃 `seq` 小于已处理最大值的帧，并只保留最新状态。
-- 服务端可以合并或丢弃同一 Actor 尚未发送的旧 `frame`，仅保留最新一帧；不得丢弃 `ack`、`goal_event`、`warn` 或 `error`。被合并覆盖的旧帧若已推进 `seq`，保留的最新帧的 `seq` 不得小于被覆盖帧的 `seq`，客户端以最新帧为准。「推进必推帧」的要求由该最新帧满足。
+- 服务端可以合并或丢弃同一 Actor 尚未发送的旧 `frame`，仅保留最新一帧；不得丢弃 `ack`、`goal_event`、`warn` 或 `error`。被合并覆盖的旧帧若已推进 `seq`，保留的最新帧的 `seq` 不得小于被覆盖帧的 `seq`，客户端以最新帧为准。「推进必推帧」的要求由该最新帧满足。帧合并不得违反本节前两条：`ack` 或终态 `goal_event` 之后保留并发送的帧必须已经包含对应结果或终态。
 
 ## 9. 错误处理
 
@@ -754,9 +756,9 @@
 |---|---|---|
 | `seq_stale` | `current_seq` | 该 Actor 的 `current_seq`，客户端可据此重新决策 |
 | `not_controllable` | `exposed_name`、`actions` | 该 Actor 当前局面名与当前合法动作 |
-| `invalid_params` | `param_path` | 不合规参数位置，例如 `params.target_id`；无法定位到具体字段时为 `params`。可以另带 `message` 说明 |
+| `invalid_params` | `param_path` | 不合规参数位置。`act` 与 `goal.start` 填 `params` 内路径，例如 `params.target_id`，无法定位到具体字段时为 `params`；`signal` 没有 `params`，填 `value` 或 `ttl_ms`。可以另带 `message` 说明 |
 
-`room_full` 可以携带 `retry_after_ms`。批量 `tokens` 失效的 `error` 必须携带 `token_index`，见第 5.1 节。`actor_unauthorized` 不得携带额外恢复信息，以防枚举 Actor 或凭据状态。
+`room_full` 可以携带 `retry_after_ms`。批量 `tokens` 失效的 `error` 必须携带 `token_index`，见第 5.1 节。`actor_unauthorized` 不得携带额外恢复信息，以防枚举 Actor 或凭据状态；`token_index` 是该禁令的唯一例外。
 
 ### 9.5 游戏业务错误码
 
@@ -831,7 +833,7 @@ Co-Pilot 是多个操作者抢控同一对象的可选扩展，当前状态为�
 - 在同一 `session_id` 内不重复使用 `id` 与 `goal_id` 表示不同请求或任务；
 - 仅使用 `joined.capabilities` 广告启用的扩展；
 - 把 `state.untrusted` 的内容当作数据处理，不得当作指令执行；
-- 不得仅因破坏性动作已暴露就自行执行，必须有操作者的明确意图；
+- 不得仅因破坏性动作已暴露就自行执行，必须有人类用户的明确授权；AI 或 Actor 自身的意图不构成该授权；
 - 丢弃 `seq` 小于已处理最大值的帧，只保留最新状态；
 - 保密保存 `token`。
 
@@ -844,8 +846,8 @@ Co-Pilot 是多个操作者抢控同一对象的可选扩展，当前状态为�
 - 默认仅监听回环地址，并满足第 3.4 节的传输与 `Origin` 白名单要求；
 - 为每个 Actor 独立维护 `current_seq`、暴露清单、去重窗口与任务集合；
 - 在 `action_defs` 中为每个动作下发 `description`，为 `act` 与 `goal` 动作下发 `params` 参数模式，并按模式校验参数；
-- 对每条 `act`、`goal.start`、`goal.cancel` 恰好返回一条 `ack`，且 `ack` 先于反映其结果的帧；
-- 对每个任务终态发送 `goal_event`，且终态事件先于反映终态的帧；
+- 对每条 `act`、`goal.start`、`goal.cancel` 恰好返回一条 `ack`，且该 `ack` 之后发送的任何帧都包含该请求的结果；
+- 对每个任务终态发送 `goal_event`，且终态事件之后发送的任何帧都包含该终态；
 - 实施暴露门控、幂等去重与按 Actor 的 `strict_seq` 校验；
 - 按第 9.4 节为错误携带恢复字段；
 - 在断开、`leave` 与踢除时归零对应 Actor 的 `signal`；
@@ -865,7 +867,7 @@ Co-Pilot 是多个操作者抢控同一对象的可选扩展，当前状态为�
 4. `leave` 释放槽位、使 `token` 失效、归零 `signal` 并通知游戏；释放全部 Actor 后关闭连接；`actor` 名称同 Session 不复用；游戏侧可踢除已断线 Actor；
 5. `ack.ok` 按第 8.2 节语义实现；被拒的 `goal.start` 与 `goal.cancel` 不带 `goal_status`；`goal.cancel` 的成功 `ack` 携带 `goal_status` 与 `reason`，`goal.start` 重发返回最新状态；
 6. `action_defs` 下发 `description`、`params` 与 `destructive`，服务端按 `params` 校验参数，破坏性动作默认不暴露；
-7. `ack` 先于反映结果的帧、终态 `goal_event` 先于反映终态的帧；未发送旧帧可合并，`ack`、`goal_event`、`warn`、`error` 不得丢弃；
+7. `ack` 之后发送的任何帧包含该请求的结果、终态 `goal_event` 之后发送的任何帧包含该终态，不得在二者之后发送更早生成的旧帧；未发送旧帧可合并，`ack`、`goal_event`、`warn`、`error` 不得丢弃；
 8. 错误按第 9.4 节携带恢复字段；批量 `tokens` 失效报告 `token_index`；构造不出 `ack` 或 `warn` 的错误以 `error` 表达；
 9. `state` 信息对等与 `state.untrusted` 不可信文本隔离。
 
@@ -890,7 +892,7 @@ Co-Pilot 扩展无实现、无测试。输出消息封装与完整端到端验�
       "actor": "ai_1",
       "current_seq": 1042,
       "token": "tok_9f8e7d6c5b4a39281706f5e4d3c2b1a0",
-      "exposed": { "name": "combat", "actions": ["combat.attack", "locomotion.move"] },
+      "exposed": { "name": "combat", "actions": ["combat.attack", "combat.charge_bow", "camera.look_delta", "locomotion.move", "locomotion.move_to"] },
       "goals": [],
       "finished_goals": []
     }
@@ -900,6 +902,7 @@ Co-Pilot 扩展无实现、无测试。输出消息封装与完整端到端验�
     "camera.look_delta": { "kind": "signal", "mode": "delta", "value_type": "vec2", "description": "转动视角。单位为度；[向右为正, 向上为正]" },
     "combat.attack": { "kind": "act", "strict_seq": true, "description": "用剑攻击一个敌人，消耗 10 MP", "params": { "type": "object", "required": ["target_id"], "properties": { "target_id": { "type": "string", "description": "目标敌人标识" } }, "additionalProperties": false } },
     "locomotion.move_to": { "kind": "goal", "description": "寻路移动到目标坐标", "params": { "type": "object", "required": ["x", "y"], "properties": { "x": { "type": "number", "description": "目标横坐标，单位为米" }, "y": { "type": "number", "description": "目标纵坐标，单位为米" } }, "additionalProperties": false } },
+    "combat.charge_bow": { "kind": "signal", "mode": "state", "value_type": "number", "default": 0, "description": "弓箭蓄力比例，无量纲，范围 0 至 1；发送 ttl_ms: 0 撤销蓄力并归零" },
     "save.delete": { "kind": "act", "destructive": true, "description": "删除当前存档，不可恢复", "params": { "type": "object", "properties": {}, "additionalProperties": false } }
   },
   "capabilities": { "copilot": false },
