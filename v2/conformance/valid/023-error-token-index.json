@@ -1,0 +1,5 @@
+{
+  "type": "error",
+  "code": "actor_unauthorized",
+  "token_index": 1
+}

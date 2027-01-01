@@ -1,0 +1,5 @@
+{
+  "type": "error",
+  "code": "room_full",
+  "retry_after_ms": 5000
+}

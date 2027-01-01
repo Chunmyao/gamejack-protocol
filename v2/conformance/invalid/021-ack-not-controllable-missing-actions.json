@@ -1,0 +1,8 @@
+{
+  "type": "ack",
+  "actor": "ai_1",
+  "id": "r_04",
+  "ok": false,
+  "code": "not_controllable",
+  "exposed_name": "dialog_choice"
+}

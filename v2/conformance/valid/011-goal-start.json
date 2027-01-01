@@ -4,6 +4,7 @@
   "goal_id": "g_01",
   "action": "locomotion.move_to",
   "params": {
-    "x": 12.5
+    "x": 12.5,
+    "y": 4.0
   }
 }

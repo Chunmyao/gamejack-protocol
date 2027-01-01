@@ -1,0 +1,8 @@
+{
+  "type": "ack",
+  "actor": "ai_1",
+  "id": "r_05",
+  "ok": false,
+  "code": "seq_stale",
+  "current_seq": 1042
+}

@@ -1,0 +1,12 @@
+{
+  "type": "warn",
+  "actor": "ai_1",
+  "action": "locomotion.move",
+  "code": "not_controllable",
+  "count": 3,
+  "exposed_name": "dialog_choice",
+  "actions": [
+    "dialog.confirm",
+    "dialog.cancel"
+  ]
+}

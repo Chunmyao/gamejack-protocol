@@ -6,7 +6,6 @@
     "name": "my-rpg",
     "version": "0.3.1"
   },
-  "current_seq": 1,
   "actors": [
     {
       "actor": "ai_1",
@@ -15,7 +14,8 @@
         "name": "combat",
         "actions": []
       },
-      "goals": []
+      "goals": [],
+      "current_seq": 1
     }
   ],
   "action_defs": {},

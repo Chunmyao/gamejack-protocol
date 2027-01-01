@@ -1,0 +1,13 @@
+{
+  "type": "ack",
+  "actor": "ai_1",
+  "id": "r_04",
+  "ok": false,
+  "code": "not_controllable",
+  "goal_id": "g_02",
+  "goal_status": "running",
+  "exposed_name": "dialog_choice",
+  "actions": [
+    "dialog.confirm"
+  ]
+}

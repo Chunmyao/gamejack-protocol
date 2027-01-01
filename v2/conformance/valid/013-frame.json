@@ -12,7 +12,15 @@
   },
   "state": {
     "hp": 72,
-    "scene": "tavern"
+    "scene": "tavern",
+    "untrusted": {
+      "chat": [
+        {
+          "from": "player_2",
+          "text": "你好"
+        }
+      ]
+    }
   },
   "goals": [
     {

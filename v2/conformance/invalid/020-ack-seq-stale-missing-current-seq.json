@@ -1,0 +1,7 @@
+{
+  "type": "ack",
+  "actor": "ai_1",
+  "id": "r_05",
+  "ok": false,
+  "code": "seq_stale"
+}

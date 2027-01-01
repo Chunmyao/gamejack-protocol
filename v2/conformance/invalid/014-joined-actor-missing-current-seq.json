@@ -1,0 +1,100 @@
+{
+  "type": "joined",
+  "v": "2",
+  "session_id": "ses_9f8e7d6c5b4a3928",
+  "game": {
+    "name": "my-rpg",
+    "version": "0.3.1"
+  },
+  "actors": [
+    {
+      "actor": "ai_1",
+      "token": "tok_9f8e7d6c5b4a39281706f5e4d3c2b1a0",
+      "exposed": {
+        "name": "combat",
+        "actions": [
+          "combat.attack",
+          "locomotion.move"
+        ]
+      },
+      "goals": [],
+      "finished_goals": []
+    }
+  ],
+  "action_defs": {
+    "locomotion.move": {
+      "kind": "signal",
+      "mode": "state",
+      "value_type": "vec2",
+      "default": [
+        0.0,
+        0.0
+      ],
+      "max_ttl_ms": 5000,
+      "description": "移动摇杆。分量为无量纲比例，范围 -1 至 1；[向右为正, 向前为正]"
+    },
+    "camera.look_delta": {
+      "kind": "signal",
+      "mode": "delta",
+      "value_type": "vec2",
+      "description": "转动视角。单位为度；[向右为正, 向上为正]"
+    },
+    "combat.attack": {
+      "kind": "act",
+      "strict_seq": true,
+      "description": "用剑攻击一个敌人，消耗 10 MP",
+      "params": {
+        "type": "object",
+        "required": [
+          "target_id"
+        ],
+        "properties": {
+          "target_id": {
+            "type": "string",
+            "description": "目标敌人标识"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "locomotion.move_to": {
+      "kind": "goal",
+      "description": "寻路移动到目标坐标",
+      "params": {
+        "type": "object",
+        "required": [
+          "x",
+          "y"
+        ],
+        "properties": {
+          "x": {
+            "type": "number",
+            "description": "目标横坐标，单位为米"
+          },
+          "y": {
+            "type": "number",
+            "description": "目标纵坐标，单位为米"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "save.delete": {
+      "kind": "act",
+      "destructive": true,
+      "description": "删除当前存档，不可恢复",
+      "params": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    }
+  },
+  "capabilities": {
+    "copilot": false
+  },
+  "limits": {
+    "max_message_size": 1048576,
+    "max_actors_per_join": 8
+  }
+}

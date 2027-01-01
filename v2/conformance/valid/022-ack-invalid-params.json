@@ -1,0 +1,9 @@
+{
+  "type": "ack",
+  "actor": "ai_1",
+  "id": "r_06",
+  "ok": false,
+  "code": "invalid_params",
+  "param_path": "params.target_id",
+  "message": "target_id is required"
+}
