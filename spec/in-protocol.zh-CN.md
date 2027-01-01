@@ -171,6 +171,7 @@
      - 同槽位存在自身运行中 `goal` 时，同源 `signal` 不打断自身 `goal` 且**默认忽略**（除非该动作在 `action_defs` 显式允许叠加微调）；
      - 同源 `act` 按 `interrupts_goal`（默认 `true`）决定是否打断自身 `goal`。
    - **跨源仲裁（不同 `actor` 争抢同一槽位）**：
+     - 槽位默认采用 **独占模式（`exclusive`）**（按下方优先级规则仲裁）；若某 `delta` 类 `signal` 动作在 `action_defs` 中显式声明为 **叠加模式（`additive`，如副驾驶辅助压枪 / 陀螺仪叠加瞄准）**，同一逻辑步内不同 `actor` 的 `delta` 直接相加生效，不触发互斥屏蔽。
      - 仅非默认值（含非零 `delta`）的活跃 `signal` 才能抢占槽位并刷新 `hold_ms` 滞留窗口（默认 300~500ms）；闲置输入持续发送默认值不占位、不续期。
      - **无运行中 `goal` 时**：更高优先级的活跃 `signal` 立即接管槽位并刷新 `hold_ms`；低优先级在 `hold_ms` 窗口过期前一律忽略（`act` / `goal.start` 返回 `slot_busy`）。
      - **已有他人运行中 `goal` 时**：跨源打断（无论来源是 `goal.start`、`signal` 还是 `act`）统一要求优先级严格大于当前占用者，否则拒绝（`slot_busy`，`signal` 直接忽略）；成功打断时触发 `interrupted`（`reason: "slot_override"`）。
