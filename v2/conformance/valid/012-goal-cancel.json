@@ -1,0 +1,5 @@
+{
+  "type": "goal.cancel",
+  "id": "r_03",
+  "goal_id": "g_01"
+}

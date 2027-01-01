@@ -1,0 +1,25 @@
+{
+  "type": "frame",
+  "actor": "ai_1",
+  "seq": 1043,
+  "exposed": {
+    "name": "dialog_choice",
+    "actions": [
+      "dialog.confirm",
+      "dialog.cancel"
+    ],
+    "deadline_ms": 8000
+  },
+  "state": {
+    "hp": 72,
+    "scene": "tavern"
+  },
+  "goals": [
+    {
+      "goal_id": "g_01",
+      "action": "locomotion.move_to",
+      "status": "running",
+      "progress": 0.4
+    }
+  ]
+}

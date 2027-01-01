@@ -1,0 +1,9 @@
+{
+  "type": "frame",
+  "actor": "ai_1",
+  "seq": 1,
+  "exposed": {
+    "actions": []
+  },
+  "state": {}
+}

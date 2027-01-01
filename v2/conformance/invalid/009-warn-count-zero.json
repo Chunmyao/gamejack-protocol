@@ -1,0 +1,7 @@
+{
+  "type": "warn",
+  "actor": "ai_1",
+  "action": "locomotion.move",
+  "code": "invalid_params",
+  "count": 0
+}

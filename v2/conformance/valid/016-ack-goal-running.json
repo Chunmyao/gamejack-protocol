@@ -1,0 +1,8 @@
+{
+  "type": "ack",
+  "actor": "ai_1",
+  "id": "r_02",
+  "ok": true,
+  "goal_id": "g_01",
+  "goal_status": "running"
+}

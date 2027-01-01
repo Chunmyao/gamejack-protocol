@@ -1,0 +1,7 @@
+{
+  "type": "goal_event",
+  "actor": "ai_1",
+  "goal_id": "g_01",
+  "status": "failed",
+  "reason": "path_blocked"
+}

@@ -1,0 +1,9 @@
+{
+  "type": "goal.start",
+  "id": "r_02",
+  "goal_id": "g_01",
+  "action": "locomotion.move_to",
+  "params": {
+    "x": 12.5
+  }
+}

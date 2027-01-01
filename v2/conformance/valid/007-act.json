@@ -1,0 +1,9 @@
+{
+  "type": "act",
+  "id": "r_01",
+  "action": "combat.attack",
+  "params": {
+    "target_id": "enemy_2"
+  },
+  "state_seq": 1042
+}

@@ -1,0 +1,7 @@
+{
+  "type": "ack",
+  "actor": "ai_1",
+  "id": "r_02",
+  "ok": false,
+  "code": "not_enough_mana"
+}

@@ -1,0 +1,6 @@
+{
+  "type": "signal",
+  "action": "locomotion.move",
+  "value": "forward",
+  "ttl_ms": 200
+}

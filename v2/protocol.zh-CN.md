@@ -1,91 +1,775 @@
-# GameJack 核心协议规范（v2）
+# GameJack 协议规范
 
-> 状态：v2 新构思统一草案（2027-01-01 由 Session / In / Out 三份文档合并，待 LIU 审）。线版本 `v: "2"`，只带主版本、同主版本 additive，功能差异走 `capabilities` 广告；取代过渡产物 [`RFC-1.0`](../spec/RFC-1.0.zh-CN.md)。目录名不等于已发布 v2，正式发布待协议闭环与实机验证。
-> 定位：开发阶段原生接入的通用操控与观测总线。Session 负责连上游戏、认领 `Actor`、重连与能力发现；In 负责把操作安全、无歧义地送进游戏；Out 负责把局面、回执与事件无歧义地送回操作者。游戏自己的玩法规则（什么时候算暂停、推摇杆打不打断寻路、任务多久算超时、掉线后任务要不要继续跑）与状态字段、推帧节奏，全部留给游戏自己决定；协议只管消息语义与信封。
-> 多人抢控同一个角色（人机共驾）见独立可选扩展：[`in-copilot-ext.zh-CN.md`](../spec/in-copilot-ext.zh-CN.md)（未来方向，暂缓实现，见附录 B）。
-
-## 总览与边界
-
-| 层 | 职责 | 本文章节 |
-|---|---|---|
-| Session | 握手、`actor` 注册/凭据、能力广告、`limits`、重连顶号、`leave` | 第 1 章 |
-| In | 三原语 `act` / `signal` / `goal.*`、暴露门控、去重、`strict_seq`、断连归零 | 第 2 章 |
-| Out | 帧信封（`exposed` name/deadline）、`ack`、`goal_event`、`warn`；槽位占用随 Co-Pilot ext | 第 3 章 |
-
-阅读顺序即连接生命周期：先 Session 连上并拿到 `action_defs` 与接缝状态，再按 In 发操作、按 Out 收帧与回执。`ack` 归 Out，Session 不定义回执。
+| 项目 | 内容 |
+|---|---|
+| 协议名称 | GameJack |
+| 线版本 | `"2"`（仅主版本） |
+| 文档状态 | 草案 |
+| 机器可读定义 | [`schema/protocol.schema.json`](schema/protocol.schema.json) |
+| 一致性样本 | [`conformance/`](conformance/README.md) |
 
 ## 目录
 
-- 第 1 章 Session 层（怎么连上、认领与重连）
-  - 1.1 先记住 5 条最基本的约定
-  - 1.2 核心消息（`join` / `joined` / `sync` / `leave` / `error`）
-  - 1.3 `token` 规格与重连规则
-  - 1.4 Session 错误码速查表
-- 第 2 章 In 方向（怎么给游戏发操作）
-  - 2.1 先记住 3 条最基本的约定
-  - 2.2 三原语（`act` / `signal` / `goal.*`）
-  - 2.3 内置的 4 道兜底保险
-  - 2.4 速查表
-- 第 3 章 Out 方向（游戏怎么把局面告诉你）
-  - 3.1 先记住 3 条最基本的约定
-  - 3.2 状态帧 `frame`
-  - 3.3 回执 `ack`
-  - 3.4 长任务事件 `goal_event`
-  - 3.5 限频告警 `warn`
-  - 3.6 槽位占用 `slot`（Co-Pilot 扩展，Core 不发）
-  - 3.7 速查表
-- 附录 A 来源与 `c848e6d` 差异
-- 附录 B 实现状态与未来方向
+- [1. 引言](#1-引言)
+- [2. 规范约定](#2-规范约定)
+- [3. 传输层](#3-传输层)
+- [4. 连接生命周期](#4-连接生命周期)
+- [5. Session 消息](#5-session-消息)
+- [6. 动作定义](#6-动作定义)
+- [7. 输入消息](#7-输入消息)
+- [8. 输出消息](#8-输出消息)
+- [9. 错误处理](#9-错误处理)
+- [10. 安全与信息隔离](#10-安全与信息隔离)
+- [11. 扩展与兼容性](#11-扩展与兼容性)
+- [12. 一致性](#12-一致性)
+- [附录 A. 完整消息示例（非规范性）](#附录-a-完整消息示例非规范性)
+- [附录 B. 待定事项登记表](#附录-b-待定事项登记表)
+- [附录 C. 参考资料](#附录-c-参考资料)
 
----
+## 1. 引言
 
-## 1. Session 层（怎么连上、认领与重连）
+### 1.1 目的与适用范围
 
-负责“连上游戏、认领 `Actor`、一次性拿到动作字典、闪断重连顶号与能力发现”。
+本规范定义 GameJack 客户端与服务端之间的消息格式、连接生命周期、输入语义、输出语义、错误处理与一致性要求。GameJack 是开发阶段原生接入的通用操控与观测总线，面向 AI、手柄与无障碍设备等操作者。
 
-### 1.1 先记住 5 条最基本的约定
+本规范适用于实现 GameJack 客户端、服务端或多路复用网关的程序。
 
-- **传输层零新增，安全要求自带**：控制面跑在标准 WebSocket（JSON 文本帧）上，天然保证消息边界与可靠有序。服务端**必须**默认只监听回环地址（`127.0.0.1`/`::1`），不得默认绑定 `0.0.0.0`；校验非回环 `Origin`；跨网暴露必须显式开启且使用 `wss://`。
-- **原生 Ping/Pong 保活，给数字**：不造应用层 `ping`/`pong` JSON 消息。服务端每 **15 秒**发一次 WebSocket Ping，**10 秒**内未收到 Pong 即判定**真实掉线**，触发 §2.3.4 的“归零 `signal` + 通知游戏（不强杀 `goal`）”。连接正常关闭同理。
-- **内部代次不上协议线**：`token` 是重连顶号的唯一钥匙；服务端收到有效 `token` 时在内部把对应 `Actor` 的连接代次号加一，客户端不需要感知或传递代次号。
-- **静态字典只发一次，动态局面随帧走**：动作配置 `action_defs` 在握手成功时一次性下发；此刻能按什么由 §3.2 帧的 `exposed` 按 `Actor` 动态暴露。`joined` 同时带齐接缝三字段（`current_seq`、初始 `exposed`、运行中 `goal` 列表），加入即可动，不等首帧猜。
-- **版本只带主版本**：`v` 是主版本字符串（如 `"2"`）。同主版本内只许 additive 演进（加可选字段、加新消息类型、加新错误码），未知字段一律忽略；未知 `type` 分方向——客户端忽略服务端未知消息，服务端对客户端未知 `type` 报 `malformed`；破坏性变更升主版本。功能差异不靠次版本号，靠 `capabilities` 广告发现（§1.2）。服务端不支持客户端主版本时报 `version_mismatch` 并关连接；`joined.v` 回服务端主版本，不存在“协商出次版本”。
+### 1.2 非目标
 
----
+本规范不定义以下内容：
 
-### 1.2 核心消息（2 条握手 + 1 条按需同步 + 1 条主动离开）
+- 游戏玩法规则，包括暂停条件、任务超时、任务被输入打断的条件；
+- 游戏状态对象 `state` 的字段；
+- 游戏推帧节奏，但第 8.1 节规定的强制推帧时机除外；
+- 人类用户界面的呈现方式；
+- 多个操作者抢控同一对象的仲裁，该功能属于 Co-Pilot 扩展（见第 11.4 节）。
 
-#### 消息一：`join`（客 → 服：建连认领或重连顶号）
+### 1.3 协议模型
 
-建立 WebSocket 连接后的第一条消息必须是 `join`（未完成握手前收到的其他消息一律拒收并关闭连接）。支持**单连简写**和**多路复用网关**两种写法：
+| 角色 | 定义 |
+|---|---|
+| 客户端 | 发起 WebSocket 连接并发送 `join` 的程序 |
+| 服务端 | 接受连接、维护 Actor 与游戏状态并发送输出消息的程序 |
+| Actor | 一个独立操作者。每个 Actor 独立拥有暴露清单、去重窗口与任务集合 |
+| Session | 服务端一次游戏进程或对局宿主的运行期。由 `session_id` 标识，游戏重启后 `session_id` 必须变化 |
+| 网关 | 在一条连接上复用多个 Actor 的客户端 |
+
+协议由三部分组成：
+
+| 部分 | 职责 | 章节 |
+|---|---|---|
+| Session | 握手、Actor 注册与凭据、能力广告、限制、重连接管、主动离开 | 第 5 章 |
+| 输入 | `act`、`signal`、`goal.start`、`goal.cancel` 的语义、暴露门控、幂等与帧号校验 | 第 7 章 |
+| 输出 | `frame`、`ack`、`goal_event`、`warn` 的格式与发送时机 | 第 8 章 |
+
+`ack` 属于输出消息。Session 不定义请求回执。
+
+### 1.4 文档状态与版本
+
+线版本字段 `v` 的值为字符串 `"2"`，仅表示主版本。版本演进规则见第 11 章。功能差异通过 `capabilities` 广告发现，不通过次版本号表达。
+
+## 2. 规范约定
+
+### 2.1 规范性与非规范性内容
+
+除标明为非规范性的附录 A 与示例外，本规范正文均为规范性内容。示例不增加、不减少正文规定的要求。
+
+机器可读定义见 [`schema/protocol.schema.json`](schema/protocol.schema.json)。Schema 只编码本规范已经确定的字段与约束；正文与 Schema 冲突时，以正文为准。
+
+### 2.2 要求关键词
+
+本规范使用下列关键词表示要求等级，对应 BCP 14（RFC 2119 与 RFC 8174）的 `MUST`、`MUST NOT`、`SHOULD`、`SHOULD NOT`、`MAY`：
+
+| 关键词 | 含义 |
+|---|---|
+| 必须 | 绝对要求。不满足该要求的实现不符合本规范 |
+| 不得 | 绝对禁止 |
+| 应当 | 推荐要求。仅在理解并权衡全部后果后，方可偏离 |
+| 不应当 | 不推荐。仅在理解并权衡全部后果后，方可采用 |
+| 可以 | 可选。实现可以选择采用或不采用 |
+
+### 2.3 术语
+
+| 术语 | 定义 |
+|---|---|
+| 暴露清单 | 某 Actor 当前可以操作的动作集合，由 `exposed` 表示 |
+| 决策局面 | 影响操作者下一步决策的游戏局面。回合、阶段、弹窗与暴露清单变化均属于决策局面变化 |
+| `current_seq` | 服务端当前决策帧号。单调不减，切关不归零 |
+| 终态 | `goal` 的 `succeeded`、`failed`、`cancelled` 三种结束状态 |
+| 去重窗口 | 服务端为每个 Actor 保留已交付请求编号与已终态任务记录的时间或数量范围 |
+| 接管 | 携带有效 `token` 的新连接取得某 Actor 的绑定，原连接对该 Actor 的绑定同时失效 |
+
+### 2.4 标识符、时间与数值
+
+- `actor`、`action`、`session_id`、`goal_id` 与请求 `id` 均为字符串。
+- 错误码、终态原因与 `exposed.name` 必须为小写 `snake_case`。
+- 协议时间统一使用现实单调毫秒，字段名以 `_ms` 结尾。实现不得把单调时钟冻结为常量。
+- `signal.value` 中的数值必须为有限数。`NaN` 与无穷大为非法值。
+- `progress` 为 0 至 1 之间的数字。
+
+### 2.5 未知字段与未知消息
+
+- 接收方必须忽略未知字段。
+- 客户端收到服务端未知 `type` 的消息时，必须忽略该消息，不得因此断开连接。
+- 服务端收到客户端未知 `type` 的消息时，必须按第 9 章返回 `malformed`。
+
+## 3. 传输层
+
+### 3.1 WebSocket 与 JSON 编码
+
+- 协议消息必须通过 WebSocket 文本帧传输。
+- 每条 WebSocket 文本帧必须包含一个 JSON 对象。
+- 协议不定义应用层 `ping` 或 `pong` JSON 消息。
+
+### 3.2 消息大小限制
+
+服务端必须在 `joined.limits.max_message_size` 中公布单条消息的字节上限。超过上限的消息必须以 `message_too_large` 拒绝，并关闭连接。
+
+### 3.3 Ping、Pong 与连接终止
+
+- 服务端必须每 15 秒发送一次 WebSocket Ping。
+- 服务端在 10 秒内未收到 Pong 时，必须判定连接真实掉线，并执行第 4.5 节的断开处理。
+- 连接正常关闭与真实掉线执行相同的 Actor 断开处理。
+
+### 3.4 监听地址、Origin 与跨网传输
+
+- 服务端必须默认仅监听回环地址 `127.0.0.1` 或 `::1`。
+- 服务端不得默认绑定 `0.0.0.0`。
+- 服务端必须校验非回环来源的 `Origin`。
+- 跨网暴露必须由部署者显式开启，并且必须使用 `wss://`。
+
+## 4. 连接生命周期
+
+### 4.1 状态机
+
+连接状态如下：
+
+| 状态 | 进入条件 | 允许的客户端消息 |
+|---|---|---|
+| 未握手 | WebSocket 连接建立 | `join` |
+| 已加入 | 服务端发送 `joined` | `sync`、`leave`、`act`、`signal`、`goal.start`、`goal.cancel` |
+| 已关闭 | 任一方关闭连接，或握手失败后服务端关闭连接 | 无 |
+
+未握手状态下收到 `join` 以外的消息时，服务端必须返回 `error` 并关闭连接。已加入状态下再次收到 `join` 时，服务端必须返回运行期 `malformed`，且不得关闭连接。
+
+### 4.2 首次加入
+
+客户端建立连接后发送的第一条消息必须是 `join`。服务端校验通过后必须发送 `joined`，并立即发送一帧 `frame`。首帧不推进 `current_seq`。
+
+### 4.3 重连接管
+
+重连接管遵循以下三条规则：
+
+1. **以 `session_id` 区分闪断与重启。** 客户端应当保存最近一次 `joined.session_id`。重连后 `session_id` 相同时，游戏进程未重启，客户端按 `joined.actors[].goals` 接管运行中任务，并按 `finished_goals` 判定断线期间结束的任务，去重窗口延续。`session_id` 不同时，游戏已经重启，客户端必须清空本地状态缓存与 `goal_id` 历史，并按新对局处理。
+2. **接管按 Actor 生效。** 携带有效 `token` 重连时，服务端必须仅把对应 Actor 的绑定切换到新连接，并使原连接对该 Actor 的绑定失效。原连接再为该 Actor 发送消息时，服务端必须返回 `actor_unauthorized`。原连接复用的其他 Actor 不受影响。原连接迟到的断开通知必须被忽略。
+3. **凭据失效时重新加入。** `token` 无效或已经失效时，服务端必须返回 `actor_unauthorized` 并关闭连接。客户端应当丢弃该 `token`，并在不携带 `token` 的情况下重新发送 `join`。
+
+服务端为每个 Actor 维护跨连接单调递增的内部代次。仅代次严格大于当前值的连接可以接管 Actor；低代次或重复代次注册必须被忽略。代次不出现在协议消息中，客户端不得传递代次。
+
+### 4.4 主动离开
+
+客户端发送 `leave` 后，服务端必须：
+
+- 将该 Actor 的全部 `signal` 归零；
+- 通知游戏该 Actor 已离开。运行中 `goal` 的继续、暂停或取消由游戏决定；
+- 释放 Actor 槽位；
+- 使对应 `token` 立即失效。
+
+`leave` 不关闭连接。同一连接上的其他 Actor 不受影响。Actor 槽位的释放路径仅为 `leave` 与游戏重启。客户端应当在正常退出时发送 `leave`。
+
+### 4.5 异常断开与游戏重启
+
+确认 Actor 当前连接真实断开后，服务端必须：
+
+- 将该 Actor 的全部 `signal` 归零；
+- 通知游戏断开事件；
+- 不得影响其他 Actor。
+
+运行中 `goal` 的继续、暂停或取消由游戏决定。
+
+游戏重启后，全部 `token` 失效，`session_id` 必须变化。
+
+## 5. Session 消息
+
+### 5.1 `join`
+
+**方向：** 客户端 → 服务端
+**适用状态：** 未握手
+**成功响应：** `joined`
+**失败响应：** `error`，随后关闭连接
+
+| 字段 | 类型 | 必填 | 约束 |
+|---|---|---|---|
+| `type` | string | 是 | 必须为 `"join"` |
+| `v` | string | 是 | 协议主版本。本规范为 `"2"` |
+| `client_info` | object | 否 | 包含 `name` 与 `version`，均为字符串。仅用于日志与界面展示 |
+| `token` | string | 否 | 单个 Actor 的重连凭据 |
+| `tokens` | string[] | 否 | 非空数组。元素不得重复。用于网关批量重连 |
+| `count` | integer | 否 | 正整数，默认 `1`。申请的新 Actor 数量 |
+| `extensions` | string[] | 否 | 客户端请求启用的扩展名 |
+
+处理规则：
+
+- `token`、`tokens`、`count` 不得同时出现。违反时必须返回 `malformed`。
+- 三者均不出现时，等价于申请 1 个新 Actor。
+- `tokens` 含重复元素时，必须返回 `malformed`。
+- `count` 超过 `joined.limits.max_actors_per_join`，或无可用 Actor 槽位时，必须返回 `room_full`。
+- 服务端不支持客户端主版本时，必须返回 `version_mismatch` 并关闭连接。
+- `extensions` 中未启用的扩展不构成错误。是否启用以 `joined.capabilities` 为准，客户端自行决定继续或断开。
+- 缺少必填字段、字段类型错误或互斥字段混传时，必须返回 `malformed`。
+
+### 5.2 `joined`
+
+**方向：** 服务端 → 客户端
+**适用状态：** 握手成功
+**响应：** 无。发送后必须立即发送首帧 `frame`
+
+| 字段 | 类型 | 必填 | 约束 |
+|---|---|---|---|
+| `type` | string | 是 | 必须为 `"joined"` |
+| `v` | string | 是 | 服务端主版本 |
+| `session_id` | string | 是 | 当前 Session 标识。游戏重启后必须变化 |
+| `game` | object | 是 | 包含 `name` 与 `version`，均为字符串 |
+| `current_seq` | integer | 是 | 当前已发布决策帧号 |
+| `actors` | object[] | 是 | 非空数组。结构见下表 |
+| `action_defs` | object | 是 | 动作字典。见第 6 章 |
+| `capabilities` | object | 是 | 扩展名到布尔值的映射。见第 5.6 节 |
+| `limits` | object | 是 | 服务端限制。见第 5.6 节 |
+
+`actors[]` 每项包含：
+
+| 字段 | 类型 | 必填 | 约束 |
+|---|---|---|---|
+| `actor` | string | 是 | Actor 标识 |
+| `token` | string | 是 | 该 Actor 的重连凭据。格式见第 5.7 节 |
+| `exposed` | object | 是 | 初始暴露清单。格式同第 8.1 节 |
+| `goals` | object[] | 是 | 运行中任务。每项包含 `goal_id`、`action`、`status: "running"`，可以包含 `progress`。无运行中任务时为空数组 |
+| `finished_goals` | object[] | 是 | 去重窗口内已终态任务。每项包含 `goal_id`、`action`、终态 `status`，可以包含 `reason`。无已终态任务时为空数组 |
+
+无论申请 1 个还是多个 Actor，服务端均必须通过 `actors` 数组返回。`actors` 长度为 1 时，后续输入消息可以省略 `actor` 字段。
+
+### 5.3 `sync`
+
+**方向：** 客户端 → 服务端
+**适用状态：** 已加入
+**成功响应：** 一帧 `frame`
+**失败响应：** 运行期 `error`，不关闭连接
+
+| 字段 | 类型 | 必填 | 约束 |
+|---|---|---|---|
+| `type` | string | 是 | 必须为 `"sync"` |
+| `actor` | string | 否 | 指定 Actor。省略时同步本连接的全部 Actor |
+
+服务端必须向对应 Actor 发送当前最新状态帧。`sync` 不得推进 `current_seq`，响应帧的 `seq` 必须等于当前 `current_seq`。
+
+指定不属于本连接的 `actor` 时，服务端必须返回 `actor_unauthorized`，不得关闭连接，不得发送帧。
+
+### 5.4 `leave`
+
+**方向：** 客户端 → 服务端
+**适用状态：** 已加入
+**成功响应：** 无
+**失败响应：** 运行期 `error`，不关闭连接
+
+| 字段 | 类型 | 必填 | 约束 |
+|---|---|---|---|
+| `type` | string | 是 | 必须为 `"leave"` |
+| `actor` | string | 否 | 指定 Actor。省略时释放本连接的全部 Actor |
+
+处理规则见第 4.4 节。指定不属于本连接的 `actor` 时，服务端必须返回 `actor_unauthorized`，且不得关闭连接。`leave` 后携带原 `token` 重连时，服务端必须返回 `actor_unauthorized`。
+
+### 5.5 `error`
+
+**方向：** 服务端 → 客户端
+**适用状态：** 未握手或已加入
+**响应：** 无
+
+| 字段 | 类型 | 必填 | 约束 |
+|---|---|---|---|
+| `type` | string | 是 | 必须为 `"error"` |
+| `code` | string | 是 | 小写 `snake_case` 错误码。见第 9 章 |
+| `message` | string | 否 | 人类可读说明。客户端不得依赖其文本判定错误类型 |
+
+握手期错误必须在发送 `error` 后关闭连接。运行期错误不得关闭连接。
+
+### 5.6 `capabilities` 与 `limits`
+
+`capabilities` 是服务端广告：键为扩展名，值为布尔值，表示该扩展是否已为本 Session 启用。键不存在或值为 `false` 时，扩展未启用，客户端不得假设其存在。当前已定义的扩展名仅为 `copilot`。未定义规范的扩展不得预占名称。
+
+`limits` 包含：
+
+| 字段 | 类型 | 必填 | 约束 |
+|---|---|---|---|
+| `max_message_size` | integer | 是 | 单条消息字节上限。超过时返回 `message_too_large` 并关闭连接 |
+| `max_actors_per_join` | integer | 是 | 单次 `join` 申请 Actor 的上限 |
+
+### 5.7 `token`
+
+- `token` 必须由服务端生成，必须包含至少 128 bit 密码学随机数，格式必须为 `tok_` 后接至少 32 位十六进制字符。
+- `token` 不设过期时间。Session 生命周期即其有效边界，游戏重启后全部失效。
+- 接管重连后，`joined.actors[].token` 必须返回同一 `token`。本阶段不轮换 `token`：新凭据若仅在 `joined` 中下发一次，`joined` 丢失将使客户端仅剩失效凭据，Actor 无法恢复。将来引入轮换时，原 `token` 必须保留有效，直至新 `token` 首次被成功使用。
+- 鉴权失败限频规则见第 10.2 节。
+
+## 6. 动作定义
+
+### 6.1 `action_defs` 结构
+
+`action_defs` 是以动作名为键的对象，在 `joined` 中一次性下发。每个值包含下列 6 个线格式字段：
+
+| 字段 | 类型 | 必填 | 约束 |
+|---|---|---|---|
+| `kind` | string | 是 | `"act"`、`"signal"`、`"goal"` 之一 |
+| `mode` | string | 条件必填 | `kind` 为 `"signal"` 时必须出现，值为 `"state"` 或 `"delta"` |
+| `default` | number \| number[] \| boolean | 否 | `signal` 归零默认值。缺省推导见第 6.3 节 |
+| `max_ttl_ms` | integer | 否 | `state` 型 `signal` 的存活上限，默认 `5000` |
+| `strict_seq` | boolean | 否 | 是否启用帧号校验，默认 `false` |
+| `value_type` | string | 否 | `"number"`、`"bool"`、`"vec2"`、`"vec3"` 之一 |
+
+动作名本身是字典键，不在值对象中重复出现。
+
+### 6.2 `kind`、`mode` 与 `value_type`
+
+- `kind` 决定动作对应的输入原语。
+- `mode` 仅适用于 `signal`，决定其为状态型或增量型。客户端发送 `signal` 时不得传递 `mode` 作为模式选择依据，模式以 `action_defs` 为准。
+- 声明 `value_type` 时，服务端必须按该类型校验 `signal.value`。未声明时，服务端只校验协议原语类型：布尔值、有限数或有限数数组。
+
+`act` 与 `goal.start` 的 `params` 参数结构定义方式尚未确定，见附录 B。
+
+### 6.3 默认值、`max_ttl_ms` 与 `strict_seq`
+
+`default` 缺省时，按 `value_type` 推导：
+
+| `value_type` | 推导默认值 |
+|---|---|
+| `bool` | `false` |
+| `vec2` | `[0, 0]` |
+| `vec3` | `[0, 0, 0]` |
+| `number` 或未声明 | `0` |
+
+`max_ttl_ms` 默认 `5000`。`strict_seq` 默认 `false`，语义见第 7.8 节。
+
+### 6.4 线格式与实现字段映射
+
+实现内部字段名不属于协议线格式。参考实现按下表映射：
+
+| 线格式字段 | 实现字段 |
+|---|---|
+| 字典键 | `name` |
+| `kind` | `kind` |
+| `mode` | `mode` |
+| `default` | `default_value` |
+| `max_ttl_ms` | `max_ttl_ms` |
+| `strict_seq` | `strict_seq` |
+| `value_type` | `value_type` |
+
+## 7. 输入消息
+
+### 7.1 公共字段与 Actor 选择
+
+输入消息均可包含可选字段 `actor`：
+
+| 字段 | 类型 | 必填 | 约束 |
+|---|---|---|---|
+| `actor` | string | 条件必填 | 连接复用多个 Actor 时必须出现。连接仅绑定 1 个 Actor 时可以省略 |
+
+`actor` 未注册、不属于本连接或已被接管时，服务端必须拒绝该消息并返回 `actor_unauthorized`。`act` 与 `goal.*` 通过 `ack` 返回，`signal` 通过 `warn` 报告。
+
+所有输入指令必须在下一个游戏逻辑帧生效。协议不提供延迟排程。按键防抖与摇杆死区不属于本规范。
+
+服务端必须将输入指令、连接变化、暴露清单变化与任务终态放入同一 FIFO 队列，并在游戏主线程每个逻辑帧严格按到达顺序消费。
+
+### 7.2 `act`
+
+**方向：** 客户端 → 服务端
+**适用状态：** 已加入
+**响应：** 恰好一条 `ack`
+
+| 字段 | 类型 | 必填 | 约束 |
+|---|---|---|---|
+| `type` | string | 是 | 必须为 `"act"` |
+| `id` | string | 是 | 请求编号，用于幂等去重 |
+| `action` | string | 是 | 动作名。对应 `action_defs` 中 `kind` 为 `"act"` 的动作 |
+| `actor` | string | 否 | 见第 7.1 节 |
+| `params` | object | 否 | 动作参数。无参数时可以省略 |
+| `state_seq` | integer | 条件必填 | 动作启用 `strict_seq` 时必须出现。见第 7.8 节 |
+
+`act` 不在 Actor 当前暴露清单中时，服务端必须拒绝并在 `ack` 中返回 `not_controllable`，不得执行该动作。
+
+### 7.3 `signal`
+
+**方向：** 客户端 → 服务端
+**适用状态：** 已加入
+**响应：** 无 `ack`。非法消息被丢弃并通过 `warn` 汇总报告
+
+| 字段 | 类型 | 必填 | 约束 |
+|---|---|---|---|
+| `type` | string | 是 | 必须为 `"signal"` |
+| `action` | string | 是 | 动作名。对应 `action_defs` 中 `kind` 为 `"signal"` 的动作 |
+| `actor` | string | 否 | 见第 7.1 节 |
+| `value` | number \| number[] \| boolean | 条件必填 | 除显式撤销外必须出现。数值必须有限 |
+| `ttl_ms` | number | 条件必填 | `state` 型必须出现。`delta` 型不得出现 |
+
+`signal` 不携带 `params`。
+
+#### 7.3.1 `state` 型
+
+- 发送后保持 `value`，同一逻辑帧内后到消息覆盖先到消息。
+- `ttl_ms` 为存活时长。到期后必须按动作 `default` 归零。
+- `ttl_ms` 超过动作 `max_ttl_ms` 时，服务端必须截断至上限。
+- `ttl_ms <= 0` 表示显式撤销。此时 `value` 可以省略；出现时必须忽略，并按 `default` 归零。
+
+#### 7.3.2 `delta` 型
+
+- `value` 表示本次增量，使用后即丢弃，不保存状态。
+- `delta` 型消息不得携带 `ttl_ms`。携带时必须丢弃并以 `invalid_params` 报告。
+- 同一逻辑帧内收到的多条 `delta` 必须全量保留，按序交付或累加，不得覆盖。
+
+#### 7.3.3 非法 `signal`
+
+下列 `signal` 必须被丢弃，并按第 8.4 节汇总为 `warn`：
+
+- `action` 不存在：`unknown_action`；
+- `value` 类型非法或包含非有限数：`invalid_params`；
+- `delta` 型携带 `ttl_ms`：`invalid_params`；
+- 动作不在 Actor 当前暴露清单中：`not_controllable`；
+- `actor` 未注册、越权或已被接管：`actor_unauthorized`；
+- 消息格式非法：`malformed`。
+
+### 7.4 `goal.start`
+
+**方向：** 客户端 → 服务端
+**适用状态：** 已加入
+**响应：** 恰好一条 `ack`
+
+| 字段 | 类型 | 必填 | 约束 |
+|---|---|---|---|
+| `type` | string | 是 | 必须为 `"goal.start"` |
+| `id` | string | 是 | 请求编号，用于幂等去重 |
+| `goal_id` | string | 是 | 任务实例标识。与 `actor` 共同构成任务主键 |
+| `action` | string | 是 | 动作名。对应 `action_defs` 中 `kind` 为 `"goal"` 的动作 |
+| `actor` | string | 否 | 见第 7.1 节 |
+| `params` | object | 否 | 动作参数。无参数时可以省略 |
+| `state_seq` | integer | 条件必填 | 动作启用 `strict_seq` 时必须出现。见第 7.8 节 |
+
+`goal.start` 不在 Actor 当前暴露清单中时，服务端必须拒绝并在 `ack` 中返回 `not_controllable`，不得启动任务。
+
+任务终态为 `succeeded`、`failed`、`cancelled`。任务何时结束、失败或被打断由游戏决定。失败或游戏主动取消时，可以附带小写 `snake_case` 业务原因。
+
+### 7.5 `goal.cancel`
+
+**方向：** 客户端 → 服务端
+**适用状态：** 已加入
+**响应：** 恰好一条 `ack`
+
+| 字段 | 类型 | 必填 | 约束 |
+|---|---|---|---|
+| `type` | string | 是 | 必须为 `"goal.cancel"` |
+| `id` | string | 是 | 请求编号，用于幂等去重 |
+| `goal_id` | string | 是 | 要取消的任务实例标识 |
+| `actor` | string | 否 | 见第 7.1 节 |
+
+处理规则：
+
+- `goal.cancel` 不受暴露门控，见第 7.6 节。
+- `goal.cancel` 不校验 `state_seq`，客户端不得依赖其携带的帧号产生效果。
+- 取消运行中任务时，`ack` 必须包含 `goal_id` 与 `goal_status`。
+- 取消已终态任务时，`ack` 必须包含 `goal_id`、终态 `goal_status` 与该终态的 `reason`（存在时）。
+- 取消不存在的任务时，必须返回 `ok: true` 与 `code: "noop"`，不包含 `goal_status`。该结果不得写入去重缓存。
+
+### 7.6 暴露门控
+
+- 暴露清单按 Actor 发布。未发布时默认为空集。
+- `act` 与 `goal.start` 的动作不在当前暴露清单中时，必须拒绝并返回 `not_controllable`。
+- `signal` 的动作不在当前暴露清单中时，必须丢弃并以 `not_controllable` 汇总为 `warn`。
+- `goal.cancel` 是唯一不受暴露门控的输入消息。
+- 某 `state` 型 `signal` 的动作从暴露清单移除时，服务端必须立即将其归零。暴露恢复后，该信号不得自动恢复移除前的值。
+- 动作从暴露清单移除不得自动取消运行中 `goal`。任务的继续、暂停或取消由游戏决定。
+
+### 7.7 幂等与去重
+
+- 服务端必须按 Actor 保留已通过协议校验并交付游戏执行的请求 `id`。保留范围建议为最近 60 秒或 1000 条；该数值不是保证，见附录 B。
+- 协议层拒绝（包括 `not_controllable`、`seq_stale`）与 `noop` 不得记入去重缓存。
+- 已交付游戏执行的请求，即使业务判定失败，也必须记入去重缓存。
+- 同一 `id` 重发时，服务端必须返回上次结果，不得重复执行。`goal.start` 重发为例外，见下条。
+- 同一 `id` 且同一 `goal_id` 的 `goal.start` 重发时，服务端必须返回任务最新状态：运行中返回 `running`；去重窗口内已终态时返回终态与 `reason`。即使任务运行时间超过去重窗口，也必须返回 `running`，不得返回 `id_conflict`。
+- `id` 与 `goal_id` 在同一 `session_id` 内对同一 Actor 不得重复用于不同请求或任务。客户端应当为编号添加随机前缀，或使用跨进程重启延续的持久化计数器。
+- 每个任务实例必须使用新的 `goal_id`。在去重窗口内，以新 `id` 对运行中或刚结束的 `goal_id` 再次发送 `goal.start` 时，必须拒绝并返回 `id_conflict`。
+
+### 7.8 `strict_seq` 与决策局面推进
+
+- `current_seq` 仅在决策局面变化时推进。是否构成决策局面变化由游戏决定，回合变化、阶段变化、弹窗出现或消失、暴露清单变化均属于此类。
+- `current_seq` 不得随逻辑帧自动推进。
+- 推进 `current_seq` 时，服务端必须发送 `frame`。
+- 动作未启用 `strict_seq` 时，服务端不校验 `state_seq`。
+- 动作启用 `strict_seq` 时，`act` 与 `goal.start` 必须携带 `state_seq`，且其值必须严格等于当前 `current_seq`。缺失或不相等时，必须拒绝并返回 `seq_stale`。
+- `goal.cancel` 不校验帧号。
+- 客户端的 `state_seq` 取最近一帧的 `seq` 或 `joined.current_seq`。
+
+## 8. 输出消息
+
+输出消息按 Actor 发送。网关客户端以 `actor` 字段分发消息。
+
+### 8.1 `frame`
+
+**方向：** 服务端 → 客户端
+**适用状态：** 已加入
+**响应：** 无
+
+| 字段 | 类型 | 必填 | 约束 |
+|---|---|---|---|
+| `type` | string | 是 | 必须为 `"frame"` |
+| `actor` | string | 是 | 帧所属 Actor |
+| `seq` | integer | 是 | 发送时的 `current_seq`。单调不减，切关不归零 |
+| `exposed` | object | 是 | 当前暴露清单。结构见下表 |
+| `state` | object | 是 | 游戏自定义状态对象 |
+| `goals` | object[] | 否 | 运行中任务。每项包含 `goal_id`、`action`、`status: "running"`，可以包含 `progress` |
+
+`exposed` 结构：
+
+| 字段 | 类型 | 必填 | 约束 |
+|---|---|---|---|
+| `name` | string | 是 | 当前局面名，小写 `snake_case`，由游戏定义 |
+| `actions` | string[] | 是 | 当前合法动作名。必须为 `action_defs` 键集合的子集 |
+| `deadline_ms` | integer | 否 | 限时局面的剩余毫秒，在发送时计算。必须为正整数。客户端以收到时刻起算，该值不构成硬保证 |
+
+发送规则：
+
+- 游戏可以按逻辑帧、降频或状态变化发送帧。
+- `current_seq` 推进时，必须立即发送帧。
+- 暴露清单的 `name`、`actions`、`deadline_ms` 任一变化时，必须推进 `current_seq` 并立即发送帧，不受降频影响。
+- 决策局面未变化时，连续帧的 `seq` 相同合法。`seq` 跳号合法。客户端只比较大小，不得假设连续。
+- `joined` 后必须立即发送首帧。`sync` 响应帧的规则见第 5.3 节。
+- `state` 应当仅包含决策需要的字段。渲染细节、静态数据与可推导的冗余量不应当放入 `state`。
+- 模态局面通过暴露清单收缩与 `exposed.name` 表达。协议不定义专用打断事件。
+
+### 8.2 `ack`
+
+**方向：** 服务端 → 客户端
+**适用状态：** 已加入
+**响应：** 无
+
+每条 `act`、`goal.start`、`goal.cancel` 必须恰好对应一条 `ack`，在服务端消费该请求时产生。`signal` 不产生 `ack`。
+
+| 字段 | 类型 | 必填 | 约束 |
+|---|---|---|---|
+| `type` | string | 是 | 必须为 `"ack"` |
+| `actor` | string | 是 | 请求所属 Actor |
+| `id` | string | 是 | 原请求编号 |
+| `ok` | boolean | 是 | 请求结果。精确语义的未定部分见附录 B |
+| `code` | string | 条件必填 | `ok` 为 `false` 时必须出现。小写 `snake_case`。`noop` 时与 `ok: true` 同时出现 |
+| `goal_id` | string | 条件必填 | `goal.start` 与 `goal.cancel` 的 `ack` 必须出现，`noop` 除外 |
+| `goal_status` | string | 条件必填 | `goal.start` 与 `goal.cancel` 的 `ack` 必须出现，`noop` 除外。值为 `running` 或终态 |
+| `reason` | string | 否 | 终态原因，小写 `snake_case` |
+
+处理规则：
+
+- 协议层拒绝使用第 9 章登记的错误码。
+- 业务失败必须在同一条 `ack` 中以业务码返回。服务端不得先返回 `ok: true`，再要求客户端从帧中推断失败。
+- 无法在消费请求时同步判定的异步结果不得补发第二条 `ack`，必须通过 `frame` 或 `goal_event` 表达。
+- 同一 `id` 重发时，返回上次 `ack`，包括业务失败结果。`goal.start` 重发按第 7.7 节返回最新状态。
+
+### 8.3 `goal_event`
+
+**方向：** 服务端 → 客户端
+**适用状态：** 已加入
+**响应：** 无
+
+| 字段 | 类型 | 必填 | 约束 |
+|---|---|---|---|
+| `type` | string | 是 | 必须为 `"goal_event"` |
+| `actor` | string | 是 | 任务所属 Actor |
+| `goal_id` | string | 是 | 任务实例标识 |
+| `status` | string | 是 | `running`、`succeeded`、`failed`、`cancelled` 之一 |
+| `reason` | string | 否 | 终态原因，小写 `snake_case` |
+| `progress` | number | 否 | 0 至 1。仅进度事件使用 |
+
+发送规则：
+
+- 任务进入任一终态时，服务端必须发送一条 `status` 为终态的 `goal_event`。失败或游戏主动取消时，应当包含 `reason`。
+- `status` 为 `running` 的进度事件可以发送，也可以仅通过帧的 `goals` 表达进度。两者均不发送合法。
+- 进度不得替代终态事件。
+- 终态事件仅发送给任务所属 Actor 的当前连接，不补发历史事件。
+- 断线期间结束的任务通过 `joined` 判定：`goal_id` 在 `finished_goals` 中表示已终态；在 `goals` 中表示仍在运行；两者均不存在且 `session_id` 已变化表示任务随游戏重启作废；两者均不存在且 `session_id` 未变化表示已超出保留窗口，结果未知。
+
+### 8.4 `warn`
+
+**方向：** 服务端 → 客户端
+**适用状态：** 已加入
+**响应：** 无
+
+| 字段 | 类型 | 必填 | 约束 |
+|---|---|---|---|
+| `type` | string | 是 | 必须为 `"warn"` |
+| `actor` | string | 是 | 被丢弃消息所属 Actor |
+| `action` | string | 是 | 被丢弃消息的动作名 |
+| `code` | string | 是 | 丢弃原因码。见第 7.3.3 节 |
+| `count` | integer | 是 | 合并窗口内被丢弃消息的数量。必须为正整数 |
+
+同一 `(actor, action, code)` 在 1000 毫秒窗口内必须合并计数，窗口结束时发送一条汇总。`warn` 是诊断信号。服务端不得因 `warn` 断开连接或降低服务等级。客户端收到 `warn` 后应当修正发送内容。
+
+### 8.5 `slot`
+
+**方向：** 服务端 → 客户端
+**适用状态：** 已加入，且 Co-Pilot 扩展已启用
+**响应：** 无
+
+| 字段 | 类型 | 必填 | 约束 |
+|---|---|---|---|
+| `type` | string | 是 | 必须为 `"slot"` |
+| `channel` | string | 是 | 控制通道名 |
+| `owner_actor` | string \| null | 是 | 当前控制者。`null` 表示无主 |
+| `priority` | number | 是 | 当前控制优先级 |
+
+`slot` 属于 Co-Pilot 扩展。Core 实现不得发送 `slot`。其完整语义随 Co-Pilot 扩展定义。
+
+### 8.6 消息排序
+
+同一连接上的消息按 WebSocket 顺序交付。`frame`、`ack`、`goal_event`、`warn` 之间的相对排序保证尚未确定，见附录 B。客户端不得假设未在本规范中规定的排序。
+
+## 9. 错误处理
+
+### 9.1 错误表达位置
+
+| 位置 | 用途 |
+|---|---|
+| `error.code` | 握手期错误与 Session 运行期错误 |
+| `ack.code` | `act`、`goal.start`、`goal.cancel` 的协议层拒绝与业务失败 |
+| `warn.code` | 被丢弃 `signal` 的原因汇总 |
+| `goal_event.reason`、`ack.reason` | 任务终态原因 |
+
+### 9.2 握手期与运行期错误
+
+- 握手期错误：发送一条 `error` 后关闭连接。
+- 运行期错误：发送 `error` 或 `ack`，不关闭连接。
+- `message_too_large` 必须关闭连接。
+- 鉴权失败的延迟与拒绝规则见第 10.2 节。
+
+### 9.3 错误码登记表
+
+新协议错误码必须先登记在本表，方可使用。
+
+| 错误码 | 层 | 触发条件 | 表达位置 | 关闭连接 |
+|---|---|---|---|---|
+| `version_mismatch` | Session | 客户端主版本不受支持 | `error.code` | 是 |
+| `malformed` | Session / 输入 | 缺少必填字段、类型错误、互斥字段混传、`tokens` 重复、首条消息不是 `join`、已加入后重复 `join`、客户端未知 `type` | `error.code`、`ack.code`、`warn.code` | 握手期是，运行期否 |
+| `actor_unauthorized` | Session / 输入 | `token` 无效或失效、`actor` 未注册、越权或已被接管 | `error.code`、`ack.code`、`warn.code` | 握手期是，运行期否 |
+| `room_full` | Session | 无可用 Actor 槽位，或 `count` 超过上限 | `error.code` | 是 |
+| `message_too_large` | Session | 单条消息超过 `max_message_size` | `error.code` | 是 |
+| `internal_error` | Session | 服务端内部异常 | `error.code` | 按握手期或运行期规则 |
+| `id_conflict` | 输入 | 去重窗口内以新 `id` 复用 `goal_id` | `ack.code` | 否 |
+| `unknown_action` | 输入 | 动作未在 `action_defs` 中注册 | `ack.code`、`warn.code` | 否 |
+| `invalid_params` | 输入 | 参数或数值非法、`delta` 型 `signal` 携带 `ttl_ms` | `ack.code`、`warn.code` | 否 |
+| `not_controllable` | 输入 | 动作不在 Actor 当前暴露清单中 | `ack.code`、`warn.code` | 否 |
+| `seq_stale` | 输入 | `strict_seq` 动作的 `state_seq` 缺失或不等于 `current_seq` | `ack.code` | 否 |
+| `noop` | 输入 | 取消不存在的任务。非错误 | `ack.code`，与 `ok: true` 同时出现 | 否 |
+
+### 9.4 游戏业务错误码
+
+游戏业务错误码与终态原因必须为小写 `snake_case`，通过 `ack.code`、`ack.reason` 或 `goal_event.reason` 返回。协议不为业务码设置保留字。业务码的登记与枚举方式尚未确定，见附录 B。
+
+## 10. 安全与信息隔离
+
+### 10.1 Actor 隔离
+
+- 每个 Actor 必须拥有独立的暴露清单、去重窗口与任务集合。
+- 帧与事件必须按 Actor 发送。服务端不得把某 Actor 的 `token` 发送给其他 Actor。
+- 客户端仅可操作其连接绑定的 Actor。越权操作必须返回 `actor_unauthorized`。
+
+`state` 是否必须满足信息对等（仅包含该 Actor 可见的信息）尚未确定，见附录 B。第 8.1 节的字段纪律不构成信息对等保证。
+
+### 10.2 `token` 保密与鉴权限频
+
+- 客户端与服务端必须将 `token` 作为凭据保密，不得写入公开日志。
+- 回环来源握手鉴权失败时，服务端必须延迟 1 秒再返回 `error` 并关闭连接，不得对回环来源做来源级封禁。
+- 非回环来源在 1 分钟内鉴权失败达到 5 次后，服务端必须拒绝该来源的新连接 60 秒。
+
+### 10.3 跨网加入
+
+跨网传输必须满足第 3.4 节。跨网首次加入的鉴权方式尚未确定，见附录 B。在该事项确定前，部署者不得假设跨网首次加入已经获得协议层鉴权保护。
+
+### 10.4 观战扩展隔离
+
+观战思考流与意图流属于扩展，不属于 Core。扩展启用时，其信息隔离边界必须由扩展规范定义。
+
+## 11. 扩展与兼容性
+
+### 11.1 主版本
+
+`v` 仅表示主版本。破坏性变更必须提升主版本。服务端不支持客户端主版本时，必须返回 `version_mismatch` 并关闭连接。`joined.v` 返回服务端主版本。协议不协商次版本。
+
+### 11.2 同主版本演进
+
+同一主版本内仅允许 additive 演进：增加可选字段、增加新消息类型、增加新错误码。未知字段与服务端未知消息的处理见第 2.5 节。
+
+### 11.3 能力广告与扩展启用
+
+- 客户端通过 `join.extensions` 请求扩展。
+- 服务端通过 `joined.capabilities` 广告实际启用状态。
+- 未广告或广告为 `false` 的扩展未启用，客户端不得使用。
+- 请求未启用扩展不构成错误。
+
+观战思考流、意图流、回放、增量帧与 Co-Pilot 抢控均属于扩展，不属于 Core。
+
+### 11.4 Co-Pilot 扩展状态
+
+Co-Pilot 是多个操作者抢控同一对象的可选扩展，当前状态为未来方向，暂缓实现，不属于 Core。其现行草案见 [`../spec/in-copilot-ext.zh-CN.md`](../spec/in-copilot-ext.zh-CN.md)。
+
+重新启动 Co-Pilot 设计前，必须先解决下列已知问题：
+
+1. 同优先级先占者持续续约导致后到者无法取得控制权，且无破平路径；
+2. `state` 型信号收到即视为活跃，默认值续约可锁死低优先级操作者；
+3. 被压制信号在控制者释放后无新消息自动生效；
+4. `delta` 型信号仲裁与断连后控制者释放未定义；
+5. 扩展终态超出 Core 三种终态时，`ack` 将出现未声明的值。
+
+## 12. 一致性
+
+### 12.1 客户端一致性要求
+
+符合本规范的客户端必须：
+
+- 以 `join` 作为连接后的第一条消息；
+- 忽略未知字段与服务端未知 `type` 消息；
+- 在同一 `session_id` 内不重复使用 `id` 与 `goal_id` 表示不同请求或任务；
+- 仅使用 `joined.capabilities` 广告启用的扩展；
+- 保密保存 `token`。
+
+客户端应当在正常退出时发送 `leave`。
+
+### 12.2 服务端一致性要求
+
+符合本规范的服务端必须：
+
+- 默认仅监听回环地址，并满足第 3.4 节的传输要求；
+- 对每条 `act`、`goal.start`、`goal.cancel` 恰好返回一条 `ack`；
+- 对每个任务终态发送 `goal_event`；
+- 实施暴露门控、幂等去重与 `strict_seq` 校验；
+- 在断开与 `leave` 时归零对应 Actor 的 `signal`；
+- 按第 9.3 节登记表使用协议错误码。
+
+### 12.3 一致性测试范围
+
+一致性样本位于 [`conformance/`](conformance/README.md)，分为合法样本与非法样本。样本覆盖消息结构与可由单条消息判定的约束。依赖连接状态、暴露清单、动作模式或时序的规则不能仅由单条样本判定，必须通过行为测试验证。
+
+### 12.4 当前实现状态与未实现项
+
+下列事项已经写入本规范，但参考实现尚未完成：
+
+1. `current_seq` 改为仅在决策局面变化时由游戏显式推进，推进与推帧联动；暴露清单变化即推进并立即推帧；
+2. `goal.cancel` 不受暴露门控；
+3. `joined.actors[]` 附带去重窗口内 `finished_goals`；
+4. `leave` 释放槽位、使 `token` 失效、归零 `signal` 并通知游戏；
+5. `goal.cancel` 的 `ack` 携带 `goal_status` 与 `reason`，`goal.start` 重发返回最新状态。
+
+Co-Pilot 扩展无实现、无测试。输出消息封装与完整端到端验证尚未完成。
+
+## 附录 A. 完整消息示例（非规范性）
+
+### A.1 首次加入
 
 ```json
-// 1. 首次加入（单 AI / 单手柄）
 { "type": "join", "v": "2", "client_info": { "name": "Agent-Alpha", "version": "1.0" } }
-
-// 2. 闪断重连顶号（带上上次拿到的 token）
-{ "type": "join", "v": "2", "token": "tok_9f8e7d6c5b4a39281706f5e4d3c2b1a0" }
-
-// 3. 多路复用网关（一次申请 2 个新 Actor，或带多个 token 批量重连）
-{ "type": "join", "v": "2", "count": 2 }
-{ "type": "join", "v": "2", "tokens": ["tok_9f8e7d6c5b4a39281706f5e4d3c2b1a0", "tok_0123456789abcdeffedcba9876543210"] }
 ```
-
-- **必填**：`type` (`"join"`)、`v`（主版本字符串）。
-- **可选**：
-  - `client_info`（`{name, version}`，人类可读的客户端标识，仅用于日志/界面展示）。
-  - `token`（字符串，单 `Actor` 重连顶号凭证）。
-  - `tokens`（非空字符串数组，网关批量重连顶号凭证；数组内重复 `token` 报 `malformed`）。
-  - `count`（正整数，默认 `1`，网关一次申请多个新 `Actor`；上限见 `joined.limits.max_actors_per_join`，超限报 `room_full`）。
-  - `extensions`（字符串数组，客户端希望启用的扩展名，如 `["copilot"]`；服务端是否启用以 `joined.capabilities` 广告为准，未启用不报错，客户端自行决定继续还是断开）。
-- **互斥约束**：`token`、`tokens`、`count` 三者不可同时混传，否则报 `malformed`；都不传等价于新申请 1 个 `Actor`。
-- **未知字段忽略**；`malformed` 只管缺必填、类型错误与互斥混传。握手完成后再发 `join` 报 `malformed`（运行期错误，不关连接，见 §1.2 末）。
-
----
-
-#### 消息二：`joined`（服 → 客：认领成功 + 下发静态信息与接缝状态）
-
-无论客户端申请了 1 个还是多个 `Actor`，服务端统一通过 **`actors` 数组**返回，避免客户端写两套解析逻辑：
 
 ```json
 {
@@ -99,14 +783,14 @@
       "actor": "ai_1",
       "token": "tok_9f8e7d6c5b4a39281706f5e4d3c2b1a0",
       "exposed": { "name": "combat", "actions": ["combat.attack", "locomotion.move"] },
-      "goals": [ { "goal_id": "g_01", "action": "locomotion.move_to", "status": "running", "progress": 0.4 } ],
-      "finished_goals": [ { "goal_id": "g_00", "action": "locomotion.move_to", "status": "failed", "reason": "path_blocked" } ]
+      "goals": [],
+      "finished_goals": []
     }
   ],
   "action_defs": {
-    "locomotion.move":    { "kind": "signal", "mode": "state", "value_type": "vec2", "default": [0.0, 0.0], "max_ttl_ms": 5000 },
-    "camera.look_delta":  { "kind": "signal", "mode": "delta", "value_type": "vec2" },
-    "combat.attack":      { "kind": "act" },
+    "locomotion.move": { "kind": "signal", "mode": "state", "value_type": "vec2", "default": [0.0, 0.0], "max_ttl_ms": 5000 },
+    "camera.look_delta": { "kind": "signal", "mode": "delta", "value_type": "vec2" },
+    "combat.attack": { "kind": "act" },
     "locomotion.move_to": { "kind": "goal" }
   },
   "capabilities": { "copilot": false },
@@ -114,365 +798,90 @@
 }
 ```
 
-- **必填**：
-  - `type` (`"joined"`)、`v`（服务端主版本）。
-  - `session_id`（字符串，服务端本次游戏进程/对局宿主的唯一标识，**游戏重启后必变**）。
-  - `game`（`{name, version}`，服务端游戏标识，日志与兼容判断用）。
-  - `current_seq`（整数，当前已发布帧号）：`strict_seq` 客户端第一招的 `state_seq` 就填它，不用猜、不用等首帧。
-  - `actors`（非空数组，每项包含 `actor`、`token`、初始 `exposed`、运行中 `goals` 列表、去重窗口内已终态 `finished_goals` 列表；单连客户端数组长度为 1 时，后续 In 消息可省略 `actor` 字段）。`exposed` 格式同 §3.2 帧；`goals` 每项 `{goal_id, action, status: "running", progress?}`，无运行中任务时为空数组；`finished_goals` 每项 `{goal_id, action, status, reason?}`（`status` 为终态），无已终态任务时为空数组。闪断重连靠 `goals` 接管正在跑的任务、靠 `finished_goals` 判定断线期间结单的任务（判定规则见 §3.4），不靠口头承诺。
-  - `action_defs`（动作字典，键为动作名，值字段见下方映射表）。
-  - `capabilities`（**服务端广告**：扩展名 → 是否已为本会话启用。客户端查了再用；不在表里或为 `false` 即未启用，不得假设存在。当前仅 `copilot` 一个已定义扩展名，未定规范的扩展不预占名）。
-  - `limits`：`max_message_size`（单条消息字节上限，超限报 `message_too_large` 并关连接）、`max_actors_per_join`（单次 `join` 申请 `Actor` 上限）。跨网 `wss` 时这是防批量占槽的闸，`count` 上限写在这里，不只靠 `room_full` 兜底。
-- `joined` 之后服务端立即推一帧 Out 首帧（状态快照，格式见 §3.2）。
-
-##### `action_defs` 线格式 → 内核字段映射（写死）
-
-线格式共 6 项，前 5 项与 §2.4 速查表一致，第 6 项 `value_type` 为 `signal` 的校验提示：
-
-| 线格式字段 | 内核 `ActionDef` 字段 | 说明 |
-|---|---|---|
-| （字典键） | `name` | 动作名 |
-| `kind` | `kind` | `"act"` \| `"signal"` \| `"goal"`，必填 |
-| `mode` | `mode` | 仅 `signal` 必填 |
-| `default` | `default_value` | `signal` 归零默认值；缺省时按 `value_type` 推导（`bool`→`false`、`vec2`→`[0,0]`、`vec3`→`[0,0,0]`、`number` 或未声明→`0`） |
-| `max_ttl_ms` | `max_ttl_ms` | 默认 `5000` |
-| `strict_seq` | `strict_seq` | 默认 `false` |
-| `value_type` | `value_type` | 可选，`"number"` \| `"bool"` \| `"vec2"` \| `"vec3"`；声明后服务端按类型校验 `signal.value`，未声明时只校验协议原语类型（布尔/有限数/有限数数组） |
-
----
-
-#### 消息三：`sync`（客 → 服，按需拉取当前快照）
-
-刚连上、闪断重连，或客户端想主动核对当前画面时发送；服务端向对应 `Actor` 推一帧当前最新状态帧（§3.2 `frame` 格式，**不推进 `current_seq`**，帧的 `seq` 即当前帧号）：
+### A.2 重连
 
 ```json
-{ "type": "sync" }
-// 多路复用连接可指定单个 actor；省略则同步本连接下全部 actor
-{ "type": "sync", "actor": "ai_1" }
+{ "type": "join", "v": "2", "token": "tok_9f8e7d6c5b4a39281706f5e4d3c2b1a0" }
 ```
 
-指定了不属于本连接的 `actor` 时回运行期 `error`（`actor_unauthorized`），不关连接、不推帧。
-
----
-
-#### 消息四：`leave`（客 → 服，主动释放 `Actor`）
-
-客户端不再需要某个 `Actor` 时主动释放槽位，避免只进不出占满房间：
-
-```json
-{ "type": "leave" }
-// 多路复用连接指定要释放的 actor；省略则释放本连接下全部 actor
-{ "type": "leave", "actor": "ai_1" }
-```
-
-- 服务端收到后：该 `actor` 的 `signal` 立刻归零、通知游戏（运行中 `goal` 继续/暂停/取消由游戏决定，同真实掉线语义）、释放槽位、对应 `token` 立即失效（之后带该 `token` 重连报 `actor_unauthorized`）。连接本身不断开，网关连接上其他 `actor` 不受影响。
-- 指定不属于本连接的 `actor` 回运行期 `error`（`actor_unauthorized`），不关连接。
-- `token` 不设过期（§1.3），槽位释放路径只有两条：`leave` 与游戏重启。丢了 `token` 又没 `leave` 的客户端会一直占槽至游戏重启，`room_full` 兜底保留——客户端应在正常退出时发 `leave`。
-
----
-
-#### 错误：`error`（服 → 客）
-
-```json
-{ "type": "error", "code": "version_mismatch", "message": "Server supports v2, got v1" }
-```
-
-- **握手期**（`join` 校验不通过）：返回一条 `error` 后直接关闭 WebSocket 连接。
-- **运行期**（重复 `join`、`sync` 越权等）：返回 `error`，不关连接。
-- **鉴权限频**：防在线枚举 `token`，但本机所有客户端来源都是 `127.0.0.1`，按来源拒连会误锁同机其他客户端。故分开：**回环来源只延迟不拒连**——握手鉴权失败（`actor_unauthorized`）时延迟 1 秒再回 `error` 关连接，不做来源级封禁；**非回环来源**同一来源 1 分钟内失败达 5 次后拒绝其新连接 60 秒。`token` ≥128 bit（§1.3）下在线枚举本不可行，限频只是纵深防御。
-
----
-
-### 1.3 `token` 规格与重连的 4 条规则
-
-- **规格**：服务端生成，**≥128 bit 密码学随机**，格式 `tok_` + 至少 32 位十六进制。短示例（如 6 位十六进制）可枚举顶号，禁止照抄实现。`token` 不设过期时间，对局生命周期即边界；游戏重启后全部失效。
-- **不轮换（第一阶段）**：顶号重连后 `joined.actors[].token` 返回同一 `token`，旧凭证持续有效。理由：轮换时新 `token` 只在 `joined` 里下发一次，`joined` 在路上丢失客户端就只剩失效的旧凭证，`Actor` 永久丢失且无恢复路径；被截获凭证反复顶号的风险在回环默认 + `wss` 跨网下可接受。将来若要轮换，前置条件是旧 `token` 保留有效至新 `token` 首次被成功使用，之后才失效。
-1. **用 `session_id` 一眼区分“闪断重连”还是“游戏重启”**
-   - 客户端记住上次 `joined.session_id`。
-   - 重连成功后如果 **`session_id` 相同**：游戏进程没重启，只是网络闪断；按 `joined.actors[].goals` 接管运行中任务，按 `finished_goals` 判定断线期间结单的任务，去重窗口延续。
-   - 如果 **`session_id` 变了**：游戏已重启，客户端清空本地旧状态缓存与 `goal_id` 历史，按全新对局重新开始。
-2. **顶号按单个 `Actor` 生效，不误伤同连接队友**
-   - 携带有效 `token` 重连时，服务端仅将对应 `actor` 的绑定切到新连接，并立即使旧连接上该 `actor` 失效（旧连接再为该 `actor` 发包报 `actor_unauthorized`，旧连接迟到的断连通知直接忽略）。
-   - 旧连接是复用多个 `Actor` 的网关连接时，其他未被顶号的 `Actor` 继续正常工作。
-3. **重连令牌失效的降级处理**
-   - 游戏重启导致旧 `token` 失效时，服务端对带旧 `token` 的 `join` 返回 `error`（`code: "actor_unauthorized"`）并关连接；客户端丢弃旧 `token`，不带 `token` 重新 `join` 申请新 `Actor`。
-
----
-
-### 1.4 速查表：Session 错误码
-
-统一小写 `snake_case`，通过 `error.code` 返回。错误码归属登记表见 §3.7。
-
-| 错误码 | 含义 | 客户端建议动作 |
-|---|---|---|
-| `version_mismatch` | 客户端与服务端主版本不兼容 | 提示升级或切换协议版本 |
-| `malformed` | 缺必填字段、首包不是 `join`、互斥参数混传、`tokens` 重复、客户端未知 `type` | 修正消息格式 |
-| `actor_unauthorized` | 重连 `token` 无效/已失效（含已 `leave`），或 `sync`/`leave` 指定越权 `actor` | 丢弃旧 `token` 重新 `join`；`sync`/`leave` 时核对 `actor` |
-| `room_full` | 无可用 `Actor` 槽位，或 `count` 超 `max_actors_per_join` | 稍后重试 |
-| `message_too_large` | 单条消息超 `limits.max_message_size` | 缩小消息后重连 |
-| `internal_error` | 服务端内部异常 | 记录日志并退避重试 |
-
-> 已删除 `capability_unsupported`：能力改为服务端广告后没有触发条件——未启用的扩展客户端查 `capabilities` 即知，不需要错误码。客户端在 `join.extensions` 请求了未启用扩展，服务端不报错，以广告为准。
-
----
-
-## 2. In 方向（怎么给游戏发操作）
-
-只管“怎么把操作安全、无歧义地送进游戏”。
-
-### 2.1 先记住 3 条最基本的约定
-
-- **只以 `Actor`（操作者）为唯一主体**：核心版里，每个 `Actor`（AI、手柄或无障碍设备）独立发操作、独立拥有自己的暴露控件清单和去重窗口。单人单角色直接用；RTS/小队这类一人控多单位的游戏，点控（`act`）和长任务（`goal`）直接把单位编号放进 `params` 即可，`signal` 面向高频连续轴/全局状态而不带 `params`（如需按单位区分连续控制，拆成独立 `action` 或走 `goal`；多人抢控同一对象见 `Co-Pilot` 扩展）。
-- **收到就立刻生效**：所有指令在下一个游戏逻辑帧（tick）直接生效，不做延迟排程。按键防抖、摇杆死区这些外设细节，留在手柄适配层或游戏原生输入层处理。
-- **只用一种时间（现实单调毫秒 `_ms`）**：协议里没有复杂的仿真时钟，时间只用来算两件事——“按住的操作多久没续命就自动松手”和“最近处理过的请求编号与任务编号保留多久”（实现层默认取系统单调时钟，绝不冻结为常量）。
-
----
-
-### 2.2 你能给游戏发哪 3 种操作？（三原语）
-
-所有消息都可以带上可选的 **`actor`** 字段：如果一条连接只控 1 个操作者，可以省略不写；如果一条网关连接复用了多个操作者，必须写明 `actor`（未注册、越权或该 `actor` 已被顶号，一律拒收并报 `actor_unauthorized`）。
-
-#### 原语一：`act`（按一下）
-适合点一次就完事的操作，比如跳跃、开火、吃药、回合制走一格。
+### A.3 `act` 与 `ack`
 
 ```json
 { "type": "act", "id": "r_01", "action": "combat.attack", "params": { "target_id": "enemy_2" }, "state_seq": 1042 }
 ```
 
-- 必填：`type` (`"act"`)、`id`（请求编号，用于防重发）、`action`（动作名）。
-- 可选：`params`（参数对象，无参可省）、`state_seq`（发指令时看到的画面帧号）。
+```json
+{ "type": "ack", "actor": "ai_1", "id": "r_01", "ok": true }
+```
 
-#### 原语二：`signal`（按着不放 / 推摇杆 / 甩鼠标）
-适合高频、连续的输入，**不需要每发一个包都回执**，也不带 `params`。它在动作配置里固定分两种模式（发消息时不用传 `mode`）：
-
-1. **`state`（状态型：按着不放 / 推摇杆）**  
-   发一次就保持这个值，同一 tick 内后发覆盖先发；直到倒计时 **`ttl_ms`** 到点，或者显式发 **`ttl_ms <= 0`** 撤销。到点或撤销后自动归零复位（按配置里的 `default` 归零），防止卡顿或程序崩溃导致角色一直撞墙。超过 `max_ttl_ms` 会被静默截断到上限；显式撤销（`ttl_ms <= 0`）时 **`value` 可省略**（填了也忽略，统一按 `default` 归零）。
-2. **`delta`（增量型：甩鼠标转视角）**  
-   表示“这次多转了多少”，用完即丢、不存状态，必须走可靠有序通道；**禁止携带 `ttl_ms`**（带了报 `invalid_params`）。同一 tick 内收到的多条 `delta` **必须全量保留（按序交付或累加），严禁覆盖**。
+### A.4 `signal`
 
 ```json
-// 推着摇杆往前走（0.2 秒内没续发就自动停下）
 { "type": "signal", "action": "locomotion.move", "value": [0.0, 1.0], "ttl_ms": 200 }
+```
 
-// 显式松手（value 可省略，直接按 default 归零）
+```json
 { "type": "signal", "action": "combat.charge_bow", "ttl_ms": 0 }
+```
 
-// 甩一下鼠标转视角（用完即丢，同 tick 多条全量保留）
+```json
 { "type": "signal", "action": "camera.look_delta", "value": [12.5, -3.0] }
 ```
 
-- 必填：`type` (`"signal"`)、`action`；`state` 模式另必填 `ttl_ms`；除 `ttl_ms <= 0` 显式松手外必填 `value`（数字、数字数组或布尔值）。
-- 如果发了不存在的 `action`、数值类型不对、或者传了 `NaN`/`Infinity`，直接丢弃并通过 §3.5 限频告警。
-
-#### 原语三：`goal.*`（派一个要跑一阵子的长活）
-适合一帧干不完、需要持续跑并观察进度的任务，比如“自动寻路去门口”“持续采集”。只保留两个指令：**开始（`goal.start`）** 和 **取消（`goal.cancel`）**。
+### A.5 `goal.start` 至终态
 
 ```json
 { "type": "goal.start", "id": "r_02", "goal_id": "g_01", "action": "locomotion.move_to", "params": { "x": 12.5 } }
-{ "type": "goal.cancel", "id": "r_03", "goal_id": "g_01" }
 ```
-
-- `goal.start`：必填 `id`、`goal_id`（任务实例名，与 `actor` 组成主键）、`action`；可选 `params`、`state_seq`。
-- `goal.cancel`：必填 `id`、`goal_id`（不带也不检查 `state_seq`）。对不存在或已结束的任务重复发取消，直接幂等返回 `noop` 或当前终态（含 `reason`），不报错；取消的 `ack` 带 `goal_id` 与 `goal_status`（终态带 `reason`，格式见 §2.3.3）；`goal.cancel` 不受暴露门控（见 §2.3.1 例外）；其中 **`noop` 不写入去重缓存**，避免乱序或重试毒化后续真正的取消。
-- **谁决定任务何时结束或被打断？游戏自己。**  
-  任务共有 3 种终态：**`succeeded`**（完成）、**`failed`**（失败）、**`cancelled`**（取消）。寻路走到了、路被堵死了、卡墙角超时了、角色死亡、玩家推摇杆打断了寻路、或者掉线后要不要停下——全部由游戏自己的逻辑决定并给任务结单（失败或游戏主动取消时，可附带任意小写 `snake_case` 业务原因，如 `path_blocked`、`timeout`、`interrupted_by_move`）。
-
----
-
-### 2.3 内置的 4 道兜底保险（Core 全部自带）
-
-游戏端把收到的指令、连接变化、控件列表变化和任务结单放入**同一个统一 FIFO 队列**，在游戏主线程每个 tick 里**严格按到达顺序**消费（`strict_seq` 校验用当前 `current_seq`；`current_seq` 不随 tick 自动推进，只在决策局面变化时由游戏推进，见 §2.3.3），遵守以下 4 条规则：
-
-1. **只认当前暴露的控件（默认 fail-closed，唯一例外 `goal.cancel`）**
-   - 游戏（§3）按 **`Actor`** 维度暴露当前可操作的语义动作清单（前端如何画给人类 UX 或折叠省 Token 给 AI AX 完全解耦）；**未发布前默认空集（fail-closed）**，不在该 `Actor` 当前清单里的动作，一律拒收（`not_controllable`）或静默丢弃。**唯一例外：`goal.cancel` 不受暴露门控**——暂停、对话等模态局面收缩暴露清单时，操作者仍能取消自己运行中的任务，停止权不该被模态夺走（`signal` 归零另有 `ttl_ms` 到点与断连兜底，不在此例外内）。
-   - 一旦某个 `state` 信号的控件下线了（比如进了暂停菜单或过场动画），内核**自动把它归零复位**，恢复操作时绝不会突然自己接着跑；但控件下线**绝不自动取消**正在运行的 `goal`（继续、暂停或取消由游戏自己决定）。
-2. **网卡重发不会执行两遍（纯 ID 去重）**
-   - 按 `actor` 记住最近通过协议校验并交付游戏执行的请求 `id`（建议保留最近 60 秒或 1000 条）。**协议层拒收**（如 `not_controllable`、`seq_stale`）和无副作用的 **`noop`** 不记入缓存；**已交付游戏执行**的请求即使游戏业务层判定失败（如蓝量不够、技能冷却中），也记入去重缓存，防止网卡重发在片刻后意外补发。
-   - 同一个 `id` 重发进来，直接返回上次的结果、不再重复执行；**例外是 `goal.start` 重发（同 `id` 且同 `goal_id`）：一律返回该任务最新状态**——运行中即使已超过 60 秒去重窗口也返回 `running`（绝不误报 `id_conflict`），去重窗口内已终态则返回终态与 `reason`，不原样重放当初的 `running` 回执（断线期间结单的任务靠这条与 `joined` 的已终态列表判定，见 §2.3.3、§3.4 与 §1.2）。
-   - **`id` 与 `goal_id` 在同一 `session_id` 内对该 `actor` 不得重复用于不同请求/任务**：去重只认编号，客户端进程重启后若编号从头开始（如又从 `r_01` 发起），新指令会被判为重发、返回旧结果而静默不执行。建议编号带随机前缀（如进程启动时生成的随机段 `r_a3f9_01`、`g_a3f9_01`），或持久化计数器跨重启延续。
-   - 每个任务实例必须使用新的 `goal_id`：在同一 `actor` 的去重窗口内，对运行中或刚结束的 `goal_id` 换新 `id` 再次 `goal.start` 一律拒收报 `id_conflict`，防止迟到的取消包误杀新任务。
-3. **回合制防出“过时招”（`strict_seq` 开关）**
-   - 游戏维护单调递增、切关不归零的决策帧号 `current_seq`。**`current_seq` 只在决策局面变化时推进**（换回合、换阶段、弹窗出现/消失、暴露清单变化等，由游戏决定何时推进），不随 tick 自动加一；推进时必须推帧（见 §2.3.2）。这样慢思考（LLM 思考数秒）不会因 tick 流逝必然 `seq_stale`——局面没变，旧决策仍然有效；局面变了，旧招才作废。
-   - 动作默认不查帧号（适合实时动作游戏）；如果某个动作开启了 `strict_seq: true`（适合回合制、棋牌、慢思考决策），`act` 和 `goal.start` 必须携带 `state_seq` 且严格等于当前 `current_seq`，否则拒收报 `seq_stale`（`goal.cancel` 不查帧号）。客户端的 `state_seq` 取最近一帧的 `seq` 或 `joined.current_seq`。
-   - 实现注记：参考内核现为每 tick 自动推进 `current_seq`，须随本条改——tick 不再自动 `+= 1`，改由游戏显式推进（如 `advance_seq` 或等价接口，推进与推帧联动）。代码另行，本文先行。
-4. **掉线自动松手，闪断重连按 `Actor` 单调代次接管**
-   - 每个 **`Actor`** 维护一个**跨连接单调递增的代次号**（`actor_gen`，由服务端握手层在有效 `token` 重连时严格递增，不上协议线）。
-   - **闪断重连顶号**：只有代次严格大于当前值（`new_gen > current_gen`）的连接才能接管该 `actor`（低代次或重复代次注册直接忽略）；接管后无缝延续当前任务和信号，旧连接上该 `actor` 的绑定立刻失效（再发包报 `actor_unauthorized`），但不误伤同一条复用连接上的其他 `actor`；旧连接迟到的断连通知直接忽略。
-   - **真实掉线**：确认该 `actor` 的当前连接真实断开了，立刻把它按住的所有 `signal` 归零（绝不影响其他在线角色），并将断连事件通知游戏——正在跑的 `goal` 是继续跑完、暂停还是取消，由游戏自己决定。
-
----
-
-### 2.4 速查表
-
-#### 动作配置（`action_defs`）—— 只要配这 5 项
-
-| 字段 | 类型 | 默认值 | 说明 |
-|---|---|---|---|
-| `kind` | `"act"` \| `"signal"` \| `"goal"` | *(必填)* | 对应三原语 |
-| `mode` | `"state"` \| `"delta"` | *(仅 `signal` 必填)* | 状态型（带倒计时）或增量型（用完即丢） |
-| `default` | `num \| num[] \| bool` | `0` / `false` / 全零 | `signal` 归零复位时的默认值 |
-| `max_ttl_ms` | `int` | `5000` | `state` 信号倒计时上限（毫秒），超限静默截断 |
-| `strict_seq` | `bool` | `false` | 是否强制要求 `act`/`goal.start` 满足 `state_seq == current_seq`（回合制开启） |
-
-#### 原因码（统一小写 `snake_case`，由 §3 封装返回）
-
-- **请求拒绝 / 幂等码**：`malformed`（缺必填，或客户端发来未知 `type`——服务端报 `malformed`；反方向客户端收到服务端未知 `type` 一律忽略，见 §2.3.1 与 §1.1）· `actor_unauthorized`（未注册/越权/已被顶号）· `id_conflict`（去重窗口内复用 `goal_id`）· `unknown_action`（未注册动作）· `invalid_params`（参数或数值非法、`delta` 带了 `ttl_ms`）· `not_controllable`（当前未暴露该控件）· `seq_stale`（开启 `strict_seq` 时帧号缺失或过期）· `noop`（取消不存在的任务）。
-- **`Goal` 终态原因**：协议不设保留字；自然完成可省略 `reason`，游戏侧主动取消或判失败时可填任意小写 `snake_case` 业务原因。
-
----
-
-## 3. Out 方向（游戏怎么把局面告诉你）
-
-只管“局面、回执与事件怎么无歧义地送回操作者”；游戏状态里放什么字段、多久推一帧，由游戏自己决定，协议只管信封。
-
-### 3.1 先记住 3 条最基本的约定
-
-- **帧是主干，事件只补帧答不了的**：状态帧（`frame`）告诉你“现在什么样”；`ack` 告诉你“我刚才那招怎么样了”；`goal_event` 告诉你“长任务为什么结束了”；`warn` 告诉你“你发的连续信号被丢了多少”。没有第五种消息——模态打断（弹窗、过场、回合切换）不靠专用事件，靠帧里暴露清单收缩并带局面名（见 §3.2），游戏有事找你时你自然停手，还知道为什么停。
-- **按 `Actor` 分开推**：每个 `Actor` 有自己的暴露清单和视角，帧和事件都带 `actor`。单连单 `Actor` 的客户端可以忽略该字段；网关复用多 `Actor` 时靠它分发。
-- **未知字段一律忽略，未知 `type` 分方向**：同主版本内只许 additive 演进（加可选字段、加新事件类型）。客户端收到服务端不认识的字段或 `type` 直接跳过，不报错、不断连；服务端收到客户端未知 `type` 报 `malformed`（见 §2.4、§1.1）——客户端发错消息要让它知道，服务端加新事件不能打断旧客户端。
-
----
-
-### 3.2 状态帧 `frame`（主干）
-
-游戏按自己的节奏向每个 `Actor` 推帧（每 tick、降频或按变化均可），决策局面变化时必须推（见下方推帧节奏）：
 
 ```json
-{
-  "type": "frame",
-  "actor": "ai_1",
-  "seq": 1043,
-  "exposed": { "name": "dialog_choice", "actions": ["dialog.confirm", "dialog.cancel"], "deadline_ms": 8000 },
-  "state": { "hp": 72, "pos": [12.5, 3.0], "scene": "tavern" },
-  "goals": [ { "goal_id": "g_01", "action": "locomotion.move_to", "status": "running", "progress": 0.4 } ]
-}
+{ "type": "ack", "actor": "ai_1", "id": "r_02", "ok": true, "goal_id": "g_01", "goal_status": "running" }
 ```
-
-- **必填**：`type` (`"frame"`)、`actor`、`seq`（推帧时的 `current_seq`，单调不减、切关不归零；只在决策局面变化时推进，见 §2.3.3，未推进时连续帧 `seq` 相同合法）、`exposed`、`state`。
-- **`exposed`（当前暴露清单）**：
-  - `name`（必填，游戏自定义小写 `snake_case`）：当前局面名，如 `combat`、`dialog_choice`、`loading`、`enemy_turn`。暴露收缩时靠它分清“弹窗要决策 / 加载要等 / 对方回合要等”，不需要额外的打断事件。
-  - `actions`（必填，字符串数组）：此刻合法的动作名，必须是 `action_defs` 的子集。不在清单里的动作按 §2.3.1 拒收（`not_controllable`）或丢弃；未发布前默认空集（fail-closed）。
-  - `deadline_ms`（可选，正整数）：限时局面距截止的剩余毫秒（推帧时计算，客户端以收到时刻起算，仅供决策参考，不是硬保证）。无限时不带。
-- **`state`（游戏自定义对象）**：协议不规定字段。纪律只有一条——**只放决策需要的字段**。帧推得勤，肥一分就贵一分：曾有实机帧里一个装饰性列表占了 70% 体积。坐标、血量、敌人列表这类决策输入放；渲染细节、恒定不变的静态数据（已在 `action_defs` 下发）、能从已有字段推导的冗余量，不放。
-- **`goals`（可选）**：该 `Actor` 运行中的长任务列表，每项 `{goal_id, action, status: "running", progress?}`。带不带由游戏决定；但终态事件（§3.4）无论如何必发，不靠帧兜底。
-- **推帧节奏**：`current_seq` 只在决策局面变化时推进（§2.3.3），**推进必须推帧**，客户端靠新帧的 `seq` 出下一招；局面不变时推帧可降频或按变化推，`seq` 不变或跳号均合法，客户端只比较大小、不假设连续。**暴露清单变化（`name`/`actions`/`deadline_ms` 任一变化）即决策局面变化：必须推进 `current_seq` 并立即推帧**，不受降频影响——否则客户端不知道控件已经下线，还按旧清单出招。慢思考客户端在局面不变期间出招不会 `seq_stale`，这正是 `strict_seq` 能用于回合制与 LLM 场景的前提。
-- **首帧**：`joined` 之后服务端**必须立即推一帧**（当前 `seq`、当前 `exposed`、状态快照，不推进 `current_seq`），客户端加入即可决策，不等下一个 tick。`sync` 的响应也是这样一帧（见 §1.2）。
-
----
-
-### 3.3 回执 `ack`（你那招怎么样了）
-
-`act` 与 `goal.*` 每请求**恰好一条** `ack`，在 tick 消费该请求时产生：
-
-```json
-{ "type": "ack", "actor": "ai_1", "id": "r_01", "ok": true }
-{ "type": "ack", "actor": "ai_1", "id": "r_02", "ok": false, "code": "not_enough_mana" }
-{ "type": "ack", "actor": "ai_1", "id": "r_03", "ok": true, "goal_id": "g_01", "goal_status": "running" }
-```
-
-- **必填**：`type` (`"ack"`)、`actor`、`id`（原请求编号）、`ok`。
-- **`ok: false` 时必带 `code`**（小写 `snake_case`）：协议层拒收用 §2.4 的原因码（`malformed`、`actor_unauthorized`、`id_conflict`、`unknown_action`、`invalid_params`、`not_controllable`、`seq_stale`）；**业务失败由游戏在同一条 `ack` 里写回业务码**（如 `not_enough_mana`、技能冷却中）——不许先回 `ok: true` 再让客户端从帧里猜。游戏在 tick 内同步判定不了的异步结果不补发第二条 `ack`，走帧或 `goal_event`。
-- **`goal.start` 与 `goal.cancel` 的 `ack` 另带 `goal_id` 与 `goal_status`**（`running` 或终态，终态时带 `reason`）；`goal.cancel` 取消已结束任务回其终态与 `reason`，取消不存在的任务回 `ok: true, code: "noop"`（幂等，不报错，此时无 `goal_status`）。
-- **去重重放**：同 `id` 重发返回上次那条 `ack` 原样（包括业务失败的），不重复执行。**例外：`goal.start` 重发（同 `id` 且同 `goal_id`）一律返回任务最新状态**——运行中回 `running`，去重窗口内已终态回终态与 `reason`，不原样重放当初的 `running` 回执（否则断线期间结单的任务永远判断不出来）。协议层拒收与 `noop` 不入去重缓存，规则见 §2.3.2。
-- `signal` **没有 `ack`**（高频连续输入逐包回执既费带宽也无意义），被丢弃时走 `warn`（§3.5）。
-
----
-
-### 3.4 长任务事件 `goal_event`（为什么结束了）
 
 ```json
 { "type": "goal_event", "actor": "ai_1", "goal_id": "g_01", "status": "failed", "reason": "path_blocked" }
-{ "type": "goal_event", "actor": "ai_1", "goal_id": "g_01", "status": "running", "progress": 0.4 }
 ```
 
-- **终态必发**：任务进入 `succeeded` / `failed` / `cancelled` 任一终态时，服务端必须发一条 `goal_event`（`status` 为终态，失败或游戏主动取消时带 `reason` 业务码）。**进度条不能替代终态事件**：进度停滞或归零分不清是被打断、超时、被取消还是自己取消的，四种后续完全不同。
-- **进度可选**：`status: "running"` 的进度事件游戏想发才发，`progress` 为 0–1 数字；也可以只在帧的 `goals` 里带进度。两者都不发也合法，客户端只等终态。
-- 终态事件只发给任务所属 `actor` 的当前连接，不补发历史事件。**断线期间结单的任务靠 `joined` 判定**：`joined.actors[]` 同时带运行中 `goals` 与去重窗口内已终态 `finished_goals`（每项 `{goal_id, action, status, reason?}`，见 §1.2）。判定：`goal_id` 在 `finished_goals` 里即已终态（状态与原因俱全）；在 `goals` 里即仍在跑；两边都没有且 `session_id` 已变即随游戏重启作废；两边都没有且 `session_id` 未变即已超出保留窗口，按未知处理（需要确切结果的任务应在窗口内重连核对）。重发原 `goal.start` 亦返回最新状态（§3.3），两条路互为备份。
+### A.6 断线后重连判定
 
----
-
-### 3.5 限频告警 `warn`（你的连续信号被丢了）
-
-`signal` 非法（不存在的 `action`、数值类型不对、`NaN`/`Infinity`、未暴露）时静默丢弃，但不能让操作者永远蒙在鼓里：
+重连后的 `joined.actors[]` 同时包含运行中任务与已终态任务：
 
 ```json
-{ "type": "warn", "actor": "ai_1", "action": "locomotion.move", "code": "invalid_params", "count": 37 }
+{
+  "actor": "ai_1",
+  "token": "tok_9f8e7d6c5b4a39281706f5e4d3c2b1a0",
+  "exposed": { "name": "combat", "actions": ["combat.attack"] },
+  "goals": [
+    { "goal_id": "g_01", "action": "locomotion.move_to", "status": "running", "progress": 0.4 }
+  ],
+  "finished_goals": [
+    { "goal_id": "g_00", "action": "locomotion.move_to", "status": "failed", "reason": "path_blocked" }
+  ]
+}
 ```
 
-- 同 `(actor, action, code)` 在 **1000ms 窗口内合并计数**，窗口结束发一条汇总，`count` 为窗口内丢弃条数。`code` 用 §2.4 原因码（`unknown_action`、`invalid_params`、`not_controllable`、`actor_unauthorized`、`malformed`）。
-- `warn` 是诊断信号不是控制信号：客户端收到后应修正发包（查 `action_defs` 与当前 `exposed`），服务端不因 `warn` 断连或降级。
+## 附录 B. 待定事项登记表
 
----
+下列事项尚未确定。实现不得把本表中的候选方向当作规范要求。
 
-### 3.6 槽位占用 `slot`（Co-Pilot 扩展，Core 不发）
-
-多人抢控同一角色时，channel 的控制权易主才发一条，不逐 tick 广播：
-
-```json
-{ "type": "slot", "channel": "vehicle.steer", "owner_actor": "human_1", "priority": 10 }
-```
-
-- `owner_actor: null` 表示无主。Core 单 `Actor` 场景永不发送本消息，字段先占位，语义随 Co-Pilot 扩展（未来方向）一并定义。
-
----
-
-### 3.7 速查表
-
-#### 消息一览（服 → 客）
-
-| `type` | 何时发 | 必填字段 |
+| 编号 | 事项 | 当前状态 |
 |---|---|---|
-| `frame` | 按游戏节奏；`current_seq` 推进（含暴露清单变化）时必须立即一帧；`joined` 后与 `sync` 时立即一帧 | `actor`、`seq`、`exposed{name,actions}`、`state` |
-| `ack` | 每条 `act`/`goal.*` 恰一条，tick 消费时 | `actor`、`id`、`ok`（失败带 `code`） |
-| `goal_event` | 终态必发；进度可选 | `actor`、`goal_id`、`status` |
-| `warn` | 非法 `signal` 丢弃的 1000ms 汇总 | `actor`、`action`、`code`、`count` |
-| `slot` | 仅 Co-Pilot 扩展，控制权易主时 | `channel`、`owner_actor`、`priority` |
-| `joined` / `error` | 握手与错误，见 §1.2 | — |
+| TBD-1 | `act` 与 `goal.start` 的 `params` 参数结构定义 | `action_defs` 无参数模式字段，客户端无法从协议发现参数名、类型、必填项、枚举与范围 |
+| TBD-2 | `ack.ok` 的精确语义 | 受理、执行与业务成功之间的边界未完全定义，异步动作的假成功风险未排除 |
+| TBD-3 | `state` 信息对等 | 仅有字段纪律，未定义隐藏信息、种子、内部名称与调试字段的强制禁令 |
+| TBD-4 | 错误恢复载荷 | `seq_stale`、`not_controllable`、`invalid_params`、`room_full` 等错误未定义恢复所需的附加字段 |
+| TBD-5 | 跨网首次加入鉴权 | 跨网传输要求已定义，首次加入凭据未定义 |
+| TBD-6 | 帧体积预算 | 未定义字节或 token 预算、截断标记与分页方式 |
+| TBD-7 | 输出消息排序 | `frame`、`ack`、`goal_event`、`warn` 的相对排序保证未定义 |
+| TBD-8 | 去重窗口保证 | 60 秒或 1000 条仅为建议，保留下限未定义 |
+| TBD-9 | 业务错误码登记与枚举 | 业务码格式已定义，登记位置与可发现性未定义 |
+| TBD-10 | 实时约束发现 | 冷却、资源、距离等实时边界未通过协议下发 |
+| TBD-11 | `ttl_ms` 超限处理 | 当前为静默截断，是否改为拒绝或告警未定 |
+| TBD-12 | 观战扩展隔离 | 思考流与意图流的可见范围未定义 |
 
-#### 错误码归属（登记表，新码先登记再使用）
+## 附录 C. 参考资料
 
-| 层 | 错误码 | 出现位置 |
-|---|---|---|
-| Session | `version_mismatch`、`room_full`、`message_too_large`、`internal_error` | `error.code` |
-| Session / In 共用 | `malformed`、`actor_unauthorized` | `error.code`（握手/运行期）或 `ack.code`/`warn.code` |
-| In | `id_conflict`、`unknown_action`、`invalid_params`、`not_controllable`、`seq_stale`、`noop` | `ack.code` / `warn.code` |
-| 游戏业务 | 任意小写 `snake_case`（如 `not_enough_mana`、`path_blocked`） | `ack.code` / `goal_event.reason` |
-
-#### 边界
-
-- **In（第 2 章）**：消息语义——三原语、门控、去重、`strict_seq`。
-- **Out（第 3 章）**：帧信封、`ack`/`goal_event`/`warn`/`slot` 的封装与发送时机。`ack` 归 Out，Session 不定义回执。
-- **Session（第 1 章）**：握手、`actor` 注册/凭据、能力广告、`limits`。
-
-#### ext（可选扩展，Core 不含）
-
-观战 `thought`/`intent` 流、回放、增量帧（delta frame）、Co-Pilot 抢控（含 `slot` 语义）。扩展经 §1.2 的 `capabilities` 广告发现，未广告即未启用，客户端不得假设存在。
-
----
-
-## 附录 A 来源与 `c848e6d` 差异
-
-- In 部分以 `c848e6d` 版 `spec/in-protocol.zh-CN.md` 为底；Session 部分在 `c848e6d` 草案基础上落实 `token` 规格（不轮换）、`limits`、能力广告、主版本模型、接缝字段（含已终态 goal 列表）与 `leave`；Out 部分为 2027-01-01 起草并按评审修订的草案。`spec/` 下原件暂保留，清理另行决定。
-- 与 `c848e6d` 的差异（2027-01-01 评审修订）：①版本号统一为主版本 `"2"`；②`current_seq` 改为只在决策局面变化时推进（§2.3.3），内核 tick 自动推进须随之改；③`goal.cancel` 不受暴露门控（§2.3.1 唯一例外）；④`id`/`goal_id` 同一 `session_id` 内不得重复（§2.3.2）；⑤未知 `type` 分工（服务端报 `malformed`，客户端忽略服务端未知消息）；⑥指向 `spec/` 的相对链接修正。
-
-## 附录 B 实现状态与未来方向
-
-### 内核待改（文档已先行，代码另行）
-
-参考内核（`in_processor.py` 等）与现行统一文档不一致处，改代码时逐条清：
-
-1. `current_seq` 改为只在决策局面变化时由游戏显式推进（tick 不再自动 `+= 1`），推进与推帧联动；暴露清单变化即推进并立即推帧。
-2. `goal.cancel` 不受暴露门控（唯一例外）。
-3. `joined.actors[]` 附带去重窗口内已终态 `finished_goals` 列表。
-4. `leave` 消息：释放 actor 槽位、token 失效、signal 归零并通知游戏。
-5. `goal.cancel` 的 ack 带 `goal_status`/`reason`；`goal.start` 重发返回最新状态（c848e6d 内核已是此行为，Out 封装时对齐）。
-
-### Co-Pilot（未来方向，暂缓实现）
-
-多人抢控同一角色的仲裁扩展，现 [`spec/in-copilot-ext.zh-CN.md`](../spec/in-copilot-ext.zh-CN.md)。已标未来方向：不进当前 Core、无实现无测试。重开时先清已知问题：
-
-1. 同级锁死：同优先级先占者持续续约，后者 act 永远 `slot_busy`，无破平路径。
-2. `state` 收到即 active：值等于默认值也续 hold，空闲发 0 锁死低优先级。
-3. 存量复活：被压制信号写存量 + 无主补选，owner 松手后旧值无新包自动生效。
-4. `delta` 仲裁与断连 owner 释放未定义。
-5. `interrupted` 是 Core 三终态外的第四终态，Core ack 会出现未声明的值。
+- BCP 14：RFC 2119 与 RFC 8174，要求关键词定义。
+- Debug Adapter Protocol Specification：消息分类、生命周期与一致性组织方式。
+- Game Agent Bridge Protocol（GABP）：规范、Schema、示例与一致性样本的文档分工。
+- Model Context Protocol Specification：生命周期与能力协商的规范写法。

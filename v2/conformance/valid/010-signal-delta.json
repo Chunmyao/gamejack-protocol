@@ -1,0 +1,8 @@
+{
+  "type": "signal",
+  "action": "camera.look_delta",
+  "value": [
+    12.5,
+    -3.0
+  ]
+}
