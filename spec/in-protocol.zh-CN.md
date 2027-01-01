@@ -133,6 +133,7 @@
 | `on_error` | string | 否 | `"stop"`（默认）或 `"continue"` |
 
 - **顺序与错误规则**：
+  - **顶层预检**：执行任何子项之前，须先完成顶层结构校验（`items` 非空、无嵌套 `batch`、无混装多 `actor`）；不合法则整包拒绝，不执行任何子项。
   - 按 `items` 数组顺序逐条生效（仅允许折叠**紧邻**的同 `action` `signal`，不得把排在 `act`/`goal.*` 之后的 `signal` 提前执行）。
   - 包内任意项（**包括 `signal`**）若格式非法或执行失败，均视为遇错：`"stop"` 立即终止后续项执行，`"continue"` 继续执行后续项。
   - 包内 `act` 与 `goal.*` 仍按各自独立幂等键 `(actor, id)` 去重；建议走可靠有序通道。
@@ -157,7 +158,7 @@
 1. **滑动窗口幂等与同帧顺序执行**
    - 全协议请求级幂等键统一为 **`(actor, id)`**（适用于 `act`、`goal.start` 以及携带 `id` 的 `goal.update` / `release` / `cancel`）；`goal` 任务实例主键为 **`(actor, goal)`**。
    - 去重记录采用**滑动窗口**（推荐保留最近 60 秒或 1000 条，超限自动淘汰）；窗口内收到重复 `(actor, id)` 时直接返回原缓存结果，不重复执行。
-   - 若窗口内收到相同 `(actor, id)` 但 `action` 或 `params` 与原请求不一致（如客户端误复用 ID），实现可拒绝执行并返回 `id_conflict`。
+   - 若窗口内收到相同 `(actor, id)` 但 `action` 或 `params` 与原请求不一致（如客户端误复用 ID），或对运行中/窗口内已存在的 `(actor, goal)` 以不同 `id` 再次发送 `goal.start`，均拒绝执行并返回 `id_conflict`。
    - `batch` 仅允许单 `actor`，在同一步内严格按 `items` 顺序执行，遇错按 `on_error` 处理且绝不回滚。
 
 2. **`signal` 隔离存储、越界防护与租约检查**
