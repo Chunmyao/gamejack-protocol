@@ -538,6 +538,106 @@ class TestInProcessorV14Probes(unittest.TestCase):
         proc.tick(16)
         self.assertEqual(proc.get_effective_signal("p1", "locomotion.move"), [0.0, 0.0])
 
+    def test_probe_9_numeric_normalization_in_dedup_fingerprint(self) -> None:
+        proc, clk = _make_processor()
+        proc.enqueue("conn_ai", {"type": "act", "id": "r_num", "action": "combat.fire", "params": {"power": 1}})
+        res1 = proc.tick(16)
+        self.assertTrue(res1.acks[0]["ok"])
+        self.assertEqual(len(res1.applied_acts), 1)
+
+        clk.advance(16)
+        proc.enqueue("conn_ai", {"type": "act", "id": "r_num", "action": "combat.fire", "params": {"power": 1.0}})
+        res2 = proc.tick(16)
+        self.assertTrue(res2.acks[0]["ok"])
+        self.assertEqual(len(res2.applied_acts), 0)
+
+    def test_probe_10_terminal_goal_evicted_after_dedup_window(self) -> None:
+        proc, clk = _make_processor()
+        proc.enqueue("conn_ai", {"type": "goal.start", "id": "r1", "goal_id": "g_reuse", "action": "locomotion.move_to"})
+        proc.tick(16)
+        clk.advance(16)
+        proc.enqueue("conn_ai", {"type": "goal.cancel", "id": "r2", "goal_id": "g_reuse"})
+        proc.tick(16)
+
+        # Within window -> id_conflict
+        clk.advance(1_000)
+        proc.enqueue("conn_ai", {"type": "goal.start", "id": "r3", "goal_id": "g_reuse", "action": "locomotion.move_to"})
+        res_conflict = proc.tick(16)
+        self.assertFalse(res_conflict.acks[0]["ok"])
+        self.assertEqual(res_conflict.acks[0]["code"], "id_conflict")
+
+        # Past 60s dedup window -> evicted, can reuse goal_id with new req_id
+        clk.advance(61_000)
+        proc.enqueue("conn_ai", {"type": "goal.start", "id": "r4", "goal_id": "g_reuse", "action": "locomotion.move_to"})
+        res_ok = proc.tick(16)
+        self.assertTrue(res_ok.acks[0]["ok"])
+        self.assertEqual(res_ok.acks[0]["goal_status"], "running")
+
+    def test_probe_11_state_change_clears_owner_acquired_by_act(self) -> None:
+        proc, clk = _make_processor()
+        proc.enqueue("conn_human", {"type": "act", "id": "h_fire", "action": "combat.fire"})
+        proc.tick(16)
+        self.assertEqual(proc.get_channel_owner("p1", "fire"), "human")
+
+        proc.set_game_state("pause")
+        clk.advance(16)
+        proc.tick(16)
+        self.assertIsNone(proc.get_channel_owner("p1", "fire"))
+
+    def test_probe_12_same_actor_goal_replace_preserves_longer_hold(self) -> None:
+        defs = _default_action_defs()
+        defs["locomotion.long_goal"] = ActionDef(name="locomotion.long_goal", kind="goal", channel="move", hold_ms=1000)
+        clk = FakeClock(1_000)
+        proc = InProcessor(action_defs=defs, clock_ms=clk)
+        proc.register_connection("conn_human", 1, [ActorRegistration(actor="human", target="p1", priority=100)])
+        proc.register_connection("conn_ai", 1, [ActorRegistration(actor="ai", target="p1", priority=50)])
+
+        proc.enqueue("conn_human", {"type": "goal.start", "id": "h1", "goal_id": "g1", "action": "locomotion.long_goal"})
+        proc.tick(16)  # hold_until = 2000
+
+        clk.advance(100)  # now = 1100
+        # Replace own goal with shorter hold_ms=300 -> hold_until must remain 2000 (not shrink to 1400)
+        proc.enqueue("conn_human", {"type": "goal.start", "id": "h2", "goal_id": "g2", "action": "locomotion.move_to"})
+        proc.tick(16)
+        ch = proc._channels[("p1", "move")]
+        self.assertEqual(ch.hold_until_ms, 2_000)
+
+    def test_probe_13_custom_state_policy_pause_and_cancel(self) -> None:
+        clk = FakeClock(1_000)
+        proc = InProcessor(
+            action_defs=_default_action_defs(),
+            clock_ms=clk,
+            state_policies={"dialogue": "pause", "loading": "cancel"},
+        )
+        proc.register_connection("conn_ai", 1, [ActorRegistration(actor="ai", target="p1", priority=50)])
+        proc.enqueue("conn_ai", {"type": "goal.start", "id": "g_start", "goal_id": "g1", "action": "combat.charge_bow"})
+        proc.tick(100)
+
+        # Custom pause state freezes sim_time and keeps goal running
+        proc.set_game_state("dialogue")
+        clk.advance(1_000)
+        proc.tick(1_000)
+        g = proc.get_goal("ai", "g1")
+        assert g is not None
+        self.assertEqual(g.status, "running")
+        self.assertEqual(g.elapsed_sim_ms, 0)
+
+        # Custom cancel state cancels goal with state_changed
+        proc.set_game_state("loading")
+        clk.advance(16)
+        res = proc.tick(16)
+        self.assertTrue(any(e["goal_id"] == "g1" and e["reason"] == "state_changed" for e in res.goal_events))
+        self.assertEqual(proc.get_goal("ai", "g1").status, "cancelled")
+
+    def test_probe_14_additive_delta_tick_limit_net_clamp_allows_reversal(self) -> None:
+        proc, _ = _make_processor()
+        proc.enqueue("conn_ai", {"type": "signal", "action": "camera.assist_delta", "value": [5.0, 0.0]})
+        proc.enqueue("conn_ai", {"type": "signal", "action": "camera.assist_delta", "value": [-5.0, 0.0]})
+        res = proc.tick(16)
+        deltas = res.applied_deltas.get(("p1", "aim"), [])
+        self.assertEqual(deltas, [[5.0, 0.0], [-5.0, 0.0]])
+        self.assertEqual(sum(d[0] for d in deltas), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

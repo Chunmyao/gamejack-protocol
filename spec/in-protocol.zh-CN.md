@@ -150,7 +150,7 @@
   4. **逐条执行**：
      - **`signal`**（先完成格式校验与越界钳位）：
        - `ttl_ms <= 0` → 显式撤销（不改写存量值，复位为默认值，不刷新 `hold_ms`）；
-       - `mix = "additive"`（仅限 `delta`）→ 不参选、不改 `owner`、不刷新 `hold_ms`、不打断 `goal`；`channel` 上无更高优先级 `goal` 时按每 `channel` 每 tick 累计上限 `delta_tick_limit` 叠加生效（无主则叠在默认基线上）；
+       - `mix = "additive"`（仅限 `delta`）→ 不参选、不改 `owner`、不刷新 `hold_ms`、不打断 `goal`；`channel` 上无更高优先级 `goal` 时按每 `channel` 每 tick 净叠加量上限 `[-delta_tick_limit, +delta_tick_limit]` 钳位叠加生效（允许同 tick 反向修正；无主则叠在默认基线上）；
        - **`absolute` / `rate` 即使被压制也写入该 `actor` 自身存量**（防释放后复活旧值）；`delta` 不入库；
        - 自身在该 `channel` 有运行中 `goal` → 按 `on_own_signal` 处理（`"ignore"` 默认不生效；`"cancel"` 仅由 `active` 信号触发，取消自身 `goal` 并接管）；
        - 否则（`exclusive`）：已是 `owner` → 若 `active` 则置 `acted_this_tick` 并取 `max(原值, now + hold_ms)`；若 `active` 且（无主或优先级严格高于当前 `owner`）→ 若原 `owner` 有运行中 `goal` 先触发 `interrupted(slot_override)`（不自动恢复），再接管为 `owner` 并**重新计时 `hold_until = now + hold_ms`**。
@@ -163,8 +163,12 @@
        - 其余成功者成为 `owner`：同 `owner` 取 `max(原值, now + hold_ms)`，**跨源换 `owner` 重置为 `now + hold_ms`**。
      - **`goal.start`**：
        - 若 `channel` 上有他人 `goal` 或他人 `owner` 且自身优先级 `≤` 对方 → 拒绝（`slot_busy`）；
-       - 通过门控后：若自身在同 `channel` 有不同 `goal_id` 的旧 `goal` 则取消之；若他人有 `goal` 则触发 `interrupted(slot_override)`；
+       - 通过门控后：若自身在同 `channel` 有不同 `goal_id` 的旧 `goal` 则取消之（不清空 `owner` 与已有滞留期）；若他人有 `goal` 则触发 `interrupted(slot_override)`；
        - 成为 `owner` 并绑定 `goal`（同时**清空自身在该 `channel` 的存量 `signal`**，防止任务取消后旧信号复活）：同 `owner` 取 `max(原值, now + hold_ms)`，跨源换 `owner` 重置为 `now + hold_ms`。
+     - **`goal` 终态释放规则**：
+       - 主动取消（`goal.cancel`）、断连（`disconnected`）或不可恢复切态（`state_changed`）→ 立即释放 `owner` 并清零 `hold_ms`；
+       - 自然结束（`goal.commit` 结算为 `succeeded` / `failed`，或超时 `failed(timeout)`）→ 保留剩余 `hold_ms`（开发者可通过给该动作配 `hold_ms = 0` 关闭结束后的缓冲期）；
+       - 同源 `goal.start` 替换自身旧 `goal` → 不清空 `owner`，按 `max(原值, now + hold_ms)` 续期。
   5. **续期**：`owner` 本 tick `active` 或 `acted_this_tick` 为真时，取该 `channel` 上本 tick 活跃动作的最大 `hold_ms` 续期。
 - **游戏读到的生效值**：
   - **`delta`**：不入库，应用一次即丢；被压制的直接丢弃，不跨 tick 积攒。
@@ -182,7 +186,7 @@
   - 每个动作在 `action_defs` 声明允许执行的游戏状态集合（缺省 `["gameplay"]`）；`menu` 等非 `gameplay` 动作**须使用独立 `channel`（如 `"ui"`）**，避免与暂停保留中的 `gameplay` 任务冲突。
   - 处于非允许状态期间，世界端**仍须照常消费 In 队列**并对不可用消息持续拒绝（`not_controllable`）、不入库、直接丢弃 `delta`。
   - **撤销特例**：`goal.cancel` 与 `signal(ttl_ms <= 0)` 仅用于撤销输入，**任何游戏状态下均放行**。
-  - **状态切换清理**：进入不可控状态时，不再可用动作的活跃 `signal` 一律复位为默认值并释放 `hold_ms`（**`channel` 上有运行中 `goal` 时只清零滞留期，保留 `owner`**）；可恢复暂停态（暂停/菜单）中运行中 `goal` 默认保留待恢复（若暂停期间外设松开蓄力导致 `commit` 被拒，恢复时由适配层按实际按键补发或取消）；不可恢复切态（过场、切关、死亡）强制取消运行中 `goal`（原因 `state_changed`）。
+  - **状态切换清理**：世界端为每个游戏状态声明语义策略 **`run` / `pause` / `cancel`**（推荐默认映射：`gameplay → run`，`pause` / `menu → pause`，`cutscene` / `level_change` / `dead → cancel`；游戏可按需注册自定义状态如 `dialogue`、`inventory`、`loading`）。进入不可控状态时，不再可用动作的活跃 `signal` 与 `act` 持有的 `owner` 一律复位并释放 `hold_ms`（**`channel` 上有运行中 `goal` 时只清零滞留期，保留 `owner`**）；`pause` 策略状态中运行中 `goal` 默认保留待恢复（不计仿真耗时；若暂停期间外设松开蓄力导致 `commit` 被拒，恢复时由适配层按实际按键补发或取消）；`cancel` 策略状态强制取消不再可用的运行中 `goal`（原因 `state_changed`）。
 - **代次化断连清理**：
   - 断连清理绑定**连接代次（connection generation）**，防止迟到的旧连接断连事件误清重连后的新会话。
   - 仅清理断开 `actor` 的全部存量 `signal`（复位为默认值）、取消其运行中 `goal`（原因 `disconnected`）并立即释放其 `hold_ms`，绝不影响其他在线操作者；**保留滑动窗口内的幂等记录**。
@@ -199,7 +203,7 @@
 | `mode` | `"absolute"` \| `"rate"` \| `"delta"` | *(仅 `signal` 必填)* | 固定该 `signal` 动作的模式，报文不再传 `mode` |
 | `default` | number \| number[] \| bool | 标量 `0`/`false`；`rate` 向量全零 | `signal` 默认值；`absolute` 向量必须显式声明安全默认值 |
 | `mix` | `"exclusive"` \| `"additive"` | `"exclusive"` | 跨源仲裁模式；`"additive"` 仅限独立 `delta` 类 `signal`（如 `camera.assist_delta`） |
-| `delta_tick_limit` | number \| number[] | *(仅 `additive` 必填)* | `additive` 每 `channel` 每 tick 累计叠加幅度上限 |
+| `delta_tick_limit` | number \| number[] | *(仅 `additive` 必填)* | `additive` 每 `channel` 每 tick 净叠加量上限（钳位在 `[-limit, +limit]`） |
 | `max_ttl_ms` | int | `5000` | `signal` 租约上限（毫秒），超限静默钳位 |
 | `hold_ms` | int | `300` | 高优先级抢占后的保护滞留窗（毫秒）；建造等动作可配 `0` |
 | `max_seq_lag` | int \| null | `null` | 允许落后最大帧数（`null` 不查，`0` 严格匹配）；**仅建议低频决策动作开启**，应 `≥` 典型 RTT 帧数 |

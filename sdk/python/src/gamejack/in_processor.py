@@ -16,6 +16,15 @@ from typing import Any, Callable
 TERMINAL_GOAL_STATUSES = frozenset({"succeeded", "failed", "cancelled", "interrupted"})
 RECOVERABLE_PAUSE_STATES = frozenset({"pause", "menu"})
 UNRECOVERABLE_STATES = frozenset({"cutscene", "level_change", "dead"})
+VALID_STATE_POLICIES = frozenset({"run", "pause", "cancel"})
+DEFAULT_STATE_POLICIES: dict[str, str] = {
+    "gameplay": "run",
+    "pause": "pause",
+    "menu": "pause",
+    "cutscene": "cancel",
+    "level_change": "cancel",
+    "dead": "cancel",
+}
 
 
 @dataclass
@@ -91,6 +100,7 @@ class ChannelState:
     target: str
     channel: str
     owner: str | None = None
+    owner_action: str | None = None
     hold_until_ms: int = 0
     goal_key: tuple[str, str] | None = None
     acted_this_tick: bool = False
@@ -110,8 +120,23 @@ class TickResult:
 KNOWN_REQUEST_FIELDS = frozenset({"type", "id", "actor", "action", "params", "state_seq", "goal_id"})
 
 
+def _normalize_json_value(v: Any) -> Any:
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        f = float(v)
+        if math.isfinite(f) and f.is_integer():
+            return int(f)
+        return f
+    if isinstance(v, dict):
+        return {k: _normalize_json_value(val) for k, val in v.items()}
+    if isinstance(v, list):
+        return [_normalize_json_value(item) for item in v]
+    return v
+
+
 def _canonical_fingerprint(msg: dict[str, Any]) -> str:
-    filtered = {k: v for k, v in msg.items() if k in KNOWN_REQUEST_FIELDS}
+    filtered = {k: _normalize_json_value(v) for k, v in msg.items() if k in KNOWN_REQUEST_FIELDS}
     return json.dumps(filtered, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
@@ -139,11 +164,18 @@ class InProcessor:
         *,
         dedup_ttl_ms: int = 60_000,
         dedup_max_entries: int = 1000,
+        state_policies: dict[str, str] | None = None,
     ) -> None:
         self.action_defs = dict(action_defs)
         self._clock_ms = clock_ms or (lambda: 0)
         self.dedup_ttl_ms = dedup_ttl_ms
         self.dedup_max_entries = dedup_max_entries
+        self.state_policies: dict[str, str] = dict(DEFAULT_STATE_POLICIES)
+        if state_policies:
+            for st, pol in state_policies.items():
+                if pol not in VALID_STATE_POLICIES:
+                    raise ValueError(f"Invalid state policy {pol!r} for state {st!r}")
+                self.state_policies[st] = pol
 
         self.current_seq: int = 0
         self.game_state: str = "gameplay"
@@ -159,7 +191,8 @@ class InProcessor:
         self._dedup: dict[str, OrderedDict[str, tuple[str, dict[str, Any], int]]] = {}
         self._running_goal_starts: dict[tuple[str, str], tuple[str, str, dict[str, Any]]] = {}
 
-        self._goals: dict[tuple[str, str], GoalInstance] = {}
+        self._active_goals: dict[tuple[str, str], GoalInstance] = {}
+        self._terminal_goals: dict[str, OrderedDict[str, tuple[GoalInstance, int]]] = {}
         self._signals: dict[tuple[str, str], SignalState] = {}
         self._channels: dict[tuple[str, str], ChannelState] = {}
         self._pending_state_change: str | None = None
@@ -210,7 +243,12 @@ class InProcessor:
         return ch.owner if ch else None
 
     def get_goal(self, actor: str, goal_id: str) -> GoalInstance | None:
-        return self._goals.get((actor, goal_id))
+        active = self._active_goals.get((actor, goal_id))
+        if active is not None:
+            return active
+        self._evict_terminal_goals(actor, self._clock_ms())
+        entry = self._terminal_goals.get(actor, {}).get(goal_id)
+        return entry[0] if entry is not None else None
 
     def get_effective_signal(self, target: str, action: str) -> Any:
         adef = self.action_defs[action]
@@ -238,17 +276,15 @@ class InProcessor:
         additive_used: dict[tuple[str, str], list[float] | float] = {}
 
         if self._pending_state_change is not None:
-            self._apply_state_change_cleanup(self._pending_state_change, result)
+            self._apply_state_change_cleanup(self._pending_state_change, result, now)
             self._pending_state_change = None
 
-        if self.game_state not in RECOVERABLE_PAUSE_STATES:
-            for goal in list(self._goals.values()):
-                if goal.status != "running":
-                    continue
+        if self._state_policy(self.game_state) != "pause":
+            for goal in list(self._active_goals.values()):
                 adef = self.action_defs[goal.action]
                 goal.elapsed_sim_ms += dt_sim_ms
                 if adef.max_duration_ms is not None and goal.elapsed_sim_ms > adef.max_duration_ms:
-                    self._finish_goal(goal, "failed", "timeout", result)
+                    self._finish_goal(goal, "failed", "timeout", result, now)
 
         for ch in self._channels.values():
             ch.acted_this_tick = False
@@ -266,6 +302,7 @@ class InProcessor:
             if self._actor_has_active_signal(ch.owner, ch.target, ch.channel, now):
                 continue
             ch.owner = None
+            ch.owner_action = None
             ch.hold_until_ms = 0
 
         # Step 2: elect owner for unowned channels from active exclusive signals
@@ -287,6 +324,7 @@ class InProcessor:
             cands.sort(key=lambda item: (item[0], item[1]))
             _, winner, sig = cands[0]
             ch.owner = winner
+            ch.owner_action = sig.action
             ch.hold_until_ms = now + sig.hold_ms
 
         # Step 3: stable sort by (priority desc, actor asc, arrival_idx asc)
@@ -385,7 +423,7 @@ class InProcessor:
 
         if adef.mix == "additive":
             if ch.goal_key is not None:
-                g = self._goals.get(ch.goal_key)
+                g = self._active_goals.get(ch.goal_key)
                 if g is not None and g.status == "running" and self._actors[g.actor].priority > reg.priority:
                     return
             clamped = self._apply_additive_limit(reg.target, channel, adef, norm_val, additive_used)
@@ -409,9 +447,10 @@ class InProcessor:
         # Own running goal on this channel
         if ch.goal_key is not None and ch.goal_key[0] == reg.actor:
             if adef.on_own_signal == "cancel" and is_active:
-                g = self._goals[ch.goal_key]
-                self._finish_goal(g, "cancelled", None, result)
+                g = self._active_goals[ch.goal_key]
+                self._finish_goal(g, "cancelled", None, result, now)
                 ch.owner = reg.actor
+                ch.owner_action = action
                 ch.acted_this_tick = True
                 ch.max_active_hold_ms = max(ch.max_active_hold_ms, adef.hold_ms)
                 ch.hold_until_ms = max(ch.hold_until_ms, now + adef.hold_ms)
@@ -421,11 +460,12 @@ class InProcessor:
 
         # Other actor's running goal on this channel
         if ch.goal_key is not None:
-            other_goal = self._goals[ch.goal_key]
+            other_goal = self._active_goals[ch.goal_key]
             if not is_active or reg.priority <= self._actors[other_goal.actor].priority:
                 return
-            self._finish_goal(other_goal, "interrupted", "slot_override", result)
+            self._finish_goal(other_goal, "interrupted", "slot_override", result, now)
             ch.owner = reg.actor
+            ch.owner_action = action
             ch.acted_this_tick = True
             ch.max_active_hold_ms = max(ch.max_active_hold_ms, adef.hold_ms)
             ch.hold_until_ms = now + adef.hold_ms
@@ -435,6 +475,7 @@ class InProcessor:
 
         if ch.owner == reg.actor:
             if is_active:
+                ch.owner_action = action
                 ch.acted_this_tick = True
                 ch.max_active_hold_ms = max(ch.max_active_hold_ms, adef.hold_ms)
                 ch.hold_until_ms = max(ch.hold_until_ms, now + adef.hold_ms)
@@ -445,6 +486,7 @@ class InProcessor:
         owner_prio = self._actors[ch.owner].priority if ch.owner and ch.owner in self._actors else -10**9
         if is_active and (ch.owner is None or reg.priority > owner_prio):
             ch.owner = reg.actor
+            ch.owner_action = action
             ch.acted_this_tick = True
             ch.max_active_hold_ms = max(ch.max_active_hold_ms, adef.hold_ms)
             ch.hold_until_ms = now + adef.hold_ms
@@ -491,16 +533,16 @@ class InProcessor:
         ch = self._get_or_create_channel(reg.target, adef.resolved_channel())
         bypass_other_goal = False
         if ch.goal_key is not None:
-            g = self._goals[ch.goal_key]
+            g = self._active_goals[ch.goal_key]
             if g.actor == reg.actor:
                 if adef.interrupts_goal:
-                    self._finish_goal(g, "cancelled", None, result)
+                    self._finish_goal(g, "cancelled", None, result, now)
             else:
                 if reg.priority <= self._actors[g.actor].priority:
                     self._finish_req(reg.actor, req_id, msg, {"id": req_id, "ok": False, "code": "slot_busy"}, now, result)
                     return
                 if adef.interrupts_goal:
-                    self._finish_goal(g, "interrupted", "slot_override", result)
+                    self._finish_goal(g, "interrupted", "slot_override", result, now)
                 else:
                     bypass_other_goal = True
         elif ch.owner is not None and ch.owner != reg.actor:
@@ -512,6 +554,7 @@ class InProcessor:
             if adef.hold_ms == 0:
                 if ch.owner is not None and ch.owner != reg.actor:
                     ch.owner = None
+                    ch.owner_action = None
                     ch.hold_until_ms = 0
             else:
                 if ch.owner == reg.actor:
@@ -519,6 +562,7 @@ class InProcessor:
                 else:
                     ch.owner = reg.actor
                     ch.hold_until_ms = now + adef.hold_ms
+                ch.owner_action = action
                 ch.acted_this_tick = True
                 ch.max_active_hold_ms = max(ch.max_active_hold_ms, adef.hold_ms)
 
@@ -548,7 +592,8 @@ class InProcessor:
             return
 
         if mtype == "goal.start":
-            if (reg.actor, goal_id) in self._goals:
+            self._evict_terminal_goals(reg.actor, now)
+            if (reg.actor, goal_id) in self._active_goals or goal_id in self._terminal_goals.get(reg.actor, {}):
                 self._finish_req(reg.actor, req_id, msg, {"id": req_id, "ok": False, "code": "id_conflict"}, now, result)
                 return
             action = msg["action"]
@@ -574,14 +619,14 @@ class InProcessor:
             channel = adef.resolved_channel()
             ch = self._get_or_create_channel(reg.target, channel)
             if ch.goal_key is not None:
-                old = self._goals[ch.goal_key]
+                old = self._active_goals[ch.goal_key]
                 if old.actor != reg.actor and reg.priority <= self._actors[old.actor].priority:
                     self._finish_req(reg.actor, req_id, msg, {"id": req_id, "ok": False, "code": "slot_busy"}, now, result)
                     return
                 if old.actor == reg.actor:
-                    self._finish_goal(old, "cancelled", None, result)
+                    self._finish_goal(old, "cancelled", None, result, now, release_owner=False)
                 else:
-                    self._finish_goal(old, "interrupted", "slot_override", result)
+                    self._finish_goal(old, "interrupted", "slot_override", result, now)
             elif ch.owner is not None and ch.owner != reg.actor:
                 if reg.priority <= self._actors[ch.owner].priority:
                     self._finish_req(reg.actor, req_id, msg, {"id": req_id, "ok": False, "code": "slot_busy"}, now, result)
@@ -595,7 +640,7 @@ class InProcessor:
                 channel=channel,
                 params=copy.deepcopy(params),
             )
-            self._goals[(reg.actor, goal_id)] = goal
+            self._active_goals[(reg.actor, goal_id)] = goal
             # Clear own stored signals on this channel so cancelled goal does not resurrect stale signal
             for sig_key in [
                 k for k, s in self._signals.items() if k[0] == reg.actor and s.target == reg.target and s.channel == channel
@@ -606,6 +651,7 @@ class InProcessor:
             else:
                 ch.owner = reg.actor
                 ch.hold_until_ms = now + adef.hold_ms
+            ch.owner_action = action
             ch.goal_key = (reg.actor, goal_id)
             ch.acted_this_tick = True
             ch.max_active_hold_ms = max(ch.max_active_hold_ms, adef.hold_ms)
@@ -615,7 +661,7 @@ class InProcessor:
             self._finish_req(reg.actor, req_id, msg, ack, now, result)
             return
 
-        goal = self._goals.get((reg.actor, goal_id))
+        goal = self.get_goal(reg.actor, goal_id)
         if mtype == "goal.cancel":
             if goal is None:
                 self._finish_req(reg.actor, req_id, msg, {"id": req_id, "ok": True, "code": "noop"}, now, result)
@@ -625,7 +671,7 @@ class InProcessor:
                     reg.actor, req_id, msg, {"id": req_id, "ok": True, "goal_id": goal_id, "goal_status": goal.status}, now, result
                 )
                 return
-            self._finish_goal(goal, "cancelled", None, result)
+            self._finish_goal(goal, "cancelled", None, result, now)
             self._finish_req(
                 reg.actor, req_id, msg, {"id": req_id, "ok": True, "goal_id": goal_id, "goal_status": "cancelled"}, now, result
             )
@@ -648,7 +694,7 @@ class InProcessor:
             return
         if params:
             goal.params.update(copy.deepcopy(params))
-        self._finish_goal(goal, "succeeded", None, result)
+        self._finish_goal(goal, "succeeded", None, result, now)
         self._finish_req(
             reg.actor, req_id, msg, {"id": req_id, "ok": True, "goal_id": goal_id, "goal_status": "succeeded"}, now, result
         )
@@ -693,7 +739,7 @@ class InProcessor:
                 if start_fp != fp:
                     return True, {"id": req_id, "ok": False, "code": "id_conflict"}
                 ack = dict(start_ack)
-                goal = self._goals.get((actor, g_id))
+                goal = self.get_goal(actor, g_id)
                 if goal is not None:
                     ack["goal_status"] = goal.status
                 return True, ack
@@ -706,7 +752,7 @@ class InProcessor:
             return True, {"id": req_id, "ok": False, "code": "id_conflict"}
         ack = dict(stored_ack)
         if msg.get("type") == "goal.start" and ack.get("ok"):
-            goal = self._goals.get((actor, msg.get("goal_id", "")))
+            goal = self.get_goal(actor, msg.get("goal_id", ""))
             if goal is not None:
                 ack["goal_status"] = goal.status
         return True, ack
@@ -723,12 +769,23 @@ class InProcessor:
 
     def _evict_dedup(self, actor: str, now: int) -> None:
         table = self._dedup.get(actor)
+        if table:
+            while table:
+                oldest_id, (_, _, ts) = next(iter(table.items()))
+                if len(table) > self.dedup_max_entries or (now - ts) > self.dedup_ttl_ms:
+                    table.pop(oldest_id)
+                else:
+                    break
+        self._evict_terminal_goals(actor, now)
+
+    def _evict_terminal_goals(self, actor: str, now: int) -> None:
+        table = self._terminal_goals.get(actor)
         if not table:
             return
         while table:
-            oldest_id, (_, _, ts) = next(iter(table.items()))
+            oldest_gid, (_, ts) = next(iter(table.items()))
             if len(table) > self.dedup_max_entries or (now - ts) > self.dedup_ttl_ms:
-                table.pop(oldest_id)
+                table.pop(oldest_gid)
             else:
                 break
 
@@ -764,17 +821,19 @@ class InProcessor:
                 additive_used[key] = used
             out: list[float] = []
             for i, v in enumerate(val):
-                rem = max(0.0, float(limit[i]) - abs(used[i]))
-                clamped = max(-rem, min(rem, float(v)))
-                used[i] += clamped
+                lim = abs(float(limit[i]))
+                target_sum = max(-lim, min(lim, used[i] + float(v)))
+                clamped = target_sum - used[i]
+                used[i] = target_sum
                 out.append(clamped)
             return out
         if isinstance(val, (int, float)) and isinstance(limit, (int, float)):
             used_f = float(additive_used.get(key, 0.0))
-            rem = max(0.0, float(limit) - abs(used_f))
-            clamped = max(-rem, min(rem, float(val)))
-            additive_used[key] = used_f + clamped
-            return clamped
+            lim_f = abs(float(limit))
+            target_sum_f = max(-lim_f, min(lim_f, used_f + float(val)))
+            clamped_f = target_sum_f - used_f
+            additive_used[key] = target_sum_f
+            return clamped_f
         return val
 
     def _check_state_seq(self, adef: ActionDef, state_seq: Any, frozen_seq: int) -> str | None:
@@ -810,38 +869,64 @@ class InProcessor:
             for s in self._signals.values()
         )
 
-    def _finish_goal(self, goal: GoalInstance, status: str, reason: str | None, result: TickResult) -> None:
+    def _finish_goal(
+        self,
+        goal: GoalInstance,
+        status: str,
+        reason: str | None,
+        result: TickResult,
+        now: int,
+        *,
+        release_owner: bool = True,
+    ) -> None:
         if goal.status in TERMINAL_GOAL_STATUSES:
             return
         goal.status = status
         goal.reason = reason
         key = (goal.actor, goal.goal_id)
+        self._active_goals.pop(key, None)
+        term_table = self._terminal_goals.setdefault(goal.actor, OrderedDict())
+        term_table[goal.goal_id] = (goal, now)
+        term_table.move_to_end(goal.goal_id)
+        self._evict_terminal_goals(goal.actor, now)
         self._running_goal_starts.pop(key, None)
         ch = self._channels.get((goal.target, goal.channel))
         if ch is not None and ch.goal_key == key:
             ch.goal_key = None
-            if status in ("cancelled", "interrupted") and ch.owner == goal.actor:
+            if release_owner and status in ("cancelled", "interrupted") and ch.owner == goal.actor:
                 ch.owner = None
+                ch.owner_action = None
                 ch.hold_until_ms = 0
         result.goal_events.append({"actor": goal.actor, "goal_id": goal.goal_id, "status": status, "reason": reason})
 
     def _cleanup_actor_on_disconnect(self, actor: str) -> None:
+        now = self._clock_ms()
         for key in [k for k in self._signals if k[0] == actor]:
             self._signals.pop(key, None)
         for ch in self._channels.values():
             if ch.owner == actor:
                 ch.owner = None
+                ch.owner_action = None
                 ch.hold_until_ms = 0
-        for goal in list(self._goals.values()):
-            if goal.actor == actor and goal.status == "running":
+        for goal in list(self._active_goals.values()):
+            if goal.actor == actor:
                 goal.status = "cancelled"
                 goal.reason = "disconnected"
-                self._running_goal_starts.pop((actor, goal.goal_id), None)
+                key = (actor, goal.goal_id)
+                self._active_goals.pop(key, None)
+                term_table = self._terminal_goals.setdefault(actor, OrderedDict())
+                term_table[goal.goal_id] = (goal, now)
+                term_table.move_to_end(goal.goal_id)
+                self._evict_terminal_goals(actor, now)
+                self._running_goal_starts.pop(key, None)
                 ch = self._channels.get((goal.target, goal.channel))
-                if ch is not None and ch.goal_key == (actor, goal.goal_id):
+                if ch is not None and ch.goal_key == key:
                     ch.goal_key = None
 
-    def _apply_state_change_cleanup(self, new_state: str, result: TickResult) -> None:
+    def _state_policy(self, state: str) -> str:
+        return self.state_policies.get(state, "run")
+
+    def _apply_state_change_cleanup(self, new_state: str, result: TickResult, now: int) -> None:
         for key, sig in list(self._signals.items()):
             if new_state not in self.action_defs[sig.action].available_in:
                 self._signals.pop(key, None)
@@ -850,8 +935,20 @@ class InProcessor:
                     ch.hold_until_ms = 0
                     if ch.goal_key is None:
                         ch.owner = None
+                        ch.owner_action = None
 
-        if new_state in UNRECOVERABLE_STATES:
-            for goal in list(self._goals.values()):
-                if goal.status == "running" and new_state not in self.action_defs[goal.action].available_in:
-                    self._finish_goal(goal, "cancelled", "state_changed", result)
+        for ch in self._channels.values():
+            if ch.owner is None or ch.owner_action is None:
+                continue
+            owner_adef = self.action_defs.get(ch.owner_action)
+            if owner_adef is not None and new_state not in owner_adef.available_in:
+                if not self._actor_has_active_signal(ch.owner, ch.target, ch.channel, now):
+                    ch.hold_until_ms = 0
+                    if ch.goal_key is None:
+                        ch.owner = None
+                        ch.owner_action = None
+
+        if self._state_policy(new_state) == "cancel":
+            for goal in list(self._active_goals.values()):
+                if new_state not in self.action_defs[goal.action].available_in:
+                    self._finish_goal(goal, "cancelled", "state_changed", result, now)
