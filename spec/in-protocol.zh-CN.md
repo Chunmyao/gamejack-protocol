@@ -108,7 +108,7 @@
 | `seq` | int | 仅 `start` 可选 | 发起决策时依据的状态帧版本号 |
 | `ts_ms` | int | 否 | 可选毫秒级时间戳 |
 
-- **终态幂等兜底**：对不存在或已终态的 `(actor, goal)`，`goal.cancel` 幂等返回当前终态或 `noop`；`goal.release` 返回 `goal_not_active`（防止蓄力已断误放箭）。
+- **终态幂等兜底**：对不存在或已终态的 `(actor, goal)`，`goal.cancel` 幂等返回当前终态或 `noop`；`goal.update` 与 `goal.release` 返回 `goal_not_active`（防止对已结束任务误更新或蓄力已断误放箭）。
 
 ```json
 // 启动任务
