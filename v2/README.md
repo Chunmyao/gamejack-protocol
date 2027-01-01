@@ -13,13 +13,13 @@
 | 文档 | 状态 |
 |---|---|
 | [in-protocol.zh-CN.md](in-protocol.zh-CN.md) | 已对齐 `c848e6d`（Core 7 项修复已推送并核实，见评审存档）；本目录为该版现文 |
-| [out-protocol.zh-CN.md](out-protocol.zh-CN.md) | 未写。最小版必选范围已定（见该文件），观战/回放为 ext |
-| [session-protocol.zh-CN.md](session-protocol.zh-CN.md) | `c848e6d` 草案现文已入此处；握手/注册凭据/能力协商，细节问题待 Out 阶段一并清 |
+| [out-protocol.zh-CN.md](out-protocol.zh-CN.md) | 草案已出（2027-01-01）：帧（信封+exposed name/deadline）+ ack/goal_event/warn，slot 随 Co-Pilot ext；待 LIU 审 |
+| [session-protocol.zh-CN.md](session-protocol.zh-CN.md) | 修订草案（2027-01-01）：token ≥128 bit、limits、capabilities 服务端广告、主版本模型、joined 接缝三字段；token 轮换待 LIU 确认 |
 
 ## 边界（防三份文档互相推诿）
 
 - **In**：消息语义——三原语、仲裁、幂等、门控。
-- **Out**：回执与事件封装——ack、goal 终态事件、槽位占用公开、限频告警。
+- **Out**：帧信封与回执/事件封装——frame（exposed name/deadline）、ack、goal 终态事件、限频告警；槽位占用随 Co-Pilot ext。
 - **Session**：握手与 actor 注册/凭据、能力协商。
 
 ## Co-Pilot（未来方向，暂缓实现）
