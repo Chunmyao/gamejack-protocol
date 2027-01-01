@@ -25,7 +25,7 @@
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `actor` | string | 否 | 操作者标识；默认绑定当前连接，仅单连接复用多操作者时显式携带 |
+| `actor` | string | 否 | 操作者标识；默认绑定当前连接，仅单连接复用多操作者时显式携带（连接仅允许使用已授权给自身的 `actor`，未注册或越权一律拒绝，原因码 `actor_unauthorized`） |
 
 > 注：控制槽位（`slot`）**不暴露给客户端**，统一由世界端按 `(控制对象, action[, 参数作用域])` 在内部映射（例如 RTS / 模拟经营可从 `params` 提取 `unit_id` 作为作用域），防止越权或误填。
 
@@ -127,7 +127,7 @@
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `type` | `"batch"` | 是 | 固定值 |
-| `id` | string | 否 | 可选打包追踪 ID，用于关联顶层校验失败回执 |
+| `id` | string | 否 | 可选打包 ID，用于整包幂等去重及关联顶层校验失败回执 |
 | `actor` | string | 否 | 归属的单一操作者（子项统一继承，禁止混装多个 `actor`） |
 | `items` | object[] | 是 | `signal` / `act` / `goal.*` 数组（禁止嵌套 `batch`） |
 | `on_error` | string | 否 | `"stop"`（默认）或 `"continue"` |
@@ -156,7 +156,7 @@
 ## 3. 世界端四条执行铁律
 
 1. **滑动窗口幂等与同帧顺序执行**
-   - 全协议请求级幂等键统一为 **`(actor, id)`**（适用于 `act`、`goal.start` 以及携带 `id` 的 `goal.update` / `release` / `cancel`）；`goal` 任务实例主键为 **`(actor, goal)`**。
+   - 全协议请求级幂等键统一为 **`(actor, id)`**（适用于 `act`、`goal.start` 以及携带 `id` 的 `goal.update` / `release` / `cancel` 与 `batch`——`batch` 带 `id` 时做整包去重，防止重发导致包内 `delta` 重复累加）；`goal` 任务实例主键为 **`(actor, goal)`**。
    - 去重记录采用**滑动窗口**（推荐保留最近 60 秒或 1000 条，超限自动淘汰）；窗口内收到重复 `(actor, id)` 时直接返回原缓存结果，不重复执行。
    - 若窗口内收到相同 `(actor, id)` 但 `action` 或 `params` 与原请求不一致（如客户端误复用 ID），或对运行中/窗口内已存在的 `(actor, goal)` 以不同 `id` 再次发送 `goal.start`，均拒绝执行并返回 `id_conflict`。
    - `batch` 仅允许单 `actor`，在同一步内严格按 `items` 顺序执行，遇错按 `on_error` 处理且绝不回滚。
