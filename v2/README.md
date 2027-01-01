@@ -12,9 +12,9 @@
 
 | 文档 | 状态 |
 |---|---|
-| [in-protocol.zh-CN.md](in-protocol.zh-CN.md) | Core 已定稿方向；7 项内核修复在 pc-jp 本地提交 `c848e6d`（未推送，待核实），本目录副本为 `710d7de` 版，合并时以 `c848e6d` 为准 |
+| [in-protocol.zh-CN.md](in-protocol.zh-CN.md) | 已对齐 `c848e6d`（Core 7 项修复已推送并核实，见评审存档）；本目录为该版现文 |
 | [out-protocol.zh-CN.md](out-protocol.zh-CN.md) | 未写。最小版必选范围已定（见该文件），观战/回放为 ext |
-| [session-protocol.zh-CN.md](session-protocol.zh-CN.md) | 草案在 pc-jp `c848e6d` 的 `spec/session-protocol.zh-CN.md`（未推送），推上来后移入此处 |
+| [session-protocol.zh-CN.md](session-protocol.zh-CN.md) | `c848e6d` 草案现文已入此处；握手/注册凭据/能力协商，细节问题待 Out 阶段一并清 |
 
 ## 边界（防三份文档互相推诿）
 
