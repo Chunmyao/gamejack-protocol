@@ -1,6 +1,6 @@
 # GameJack 核心协议规范：In 方向（Actor → World）
 
-> 状态：v1.2 第一阶段冻结版（优先服务 AI 与人机同玩，保留多外设扩展接口；下一步进入 tick 级参考实现与测试验证）
+> 状态：v1.3 第一阶段冻结版（已通过 tick 级参考实现与 31 条边界/探针/乱序测试验证）
 
 ## 1. 边界与基础约定
 
@@ -121,7 +121,7 @@
 - **生命周期与终态**：
   - 终态严格限定为 4 种：**`succeeded`** / **`failed`** / **`cancelled`** / **`interrupted`**。
   - `goal.update` 的 `params` 为**整体替换**，且禁止修改决定槽位作用域的字段（如 `unit_id`，违者拒绝报 `invalid_params`）。
-  - `goal.commit` 表示结束持续阶段并提交结算，**成功即进入终态**（`succeeded` 或 `failed`）；不支持 `commit` 的动作（如 `move_to`）返回 `unsupported`。
+  - `goal.commit` 表示结束持续阶段并提交结算（其 `params` 与存量 `params` **合并/覆盖**后交给动作执行），**成功即进入终态**（`succeeded` 或 `failed`）；不支持 `commit` 的动作（如 `move_to`）返回 `unsupported`。
   - **超时兜底**：若 `action_defs` 配置了 `max_duration_ms`，按仿真时间（`sim_time`，**不计暂停时间**）计时，超时未结束的任务固定进入终态 **`failed`**（终态原因 `timeout`），防止客户端在线卡死导致永久蓄力。
   - **终态兜底**：对不存在或已终态的 `(actor, goal_id)`，`goal.cancel` 幂等返回当前终态或 `noop`；`goal.update` 与 `goal.commit` 返回 `goal_not_active`。
 
@@ -154,7 +154,7 @@
   - **严格按序、不做折叠**：按 `items` 顺序逐条执行（不折叠紧邻 `signal`，避免吞掉 `true → false` 点按）。`delta` 与 `absolute` 生效后须在下一条执行前被游戏消费；**`rate` 仅保证写入顺序**（转动发生在仿真步，同批开火看不到 `rate` 带来的新角度，同批“先瞄后打”须用 `delta` 或 `absolute`）。
   - **遇错即停与成功/失败判定**：
     - **算失败（立即终止后续项）**：格式非法、状态门控拒绝、仲裁拒绝、`signal` 被他人或自身 `goal` 挡住（批内被压制不触发 Out 告警）；因前项失败而**未执行的尾部子项不入幂等缓存**，由 `batch.id` 对应的批回执报告截断位置与原因。
-    - **算成功（继续执行后续项）**：`goal.cancel` 返回 `noop`、显式撤销（`ttl_ms <= 0`）、无主通道上的默认值 `signal`（避免 `[取消旧任务, 启动新任务]` 因旧任务刚好结束而中断）。
+    - **算成功（继续执行后续项）**：`goal.cancel` 返回终态或 `noop`、显式撤销（`ttl_ms <= 0`）、无主通道上的默认值 `signal`（避免 `[取消旧任务, 启动新任务]` 因旧任务刚好结束而中断）。
   - 包内 `act` 与 `goal.*` 仍按各自 `(actor, id)` 去重；建议走可靠有序通道。
 
 ```json
@@ -180,7 +180,7 @@
 ### 铁律 1：按 `actor` 分窗幂等与缓存边界
 
 - **统一幂等键**：请求级幂等键统一为 **`(actor, id)`**（覆盖所有 `act`、`goal.*` 与 `batch`，三者 `id` 均必填）；`goal` 实例主键为 **`(actor, goal_id)`**。请求 `id` 须跨会话唯一。
-- **按 `actor` 分窗与防淘汰**：滑动窗口**按 `actor` 独立维护**（推荐每 `actor` 保留最近 60 秒或 1000 条），避免高 APM 操作者挤掉他人记录；**运行中 `goal` 对应的 `goal.start` 记录不得被淘汰**。
+- **按 `actor` 分窗与防淘汰**：滑动窗口**按 `actor` 独立维护**（推荐每 `actor` 保留最近 60 秒或 1000 条），避免高 APM 操作者挤掉他人记录；**运行中 `goal` 对应的 `goal.start` 记录独立存储、不占滑动窗口配额**，进终态后再随窗口淘汰。
 - **查重与冲突**：查重位于 `state_seq` 校验之前。窗口内命中相同 `(actor, id)` 时：
   - 指纹取**除 `ts_ms` 外的整条规范化消息**（键排序 + 数值规范化）；指纹一致直接返回原缓存结果（原结果为拒绝则原样返回拒绝；若为已创建的 `goal.start`，则返回该任务**当前状态**）；
   - 指纹不一致，或对**已成功创建**（运行中或窗口内未淘汰）的 `(actor, goal_id)` 以不同 `id` 再次发送 `goal.start`，拒绝执行并返回 `id_conflict`（且**不覆盖原缓存记录**）。被拒绝的 `goal.start` **不占用 `goal_id`**，客户端换新 `id` 可正常重试。
@@ -194,22 +194,23 @@
 - **每 tick 执行步骤（仅在仿真线程）**：
   1. **过期与释放**：冻结本 tick 的 `current_seq`；对过期 `signal` 执行 `on_timeout`；`owner` 滞留期已过、当前不 `active` 且无运行中 `goal` 时释放 `channel`。
   2. **无主补选**：对当前无主的 `channel`，从仍有效的存量 `active` 的 `exclusive` 信号中补选 `owner`（`priority` 最高者胜出；同优先级现任优先，再按 `actor` 字典序）。
-  3. **稳定排序**：本 tick 待处理队列按 **`priority` 降序稳定排序**（同优先级保留到达顺序，同一 `actor` 保持到达顺序，`batch` 不拆开；需严格跨端确定性回放时引擎可选按 `actor` 字典序破平）。
+  3. **稳定排序**：本 tick 待处理队列**必须**按 **`(priority 降序, actor 字典序)` 稳定排序**（同一 `actor` 保持到达顺序，`batch` 不拆开），确保同 tick 内同优先级多 `actor` 零顺序分歧。
   4. **逐条执行**：
      - **`signal`**（先完成格式校验与越界/四元数归一化）：
        - `ttl_ms <= 0` → 显式撤销本信号（不改写存量值，按 `on_timeout` 结算，不刷新 `hold_ms`）；
        - `mix = "additive"` → 不参选、不改 `owner`、不刷新 `hold_ms`、不打断 `goal`；`channel` 上无更高优先级 `goal` 时按本 tick 该 `channel` 累计 `delta_tick_limit` 叠加生效（无主则叠在默认基线上）；
-       - 自身在该 `channel` 有运行中 `goal` → 按 `on_own_signal` 处理（`"cancel"` 仅由 `active` 信号触发）；
-       - 否则（`exclusive`）：已是 `owner` → 更新存量（若 `active` 则置 `acted_this_tick`）；若 `active` 且（无主或优先级严格高于当前 `owner`）→ 若原 `owner` 有运行中 `goal` 先整体触发 `interrupted(slot_override)` 并释放其全部占用槽位，再接管为 `owner` 并置 `acted_this_tick`。
+       - **`absolute` / `rate` 即使被压制也写入该 `actor` 自身存量**（防止 AI 压制期发“停车 0”被丢弃导致释放后复活旧油门 0.8）；`delta` 不入库；
+       - 自身在该 `channel` 有运行中 `goal` → 按 `on_own_signal` 处理（`"ignore"` 或 `"cancel"`，`"cancel"` 仅由 `active` 信号触发）；
+       - 否则（`exclusive`）：已是 `owner` → 若 `active` 则置 `acted_this_tick` 并取 `max(原值, now + hold_ms)`；若 `active` 且（无主或优先级严格高于当前 `owner`）→ 若原 `owner` 有运行中 `goal` 先整体触发 `interrupted(slot_override)` 并释放其全部占用槽位，再接管为 `owner` 并**重新计时 `hold_until = now + hold_ms`**（不继承前任更长的滞留窗）。
      - **`act` / `goal.start`**：
        - 先原子检查全部目标 `channel` / 单位，全部通过后才产生任何副作用；
        - 与他人 `goal` 并存（`interrupts_goal = false`）时，非抢占旁路执行，**不改 `owner`、不续 `hold_ms`**；
-       - `hold_ms = 0` 的 `act` 执行成功但**不写 `owner`**；
-       - 其余成功接管者成为 `owner`，`hold_until = max(原值, now + hold_ms)`。
-  5. **续期**：`owner` 本 tick `active` 或 `acted_this_tick` 为真时续期 `hold_ms`。
+       - `hold_ms = 0` 的 `act` 执行成功但**不写 `owner`**（若其打断了他人 `goal`，则释放该 `channel` 为无主）；
+       - 其余成功接管者成为 `owner`：同 `owner` 续期取 `max(原值, now + hold_ms)`，**跨源换 `owner` 直接重置为 `now + hold_ms`**。
+  5. **续期**：`owner` 本 tick `active` 或 `acted_this_tick` 为真时，取该 `channel` 上本 tick 活跃动作的最大 `hold_ms` 续期。
 - **游戏读到的生效值**：
   - **`delta`**：不入库，应用一次即丢；被压制的直接丢弃，不跨 tick 积攒。
-  - **`absolute` / `rate`**：取当前 `owner` 对该 `action` 的存量值，无 `owner` 或无存量时取默认值（`keep_last` 的保持值在他人接管或断连/切态清理前继续有效）。
+  - **`absolute` / `rate`**：若当前 `owner` 在该 `channel` 上有运行中 `goal`，**不读其 `signal`**（返回默认值，避免旧信号与 `goal` 同时驱动角色）；否则有 `owner` 时取 `owner` 对该 `action` 的存量值，**无 `owner` 时 `keep_last` 保持值仍可读**（`owner` 与 `held_value` 分开存储），直到他人接管或断连/切态清理后才复位默认值。
 
 ### 铁律 3：内部槽位映射、同源策略与跨源仲裁
 
@@ -218,7 +219,7 @@
   - 占多个 `channel` 或多单位（如 `unit_ids: [1, 2, 3]`）的 `act` / `goal.*`：**整体接受或整体拒绝**；运行中任一 `channel` 或单位被抢占，则整个 `goal` 中断（`interrupted`, `reason: "slot_override"`）。*注：需要单兵独立微操/局部接管时，客户端应通过 `batch` 为各单位分别发起独立 `goal.start`。*
 - **同源规则（同一 `actor` 同槽位）**：
   - 携带**不同 `goal_id`** 的新 `goal.start` 自动取消自身运行中的旧 `goal` 并启动新任务（同 `goal_id` 以新 `id` 再次 `start` 按铁律 1 返 `id_conflict`）；
-  - 同槽位存在自身运行中 `goal` 时，同源 `signal` 按 `action_defs.on_own_signal` 处理（默认 `"ignore"`；`"cancel"` 仅由 `active` 信号触发；`"blend"` 叠加微调）；
+  - 同槽位存在自身运行中 `goal` 时，同源 `signal` 按 `action_defs.on_own_signal` 处理（第一阶段仅支持 `"ignore"` 与 `"cancel"`，默认 `"ignore"`；`"cancel"` 仅由 `active` 信号触发）；
   - 同源 `act` 按 `interrupts_goal`（默认 `true`）决定是否打断自身 `goal`。
 - **跨源仲裁（不同 `actor` 争抢同一槽位）**：
   - **独占模式（`mix: "exclusive"`，默认）**：
@@ -234,12 +235,12 @@
 
 - **持续状态门控（`available_in`）**：
   - 每个动作在 `action_defs` 声明允许执行的游戏状态集合（`available_in`，缺省 `["gameplay"]`）；`menu` 等非 `gameplay` 动作**须使用独立 `channel`（如 `"ui"`）**，避免与暂停保留中的 `gameplay` 任务冲突。
-  - 处于非允许状态期间，对应消息**持续拒绝（`not_controllable`）**、不入库、直接丢弃 `delta`。
+  - 处于非允许状态期间，世界端**仍须照常消费 In 队列**并对不可用消息持续拒绝（`not_controllable`）、不入库、直接丢弃 `delta`（防止暂停期间消息积压到恢复后瞬间生效）。
   - **撤销特例**：`goal.cancel` 与 `signal(ttl_ms <= 0)` 仅用于撤销输入，**任何游戏状态下均放行**。
   - **状态切换清理**：进入不可控状态时，不再可用动作的活跃 `signal` **一律复位为默认值（无视 `keep_last`）**并释放 `hold_ms`；可恢复暂停态（暂停/菜单）中运行中 `goal` 默认保留待恢复（若暂停期间外设松开蓄力导致 `commit` 被拒，恢复时由适配层按实际按键补发或取消）；不可恢复切态（过场、切关、死亡）强制取消运行中 `goal`（终态原因 `state_changed`）。
 - **代次化断连清理**：
   - 断连清理绑定**连接代次（connection generation）**，防止迟到的旧连接断连事件误清重连后的新会话。
-  - 仅清理断开 `actor` 的活跃 `signal`（**一律复位为默认值，无视 `keep_last`**）、取消其运行中 `goal` 并立即释放其 `hold_ms`，绝不影响其他在线操作者；**保留滑动窗口内的幂等记录**。
+  - 仅清理断开 `actor` 的**全部存量 `signal`（含 `keep_last` 保持态，一律复位为默认值）**、取消其运行中 `goal`（终态原因 `disconnected`）并立即释放其 `hold_ms`，绝不影响其他在线操作者；**保留滑动窗口内的幂等记录**。
 
 ---
 
@@ -261,7 +262,7 @@
 | `max_seq_lag` | int \| null | `null` | 允许落后最大帧数（`null` 不查，`0` 严格匹配）；**仅建议低频决策动作开启**，应 `≥` 典型 RTT 帧数 |
 | `require_seq` | bool | `false` | 是否强制要求客户端携带 `state_seq` |
 | `interrupts_goal` | bool | `true` | 满足门控的 `act` 是否打断同 `channel` 运行中 `goal` |
-| `on_own_signal` | `"ignore"` \| `"cancel"` \| `"blend"` | `"ignore"` | 同源 `signal` 遇到自身运行中 `goal` 时的行为 |
+| `on_own_signal` | `"ignore"` \| `"cancel"` | `"ignore"` | 同源 `signal` 遇到自身运行中 `goal` 时的行为（第一阶段不含 `blend`） |
 | `available_in` | string[] | `["gameplay"]` | 允许执行该动作的游戏状态集合（`goal.cancel` 与 `ttl_ms <= 0` 除外） |
 | `max_duration_ms` | int \| null | `null` | `goal` 最大仿真运行时长（不计暂停，毫秒），超时终态固定为 `failed(timeout)` |
 | `reference_frame` | `"world"` \| `"local"` | `"world"` | 仅 3D 绝对空间姿态类动作适用 |
@@ -292,6 +293,7 @@
 | `slot_override` | `interrupted` | `goal` 被更高优先级跨源打断（或所占多 `channel`/单位中任一被抢占） |
 | `state_changed` | `cancelled` | 进入不可恢复切态（过场、切关、角色死亡）强制取消 |
 | `timeout` | `failed` | 运行仿真时长超过 `max_duration_ms` |
+| `disconnected` | `cancelled` | 操作者断连触发的清理取消 |
 
 ### 附录 C：3D 空间姿态约定（可选扩展）
 
