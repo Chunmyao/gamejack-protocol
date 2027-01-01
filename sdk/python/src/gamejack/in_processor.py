@@ -3,9 +3,11 @@
 Irreducible Core:
 - Three primitives: act, signal (state | delta), goal (start | cancel)
 - Actor-only control subject (optional `actor` header for multiplexed gateways)
-- Per-Actor zero-exception Exposed Controls gating (disappearing control resets state signal, never cancels goals)
-- Single monotonic wall clock (leases + pure (actor, id) dedup + non-reusable goal_id in dedup window)
-- Binary strict_seq check (act / goal.start only) + per-Actor generation-scoped takeover & disconnect signal reset
+- Per-Actor zero-exception, fail-closed Exposed Controls gating (disappearing control resets state signal, never cancels goals)
+- Single monotonic wall clock (leases + pure (actor, id) dedup + running-goal start_req_id idempotency + non-reusable goal_id in dedup window)
+- Single FIFO inbox preserving causal order across world events and In messages
+- Binary strict_seq check against current_seq before advancing tick seq (act / goal.start only)
+- Per-Actor monotonic generation takeover & disconnect signal reset (never force-cancels goals)
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from __future__ import annotations
 import copy
 import math
 import re
+import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
@@ -20,6 +23,10 @@ from typing import Any, Callable, Iterable
 
 TERMINAL_GOAL_STATUSES = frozenset({"succeeded", "failed", "cancelled"})
 _SNAKE_CASE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+
+
+def _default_monotonic_ms() -> int:
+    return time.monotonic_ns() // 1_000_000
 
 
 @dataclass
@@ -50,6 +57,7 @@ class GoalInstance:
     goal_id: str
     action: str
     params: dict[str, Any]
+    start_req_id: str = ""
     status: str = "running"
     reason: str | None = None
 
@@ -111,19 +119,21 @@ class InProcessor:
         dedup_max_entries: int = 1000,
     ) -> None:
         self.action_defs = dict(action_defs)
-        self._clock_ms = clock_ms or (lambda: 0)
+        self._clock_ms = clock_ms if clock_ms is not None else _default_monotonic_ms
         self.dedup_ttl_ms = dedup_ttl_ms
         self.dedup_max_entries = dedup_max_entries
 
         self.current_seq: int = 0
-        self._exposed: dict[str, set[str]] = {}  # actor -> currently controllable action names (absent = all)
+        # Fail-closed by default: absent actor entry means empty set (no actions exposed)
+        self._exposed: dict[str, set[str]] = {}
 
         self._conn_gen: dict[str, int] = {}
         self._conn_actors: dict[str, list[str]] = {}
         self._actor_conn: dict[str, tuple[str, int]] = {}
+        self._actor_gen: dict[str, int] = {}
 
-        self._queue: list[tuple[str, dict[str, Any]]] = []
-        self._world_events: list[tuple[str, Any]] = []
+        # Unified FIFO inbox preserving exact arrival order across world events & In messages
+        self._inbox: list[tuple[str, Any]] = []
 
         # actor -> req_id -> (cached_ack, goal_ref_if_start, timestamp_ms)
         self._dedup: dict[str, OrderedDict[str, tuple[dict[str, Any], GoalInstance | None, int]]] = {}
@@ -132,7 +142,7 @@ class InProcessor:
         self._signals: dict[tuple[str, str], SignalState] = {}
 
     # ------------------------------------------------------------------
-    # Queued world & network entrypoints (consumed only on sim tick)
+    # Queued world & network entrypoints (consumed in strict FIFO order on sim tick)
     # ------------------------------------------------------------------
 
     def register_connection(
@@ -144,15 +154,14 @@ class InProcessor:
         actor_list = list(actors)
         if not actor_list or any(not isinstance(a, str) or not a for a in actor_list):
             raise ValueError("actors must be a non-empty iterable of non-empty actor IDs")
-        self._world_events.append(("register", (connection_id, connection_gen, actor_list)))
+        self._inbox.append(("register", (connection_id, connection_gen, actor_list)))
 
     def disconnect(self, connection_id: str, connection_gen: int) -> None:
-        self._world_events.append(("disconnect", (connection_id, connection_gen)))
+        self._inbox.append(("disconnect", (connection_id, connection_gen)))
 
-    def set_exposed_actions(self, actor: str, actions: Iterable[str] | None) -> None:
-        """Publish currently controllable actions for an Actor (None = all registered actions)."""
-        frozen = None if actions is None else set(actions)
-        self._world_events.append(("exposed", (actor, frozen)))
+    def set_exposed_actions(self, actor: str, actions: Iterable[str]) -> None:
+        """Publish currently controllable actions for an Actor (fail-closed; pass empty iterable to block all)."""
+        self._inbox.append(("exposed", (actor, set(actions))))
 
     def complete_goal(
         self,
@@ -166,10 +175,10 @@ class InProcessor:
             raise ValueError(f"Invalid terminal goal status {status!r}")
         if reason is not None and (not isinstance(reason, str) or not _SNAKE_CASE_RE.match(reason)):
             raise ValueError(f"Invalid snake_case reason {reason!r}")
-        self._world_events.append(("complete_goal", (actor, goal_id, status, reason)))
+        self._inbox.append(("complete_goal", (actor, goal_id, status, reason)))
 
     def enqueue(self, connection_id: str, msg: dict[str, Any]) -> None:
-        self._queue.append((connection_id, copy.deepcopy(msg)))
+        self._inbox.append(("msg", (connection_id, copy.deepcopy(msg))))
 
     # ------------------------------------------------------------------
     # Inspection helpers
@@ -198,14 +207,20 @@ class InProcessor:
 
     def tick(self) -> TickResult:
         now = self._clock_ms()
-        self.current_seq += 1
-        frozen_seq = self.current_seq
-        result = TickResult(seq=frozen_seq)
+        # Validate strict_seq against the frame seq clients actually observed BEFORE advancing
+        decision_seq = self.current_seq
+        result = TickResult(seq=decision_seq)
 
-        # 1. Consume queued world events in arrival order
-        events = self._world_events
-        self._world_events = []
-        for kind, payload in events:
+        # 1. Expire state signals on wall clock before consuming new arrivals
+        for sig in list(self._signals.values()):
+            if not sig.expired and now >= sig.expires_at_ms:
+                sig.expired = True
+                sig.value = self.action_defs[sig.action].resolved_default()
+
+        # 2. Consume unified FIFO inbox strictly in arrival order
+        pending = self._inbox
+        self._inbox = []
+        for kind, payload in pending:
             if kind == "register":
                 self._apply_register(*payload, result=result)
             elif kind == "disconnect":
@@ -218,27 +233,21 @@ class InProcessor:
                 goal = self._active_goals.get((actor, goal_id))
                 if goal is not None:
                     self._finish_goal(goal, status, reason, result, now)
+            elif kind == "msg":
+                conn_id, msg = payload
+                mtype = msg.get("type")
+                if mtype == "signal":
+                    self._handle_signal(conn_id, msg, now, result)
+                elif mtype == "act":
+                    self._handle_act(conn_id, msg, now, decision_seq, result)
+                elif mtype in ("goal.start", "goal.cancel"):
+                    self._handle_goal(conn_id, msg, now, decision_seq, result)
+                else:
+                    result.acks.append({"id": msg.get("id"), "ok": False, "code": "malformed"})
 
-        # 2. Expire state signals on wall clock
-        for sig in list(self._signals.values()):
-            if not sig.expired and now >= sig.expires_at_ms:
-                sig.expired = True
-                sig.value = self.action_defs[sig.action].resolved_default()
-
-        # 3. Process In messages in arrival order
-        pending = self._queue
-        self._queue = []
-        for conn_id, msg in pending:
-            mtype = msg.get("type")
-            if mtype == "signal":
-                self._handle_signal(conn_id, msg, now, result)
-            elif mtype == "act":
-                self._handle_act(conn_id, msg, now, frozen_seq, result)
-            elif mtype in ("goal.start", "goal.cancel"):
-                self._handle_goal(conn_id, msg, now, frozen_seq, result)
-            else:
-                result.acks.append({"id": msg.get("id"), "ok": False, "code": "malformed"})
-
+        # 3. Advance state seq after settling this tick
+        self.current_seq += 1
+        result.seq = self.current_seq
         return result
 
     # ------------------------------------------------------------------
@@ -285,7 +294,7 @@ class InProcessor:
                 result.warnings.append({"code": val_err, "action": action})
                 return
 
-        # Zero-exception Exposed Controls gate (applies to explicit revoke too)
+        # Zero-exception, fail-closed Exposed Controls gate (applies to explicit revoke too)
         if not self._is_exposed(actor, action):
             return
 
@@ -310,7 +319,7 @@ class InProcessor:
         )
 
     def _handle_act(
-        self, conn_id: str, msg: dict[str, Any], now: int, frozen_seq: int, result: TickResult
+        self, conn_id: str, msg: dict[str, Any], now: int, decision_seq: int, result: TickResult
     ) -> None:
         req_id = msg.get("id")
         action = msg.get("action")
@@ -341,7 +350,7 @@ class InProcessor:
         if not self._is_exposed(actor, action):
             result.acks.append({"id": req_id, "ok": False, "code": "not_controllable"})
             return
-        seq_err = self._check_seq(adef, msg.get("state_seq"), frozen_seq)
+        seq_err = self._check_seq(adef, msg.get("state_seq"), decision_seq)
         if seq_err:
             result.acks.append({"id": req_id, "ok": False, "code": seq_err})
             return
@@ -350,7 +359,7 @@ class InProcessor:
         self._cache_ok(actor, req_id, {"id": req_id, "ok": True}, None, now, result)
 
     def _handle_goal(
-        self, conn_id: str, msg: dict[str, Any], now: int, frozen_seq: int, result: TickResult
+        self, conn_id: str, msg: dict[str, Any], now: int, decision_seq: int, result: TickResult
     ) -> None:
         mtype = msg["type"]
         req_id = msg.get("id")
@@ -373,10 +382,29 @@ class InProcessor:
             return
 
         if mtype == "goal.start":
-            self._evict_terminal_goals(actor, now)
-            if (actor, goal_id) in self._active_goals or goal_id in self._terminal_goals.get(actor, {}):
-                result.acks.append({"id": req_id, "ok": False, "code": "id_conflict"})
+            # Long-running goal idempotency: survives dedup_ttl_ms eviction via start_req_id
+            active = self._active_goals.get((actor, goal_id))
+            if active is not None:
+                if active.start_req_id == req_id:
+                    ack = {"id": req_id, "ok": True, "goal_id": goal_id, "goal_status": active.status}
+                    self._cache_ok(actor, req_id, ack, active, now, result)
+                else:
+                    result.acks.append({"id": req_id, "ok": False, "code": "id_conflict"})
                 return
+
+            self._evict_terminal_goals(actor, now)
+            term_entry = self._terminal_goals.get(actor, {}).get(goal_id)
+            if term_entry is not None:
+                term_goal = term_entry[0]
+                if term_goal.start_req_id == req_id:
+                    ack = {"id": req_id, "ok": True, "goal_id": goal_id, "goal_status": term_goal.status}
+                    if term_goal.reason is not None:
+                        ack["reason"] = term_goal.reason
+                    self._cache_ok(actor, req_id, ack, term_goal, now, result)
+                else:
+                    result.acks.append({"id": req_id, "ok": False, "code": "id_conflict"})
+                return
+
             assert isinstance(action, str)
             if action not in self.action_defs:
                 result.acks.append({"id": req_id, "ok": False, "code": "unknown_action"})
@@ -392,7 +420,7 @@ class InProcessor:
             if not self._is_exposed(actor, action):
                 result.acks.append({"id": req_id, "ok": False, "code": "not_controllable"})
                 return
-            seq_err = self._check_seq(adef, msg.get("state_seq"), frozen_seq)
+            seq_err = self._check_seq(adef, msg.get("state_seq"), decision_seq)
             if seq_err:
                 result.acks.append({"id": req_id, "ok": False, "code": seq_err})
                 return
@@ -402,6 +430,7 @@ class InProcessor:
                 goal_id=goal_id,
                 action=action,
                 params=copy.deepcopy(params),
+                start_req_id=req_id,
             )
             self._active_goals[(actor, goal_id)] = goal
             ack = {"id": req_id, "ok": True, "goal_id": goal_id, "goal_status": "running"}
@@ -411,7 +440,8 @@ class InProcessor:
         # goal.cancel (never checks state_seq; running goals still obey Exposed Controls)
         goal = self.get_goal(actor, goal_id)
         if goal is None:
-            self._cache_ok(actor, req_id, {"id": req_id, "ok": True, "code": "noop"}, None, now, result)
+            # noop has no side effect and MUST NOT poison the dedup cache
+            result.acks.append({"id": req_id, "ok": True, "code": "noop"})
             return
         if goal.status in TERMINAL_GOAL_STATUSES:
             term_ack: dict[str, Any] = {"id": req_id, "ok": True, "goal_id": goal_id, "goal_status": goal.status}
@@ -432,8 +462,7 @@ class InProcessor:
     # ------------------------------------------------------------------
 
     def _is_exposed(self, actor: str, action: str) -> bool:
-        exposed = self._exposed.get(actor)
-        return True if exposed is None else action in exposed
+        return action in self._exposed.get(actor, ())
 
     def _resolve_actor(self, conn_id: str, msg: dict[str, Any]) -> tuple[str | None, str | None]:
         conn_actors = self._conn_actors.get(conn_id)
@@ -460,11 +489,11 @@ class InProcessor:
             return {}, None
         return (raw, None) if isinstance(raw, dict) else ({}, "invalid_params")
 
-    def _check_seq(self, adef: ActionDef, state_seq: Any, frozen_seq: int) -> str | None:
+    def _check_seq(self, adef: ActionDef, state_seq: Any, decision_seq: int) -> str | None:
         if state_seq is not None and (not isinstance(state_seq, int) or isinstance(state_seq, bool) or state_seq < 0):
             return "invalid_params"
         if adef.strict_seq:
-            if state_seq is None or state_seq != frozen_seq:
+            if state_seq is None or state_seq != decision_seq:
                 return "seq_stale"
         return None
 
@@ -547,22 +576,38 @@ class InProcessor:
         *,
         result: TickResult,
     ) -> None:
-        existing_gen = self._conn_gen.get(connection_id)
-        if existing_gen is not None and connection_gen < existing_gen:
+        existing_conn_gen = self._conn_gen.get(connection_id)
+        if existing_conn_gen is not None and connection_gen < existing_conn_gen:
             return
 
         # Clean up actors dropped from this connection when its registration list shrinks
         new_actor_set = set(actors)
         old_conn_actors = self._conn_actors.get(connection_id, [])
         for old_actor in old_conn_actors:
-            if old_actor not in new_actor_set and self._actor_conn.get(old_actor) == (connection_id, existing_gen):
+            if old_actor not in new_actor_set and self._actor_conn.get(old_actor) == (
+                connection_id,
+                existing_conn_gen,
+            ):
                 self._actor_conn.pop(old_actor, None)
                 self._reset_actor_signals_on_disconnect(old_actor, result)
 
-        self._conn_gen[connection_id] = connection_gen
-        self._conn_actors[connection_id] = list(actors)
+        # Enforce strictly monotonic per-actor generation across connections
+        accepted_actors: list[str] = []
         for actor in actors:
+            prev_actor_gen = self._actor_gen.get(actor)
+            prev_binding = self._actor_conn.get(actor)
+            if prev_actor_gen is not None and connection_gen <= prev_actor_gen:
+                # Allow idempotent re-registration on the exact same (connection_id, connection_gen)
+                if prev_binding == (connection_id, connection_gen):
+                    accepted_actors.append(actor)
+                continue
+            self._actor_gen[actor] = connection_gen
             self._actor_conn[actor] = (connection_id, connection_gen)
+            accepted_actors.append(actor)
+
+        if accepted_actors:
+            self._conn_gen[connection_id] = connection_gen
+            self._conn_actors[connection_id] = accepted_actors
 
     def _apply_disconnect(
         self, connection_id: str, connection_gen: int, *, result: TickResult
@@ -577,10 +622,7 @@ class InProcessor:
             self._actor_conn.pop(actor, None)
             self._reset_actor_signals_on_disconnect(actor, result)
 
-    def _apply_exposed(self, actor: str, actions: set[str] | None) -> None:
-        if actions is None:
-            self._exposed.pop(actor, None)
-            return
+    def _apply_exposed(self, actor: str, actions: set[str]) -> None:
         self._exposed[actor] = actions
         for key, sig in list(self._signals.items()):
             if sig.actor == actor and sig.action not in actions:

@@ -1,6 +1,6 @@
-# GameJack In 协议可选扩展：人机共驾仲裁（Co-Pilot Extension）
+# GameJack In 协议未来方向：人机共驾仲裁（Co-Pilot Future Direction）
 
-> 状态：可选扩展规范（配合 [`in-protocol.zh-CN.md`](in-protocol.zh-CN.md) v1.5 Core 使用；握手能力协商 `copilot: true` 启用）
+> 状态：未来方向 / 暂缓实现（当前版本不纳入 Core 也不提供参考实现与测试；配合 [`in-protocol.zh-CN.md`](in-protocol.zh-CN.md) v1.5 Core 演进）
 
 ## 1. 适用场景
 
