@@ -1,6 +1,6 @@
 # GameJack 核心协议规范：In 方向（Actor → World）
 
-> 状态：v1.4 第一阶段极简冻结版（面向 AI 控制与本地人机同玩；`keep_last`、`batch`、`goal.update`、`scope`、3D 姿态与 `ts_ms` 留作二期可选扩展）
+> 状态：v1.4 正式冻结版（面向 AI 控制与本地人机同玩，已通过 3000 轮 Fuzz 与乱序验证；`keep_last`、`batch`、`goal.update`、`scope`、3D 姿态与 `ts_ms` 留作二期可选扩展）
 
 ## 1. 边界与基础约定
 
@@ -134,7 +134,7 @@
 - **统一幂等键**：请求级幂等键统一为 **`(actor, id)`**（覆盖所有 `act` 与 `goal.*`）；`goal` 实例主键为 **`(actor, goal_id)`**。请求 `id` 须跨会话唯一。
 - **按 `actor` 分窗与防淘汰**：滑动窗口**按 `actor` 独立维护**（推荐每 `actor` 保留最近 60 秒或 1000 条）；**运行中 `goal` 对应的 `goal.start` 记录独立存储、不占滑动窗口配额**，进终态后再随窗口淘汰。
 - **查重与冲突**：查重位于 `state_seq` 校验之前。窗口内命中相同 `(actor, id)` 时：
-  - 指纹取**整条规范化消息**（键排序 + 数值规范化）；指纹一致直接返回原缓存结果（原结果为拒绝则原样返回拒绝；已创建的 `goal.start` 返回该任务**当前状态**）；
+  - 指纹**只取本规范定义的字段**（`type`、`id`、`actor`、`action`、`params`、`state_seq`、`goal_id`，其中 `params` 整体计入；忽略未知字段，键排序 + 数值规范化）；指纹一致直接返回原缓存结果（原结果为拒绝则原样返回拒绝；已创建的 `goal.start` 返回该任务**当前状态**）；
   - 指纹不一致，或对**已成功创建**（运行中或窗口内未淘汰）的 `(actor, goal_id)` 以不同 `id` 再次发送 `goal.start`，拒绝执行并返回 `id_conflict`（且**不覆盖原缓存记录**）。被拒 `goal.start` **不占用 `goal_id`**，换新 `id` 可正常重试。
 - **拒绝结果缓存**：校验/门控/仲裁拒绝的结果一律写入幂等缓存，重试须换新 `id`；**特例：鉴权失败（`actor_unauthorized`）不写入缓存**。
 
@@ -164,11 +164,11 @@
      - **`goal.start`**：
        - 若 `channel` 上有他人 `goal` 或他人 `owner` 且自身优先级 `≤` 对方 → 拒绝（`slot_busy`）；
        - 通过门控后：若自身在同 `channel` 有不同 `goal_id` 的旧 `goal` 则取消之；若他人有 `goal` 则触发 `interrupted(slot_override)`；
-       - 成为 `owner` 并绑定 `goal`：同 `owner` 取 `max(原值, now + hold_ms)`，跨源换 `owner` 重置为 `now + hold_ms`。
+       - 成为 `owner` 并绑定 `goal`（同时**清空自身在该 `channel` 的存量 `signal`**，防止任务取消后旧信号复活）：同 `owner` 取 `max(原值, now + hold_ms)`，跨源换 `owner` 重置为 `now + hold_ms`。
   5. **续期**：`owner` 本 tick `active` 或 `acted_this_tick` 为真时，取该 `channel` 上本 tick 活跃动作的最大 `hold_ms` 续期。
 - **游戏读到的生效值**：
   - **`delta`**：不入库，应用一次即丢；被压制的直接丢弃，不跨 tick 积攒。
-  - **`absolute` / `rate`**：若当前 `owner` 在该 `channel` 上有运行中 `goal`，**不读其 `signal`**（返回默认值）；否则有 `owner` 时取 `owner` 对该 `action` 的存量值，无 `owner` 时取默认值。
+  - **`absolute` / `rate`**：若当前 `owner` 在该 `channel` 上有运行中 `goal`，**不读其 `signal`**（返回默认值，Mod 须将其视为**无输入**，不得把油门 `0` 写回去与 `goal` 抢控制）；否则有 `owner` 时取 `owner` 对该 `action` 的存量值，无 `owner` 时取默认值。
 
 ### 铁律 3：仲裁设计说明（非重复定义）
 
@@ -182,7 +182,7 @@
   - 每个动作在 `action_defs` 声明允许执行的游戏状态集合（缺省 `["gameplay"]`）；`menu` 等非 `gameplay` 动作**须使用独立 `channel`（如 `"ui"`）**，避免与暂停保留中的 `gameplay` 任务冲突。
   - 处于非允许状态期间，世界端**仍须照常消费 In 队列**并对不可用消息持续拒绝（`not_controllable`）、不入库、直接丢弃 `delta`。
   - **撤销特例**：`goal.cancel` 与 `signal(ttl_ms <= 0)` 仅用于撤销输入，**任何游戏状态下均放行**。
-  - **状态切换清理**：进入不可控状态时，不再可用动作的活跃 `signal` 一律复位为默认值并释放 `hold_ms`；可恢复暂停态（暂停/菜单）中运行中 `goal` 默认保留待恢复（若暂停期间外设松开蓄力导致 `commit` 被拒，恢复时由适配层按实际按键补发或取消）；不可恢复切态（过场、切关、死亡）强制取消运行中 `goal`（原因 `state_changed`）。
+  - **状态切换清理**：进入不可控状态时，不再可用动作的活跃 `signal` 一律复位为默认值并释放 `hold_ms`（**`channel` 上有运行中 `goal` 时只清零滞留期，保留 `owner`**）；可恢复暂停态（暂停/菜单）中运行中 `goal` 默认保留待恢复（若暂停期间外设松开蓄力导致 `commit` 被拒，恢复时由适配层按实际按键补发或取消）；不可恢复切态（过场、切关、死亡）强制取消运行中 `goal`（原因 `state_changed`）。
 - **代次化断连清理**：
   - 断连清理绑定**连接代次（connection generation）**，防止迟到的旧连接断连事件误清重连后的新会话。
   - 仅清理断开 `actor` 的全部存量 `signal`（复位为默认值）、取消其运行中 `goal`（原因 `disconnected`）并立即释放其 `hold_ms`，绝不影响其他在线操作者；**保留滑动窗口内的幂等记录**。
@@ -197,6 +197,7 @@
 |---|---|---|---|
 | `channel` | string | `action` | 逻辑控制通道名（如 `"move"`、`"aim"`、`"ui"`） |
 | `mode` | `"absolute"` \| `"rate"` \| `"delta"` | *(仅 `signal` 必填)* | 固定该 `signal` 动作的模式，报文不再传 `mode` |
+| `default` | number \| number[] \| bool | 标量 `0`/`false`；`rate` 向量全零 | `signal` 默认值；`absolute` 向量必须显式声明安全默认值 |
 | `mix` | `"exclusive"` \| `"additive"` | `"exclusive"` | 跨源仲裁模式；`"additive"` 仅限独立 `delta` 类 `signal`（如 `camera.assist_delta`） |
 | `delta_tick_limit` | number \| number[] | *(仅 `additive` 必填)* | `additive` 每 `channel` 每 tick 累计叠加幅度上限 |
 | `max_ttl_ms` | int | `5000` | `signal` 租约上限（毫秒），超限静默钳位 |

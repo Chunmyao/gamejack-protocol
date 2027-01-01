@@ -107,8 +107,12 @@ class TickResult:
     applied_acts: list[dict[str, Any]] = field(default_factory=list)
 
 
+KNOWN_REQUEST_FIELDS = frozenset({"type", "id", "actor", "action", "params", "state_seq", "goal_id"})
+
+
 def _canonical_fingerprint(msg: dict[str, Any]) -> str:
-    return json.dumps(msg, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    filtered = {k: v for k, v in msg.items() if k in KNOWN_REQUEST_FIELDS}
+    return json.dumps(filtered, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
 def _is_finite_number(v: Any) -> bool:
@@ -592,6 +596,11 @@ class InProcessor:
                 params=copy.deepcopy(params),
             )
             self._goals[(reg.actor, goal_id)] = goal
+            # Clear own stored signals on this channel so cancelled goal does not resurrect stale signal
+            for sig_key in [
+                k for k, s in self._signals.items() if k[0] == reg.actor and s.target == reg.target and s.channel == channel
+            ]:
+                self._signals.pop(sig_key, None)
             if ch.owner == reg.actor:
                 ch.hold_until_ms = max(ch.hold_until_ms, now + adef.hold_ms)
             else:
@@ -837,9 +846,10 @@ class InProcessor:
             if new_state not in self.action_defs[sig.action].available_in:
                 self._signals.pop(key, None)
                 ch = self._channels.get((sig.target, sig.channel))
-                if ch is not None and ch.owner == sig.actor and ch.goal_key is None:
-                    ch.owner = None
+                if ch is not None and ch.owner == sig.actor:
                     ch.hold_until_ms = 0
+                    if ch.goal_key is None:
+                        ch.owner = None
 
         if new_state in UNRECOVERABLE_STATES:
             for goal in list(self._goals.values()):

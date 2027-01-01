@@ -498,6 +498,46 @@ class TestInProcessorV14Probes(unittest.TestCase):
         self.assertTrue(res.acks[0]["ok"])
         self.assertIsNone(proc.get_channel_owner("p1", "move"))
 
+    def test_probe_6_unknown_field_does_not_cause_id_conflict_on_retry(self) -> None:
+        proc, clk = _make_processor()
+        proc.enqueue("conn_ai", {"type": "act", "id": "r_ts", "action": "combat.fire", "ts_ms": 100})
+        res1 = proc.tick(16)
+        self.assertTrue(res1.acks[0]["ok"])
+
+        clk.advance(16)
+        proc.enqueue("conn_ai", {"type": "act", "id": "r_ts", "action": "combat.fire", "ts_ms": 200})
+        res2 = proc.tick(16)
+        self.assertTrue(res2.acks[0]["ok"])
+        self.assertEqual(len(res2.applied_acts), 0)
+
+    def test_probe_7_pause_preserves_goal_owner_so_ai_cannot_split_ownership(self) -> None:
+        proc, clk = _make_processor()
+        proc.enqueue("conn_human", {"type": "signal", "action": "locomotion.move", "value": [1.0, 0.0], "ttl_ms": 5000})
+        proc.enqueue("conn_human", {"type": "goal.start", "id": "hg1", "goal_id": "g_h", "action": "locomotion.move_to"})
+        proc.tick(16)
+
+        proc.set_game_state("pause")
+        clk.advance(16)
+        proc.tick(16)
+        proc.set_game_state("gameplay")
+        clk.advance(16)
+        proc.enqueue("conn_ai", {"type": "signal", "action": "locomotion.move", "value": [1.0, 0.0], "ttl_ms": 200})
+        proc.tick(16)
+        self.assertEqual(proc.get_channel_owner("p1", "move"), "human")
+        self.assertEqual(proc.get_effective_signal("p1", "locomotion.move"), [0.0, 0.0])
+
+    def test_probe_8_goal_start_clears_own_stale_signal_on_cancel(self) -> None:
+        proc, clk = _make_processor()
+        proc.enqueue("conn_ai", {"type": "signal", "action": "locomotion.move", "value": [1.0, 0.0], "ttl_ms": 5000})
+        proc.tick(16)
+        clk.advance(16)
+        proc.enqueue("conn_ai", {"type": "goal.start", "id": "r1", "goal_id": "g1", "action": "locomotion.move_to"})
+        proc.tick(16)
+        clk.advance(16)
+        proc.enqueue("conn_ai", {"type": "goal.cancel", "id": "r2", "goal_id": "g1"})
+        proc.tick(16)
+        self.assertEqual(proc.get_effective_signal("p1", "locomotion.move"), [0.0, 0.0])
+
 
 if __name__ == "__main__":
     unittest.main()
