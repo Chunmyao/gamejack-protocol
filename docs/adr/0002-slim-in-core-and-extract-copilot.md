@@ -1,0 +1,15 @@
+# Keep In Core minimal (actor-only, zero-exception exposed controls, single wall clock, pure ID dedup) and extract Co-Pilot arbitration
+
+GameJack v1.5 trims the Core In protocol down to its irreducible transport-level guarantees: **`Actor`** as the sole operator subject (moving `Target` to the Co-Pilot extension; multi-unit control uses `params`), two `Signal` modes (`state` and `delta`, preserving all same-tick `delta` values without overwriting), `goal.start`/`goal.cancel` with non-reusable `goal_id` within the deduplication window, a single wall clock (no protocol-level `max_duration_ms` or `sim_time`), binary `strict_seq` checking on `act` and `goal.start` only (never `goal.cancel`), pure `(actor, id)` deduplication of accepted requests (including game-level business failures), **per-`Actor` Exposed Controls** as the zero-exception controllability gate (disappearing controls reset `state` `Signals` only and never auto-cancel `Goals`), and generation-scoped disconnect handling that resets `Signals` and notifies the game world without force-cancelling `Goals` (removing the reserved `disconnected` reason). Multi-`Actor` co-piloting on a shared `Target` (`priority`, `Channel`, `Slot`, `Hold Window`, preemption) is extracted into the optional `in-copilot-ext` specification.
+
+## Considered Options
+
+- **Keep v1.4 monolithic Core (built-in co-pilot arbitration, `goal.commit`, `additive` deltas, `absolute`/`rate` split, dual-clock switching, game-state policy tables, canonical JSON fingerprinting)**: Built and tested first (1,100+ lines of reference kernel), then dropped from Core because ~70% of the spec duplicated game-engine logic (state machines, task timeouts, move-cancels-pathfinding rules) or added co-pilot complexity that most single-agent or multi-character games never need.
+- **Make the four Core safeguards optional or keep exceptions for `goal.cancel` / `signal(ttl_ms <= 0)` / disconnect goal cancellation**: Rejected because optional safeguards fragment client assumptions, exceptions violate human-AI parity (e.g. cancelling a goal while paused in a menu), and forcing goal cancellation on disconnect overrides game-specific gameplay rules.
+- **Drop co-pilot arbitration completely**: Rejected because human-AI co-piloting on a shared character remains a real GameJack use case; isolating it as an opt-in extension preserves the design without taxing baseline adapters.
+
+## Consequences
+
+- Game-specific rules (pause vs. death cleanup, task timeout, whether a joystick cancels pathfinding, and whether goals continue after disconnect) stay in the game engine as the single source of truth; the protocol simply mirrors per-`Actor` exposed controls and lets the world settle or cancel goals directly.
+- Native game adapters only need a minimal Core kernel with 5 `action_defs` fields (`kind`, `mode`, `default`, `max_ttl_ms`, `strict_seq`) and zero simulation-clock coupling.
+- Because Core deduplication keys solely on `(actor, id)` for accepted requests without JSON payload fingerprinting, clients are responsible for not reusing request IDs or `goal_id` values across distinct operations within the dedup window.
