@@ -6,21 +6,31 @@
 
 - `main`：最初构想，最乱，已舍弃。
 - `v1` 分支 / RFC-1.0：过渡学习产物。Pukey 网关六工具（join/state/wait/act/query/leave）是存量实机，不是方向；其规范与测试在新线落地、实机迁移后整体归档。
-- `v2/`（本目录）：新构思三件套的家。正式版本号待三件套闭环后定，目录名不等于已发布 v2。
+- `v2/`（本目录）：新构思三件套的家。线版本定为只带主版本 `v: "2"`（同主版本 additive，功能差异走 capabilities 广告），三份文档版本号一致；目录名不等于已发布 v2，正式发布待三件套闭环与实机验证。
 
 ## 三件套状态
 
 | 文档 | 状态 |
 |---|---|
-| [in-protocol.zh-CN.md](in-protocol.zh-CN.md) | 已对齐 `c848e6d`（Core 7 项修复已推送并核实，见评审存档）；本目录为该版现文 |
-| [out-protocol.zh-CN.md](out-protocol.zh-CN.md) | 草案已出（2027-01-01）：帧（信封+exposed name/deadline）+ ack/goal_event/warn，slot 随 Co-Pilot ext；待 LIU 审 |
-| [session-protocol.zh-CN.md](session-protocol.zh-CN.md) | 修订草案（2027-01-01）：token ≥128 bit、limits、capabilities 服务端广告、主版本模型、joined 接缝三字段；token 轮换待 LIU 确认 |
+| [in-protocol.zh-CN.md](in-protocol.zh-CN.md) | 以 `c848e6d` 为底（Core 7 项修复已推送并核实）；2027-01-01 评审修订：`current_seq` 只在决策局面变化时推进、`goal.cancel` 免暴露门控、`id`/`goal_id` 不得重复、未知 `type` 分工、版本号统一 `"2"`（与 `c848e6d` 差异列于文首注记） |
+| [out-protocol.zh-CN.md](out-protocol.zh-CN.md) | 草案已出并按评审修订（2027-01-01）：帧（信封+exposed name/deadline，暴露变化强制推进 seq 并推帧）+ ack（cancel 带 goal_status，goal.start 重发返回最新状态）/goal_event/warn，slot 随 Co-Pilot ext；待 LIU 审 |
+| [session-protocol.zh-CN.md](session-protocol.zh-CN.md) | 修订草案（2027-01-01）：token ≥128 bit 且不轮换、limits、capabilities 服务端广告、主版本 `"2"`、joined 接缝字段（含已终态 goal 列表）、`leave` 释放槽位、回环鉴权只延迟不拒连 |
 
 ## 边界（防三份文档互相推诿）
 
 - **In**：消息语义——三原语、仲裁、幂等、门控。
 - **Out**：帧信封与回执/事件封装——frame（exposed name/deadline）、ack、goal 终态事件、限频告警；槽位占用随 Co-Pilot ext。
 - **Session**：握手与 actor 注册/凭据、能力协商。
+
+## 内核待改（文档已先行，代码另行）
+
+参考内核（`in_processor.py` 等）与现行三件套不一致处，改代码时逐条清：
+
+1. `current_seq` 改为只在决策局面变化时由游戏显式推进（tick 不再自动 `+= 1`），推进与推帧联动；暴露清单变化即推进并立即推帧。
+2. `goal.cancel` 不受暴露门控（唯一例外）。
+3. `joined.actors[]` 附带去重窗口内已终态 `finished_goals` 列表。
+4. `leave` 消息：释放 actor 槽位、token 失效、signal 归零并通知游戏。
+5. `goal.cancel` 的 ack 带 `goal_status`/`reason`；`goal.start` 重发返回最新状态（c848e6d 内核已是此行为，Out 封装时对齐）。
 
 ## Co-Pilot（未来方向，暂缓实现）
 
