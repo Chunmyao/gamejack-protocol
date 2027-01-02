@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import copy
 import math
+import threading
 import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
@@ -213,54 +214,98 @@ class GameJackInHost:
         self._inbox: deque[tuple[str, tuple[Any, ...]]] = deque()
         self._actor_events: list[ActorEvent] = []
         self._out = OutPipeline(warn_window_ms=warn_window_ms)
+        self._lock = threading.RLock()
 
     # ── Read-only inspection helpers ──────────────────────────────────────
 
+    def _exposed_wire(self, slot: _ActorSlot) -> dict[str, Any]:
+        exposed_wire = slot.exposed.to_wire()
+        if slot.deadline_at_ms is not None:
+            remaining = max(0, slot.deadline_at_ms - self._clock_ms())
+            if remaining > 0:
+                exposed_wire["deadline_ms"] = remaining
+            else:
+                exposed_wire.pop("deadline_ms", None)
+        return exposed_wire
+
     @property
     def action_defs_wire(self) -> dict[str, dict[str, Any]]:
-        return {name: adef.to_wire() for name, adef in self._action_defs.items()}
+        with self._lock:
+            return {name: adef.to_wire() for name, adef in self._action_defs.items()}
 
     def get_current_seq(self, actor: str) -> int:
-        return self._require_slot(actor).current_seq
+        with self._lock:
+            return self._require_slot(actor).current_seq
 
     def get_exposed(self, actor: str) -> ExposedState:
-        return self._require_slot(actor).exposed
+        with self._lock:
+            return self._require_slot(actor).exposed
 
     def get_goal(self, actor: str, goal_id: str) -> GoalInstance | None:
-        slot = self._require_slot(actor)
-        return slot.active_goals.get(goal_id) or slot.finished_goals.get(goal_id)
+        with self._lock:
+            slot = self._require_slot(actor)
+            return slot.active_goals.get(goal_id) or slot.finished_goals.get(goal_id)
+
+    def get_actor_snapshot(self, actor: str) -> dict[str, Any]:
+        """Return actor snapshot suitable for `joined.actors[]` (without `token`)."""
+        with self._lock:
+            slot = self._require_slot(actor)
+            return {
+                "actor": actor,
+                "current_seq": slot.current_seq,
+                "exposed": self._exposed_wire(slot),
+                "goals": [g.to_wire() for g in slot.active_goals.values()],
+                "finished_goals": [g.to_wire() for g in slot.finished_goals.values()],
+            }
+
+    def list_declared_agent_actors(self) -> list[str]:
+        """Return non-retired declared actors accepting agent/network backends."""
+        with self._lock:
+            return [
+                name
+                for name, slot in self._slots.items()
+                if not slot.retired and slot.spec.allowed_backends in ("agent", "any")
+            ]
+
+    def is_actor_retired(self, actor: str) -> bool:
+        with self._lock:
+            return self._require_slot(actor).retired
 
     def drain_outbound(self, *, force_warns: bool = False) -> list[OutboundRecord]:
-        flushed = self._out.flush(self._clock_ms(), force_warns=force_warns)
-        if self._on_outbound is not None:
+        with self._lock:
+            flushed = self._out.flush(self._clock_ms(), force_warns=force_warns)
+            cb = self._on_outbound
+        if cb is not None:
             for rec in flushed:
-                self._on_outbound(rec.conn_id, rec.message)
+                cb(rec.conn_id, rec.message)
         return flushed
 
     # ── GJ API: Lifecycle & Registration ──────────────────────────────────
 
     def register_actions(self, action_defs: dict[str, dict[str, Any]]) -> None:
-        parsed: dict[str, ActionDef] = {}
-        for name, raw in action_defs.items():
-            parsed[name] = _parse_action_def(name, raw)
-        self._action_defs = parsed
-        # Initialize bool edge tracking for existing slots
-        for slot in self._slots.values():
-            for name, adef in self._action_defs.items():
-                if adef.kind == "signal" and adef.mode == "state" and adef.value_type == "bool":
-                    slot.prev_bool_signals.setdefault(name, False)
-                    slot.cur_bool_signals.setdefault(name, False)
+        with self._lock:
+            parsed: dict[str, ActionDef] = {}
+            for name, raw in action_defs.items():
+                parsed[name] = _parse_action_def(name, raw)
+            self._action_defs = parsed
+            # Initialize bool edge tracking for existing slots
+            for slot in self._slots.values():
+                for name, adef in self._action_defs.items():
+                    if adef.kind == "signal" and adef.mode == "state" and adef.value_type == "bool":
+                        slot.prev_bool_signals.setdefault(name, False)
+                        slot.cur_bool_signals.setdefault(name, False)
 
     def declare_actors(self, actor_specs: Sequence[ActorSpec]) -> None:
-        for spec in actor_specs:
-            if spec.actor in self._slots:
-                raise ValueError(f"Actor {spec.actor!r} already declared")
-            slot = _ActorSlot(spec=spec)
-            for name, adef in self._action_defs.items():
-                if adef.kind == "signal" and adef.mode == "state" and adef.value_type == "bool":
-                    slot.prev_bool_signals[name] = False
-                    slot.cur_bool_signals[name] = False
-            self._slots[spec.actor] = slot
+        with self._lock:
+            for spec in actor_specs:
+                if spec.actor in self._slots:
+                    raise ValueError(f"Actor {spec.actor!r} already declared")
+                slot = _ActorSlot(spec=spec)
+                for name, adef in self._action_defs.items():
+                    if adef.kind == "signal" and adef.mode == "state" and adef.value_type == "bool":
+                        slot.prev_bool_signals[name] = False
+                        slot.cur_bool_signals[name] = False
+                self._slots[spec.actor] = slot
 
     # ── GJ API: Exposure Gate (shared In/Out seam) ────────────────────────
 
@@ -279,45 +324,47 @@ class GameJackInHost:
         - Any `state` signal removed from `actions` is zeroed immediately (Spec 7.6).
         - Advances `current_seq` when `name`, `actions`, or `deadline_ms` changes (Spec 7.8).
         """
-        slot = self._require_slot(actor)
-        validate_exposed_name(name)
-        if deadline_ms is not None and (
-            not isinstance(deadline_ms, int) or isinstance(deadline_ms, bool) or deadline_ms <= 0
-        ):
-            raise ValueError("deadline_ms must be a positive integer or None")
-        ordered_actions = tuple(dict.fromkeys(actions))
-        for act_name in ordered_actions:
-            adef = self._action_defs.get(act_name)
-            if adef is None:
-                raise ValueError(f"Cannot expose unregistered action {act_name!r}")
-            if adef.destructive and not allow_destructive:
-                raise ValueError(
-                    f"Destructive action {act_name!r} cannot be exposed without allow_destructive=True"
-                )
+        with self._lock:
+            slot = self._require_slot(actor)
+            validate_exposed_name(name)
+            if deadline_ms is not None and (
+                not isinstance(deadline_ms, int) or isinstance(deadline_ms, bool) or deadline_ms <= 0
+            ):
+                raise ValueError("deadline_ms must be a positive integer or None")
+            ordered_actions = tuple(dict.fromkeys(actions))
+            for act_name in ordered_actions:
+                adef = self._action_defs.get(act_name)
+                if adef is None:
+                    raise ValueError(f"Cannot expose unregistered action {act_name!r}")
+                if adef.destructive and not allow_destructive:
+                    raise ValueError(
+                        f"Destructive action {act_name!r} cannot be exposed without allow_destructive=True"
+                    )
 
-        prev = slot.exposed
-        new_exposed = ExposedState(name=name, actions=ordered_actions, deadline_ms=deadline_ms)
-        if new_exposed == prev:
+            prev = slot.exposed
+            new_exposed = ExposedState(name=name, actions=ordered_actions, deadline_ms=deadline_ms)
+            if new_exposed == prev:
+                return slot.current_seq
+
+            removed = set(prev.actions) - set(ordered_actions)
+            slot.exposed = new_exposed
+            slot.deadline_at_ms = (self._clock_ms() + deadline_ms) if deadline_ms is not None else None
+            slot.current_seq += 1
+
+            # Zero any removed state signals immediately and notify local backend
+            for act_name in removed:
+                adef = self._action_defs.get(act_name)
+                if adef is not None and adef.kind == "signal" and adef.mode == "state":
+                    self._zero_signal(slot, act_name)
+
             return slot.current_seq
-
-        removed = set(prev.actions) - set(ordered_actions)
-        slot.exposed = new_exposed
-        slot.deadline_at_ms = (self._clock_ms() + deadline_ms) if deadline_ms is not None else None
-        slot.current_seq += 1
-
-        # Zero any removed state signals immediately and notify local backend
-        for act_name in removed:
-            adef = self._action_defs.get(act_name)
-            if adef is not None and adef.kind == "signal" and adef.mode == "state":
-                self._zero_signal(slot, act_name)
-
-        return slot.current_seq
 
     def advance_seq(self, actor: str) -> int:
         """Explicitly advance an actor's `current_seq` on decision-state change (Spec 7.8)."""
-        slot = self._require_slot(actor)
-        slot.current_seq += 1
-        return slot.current_seq
+        with self._lock:
+            slot = self._require_slot(actor)
+            slot.current_seq += 1
+            return slot.current_seq
 
     # ── Backend API: Connection / Local Device Lifecycle ──────────────────
 
@@ -329,44 +376,59 @@ class GameJackInHost:
         reconnected: bool = False,
     ) -> None:
         """Bind a network Agent Backend connection to one or more declared actors."""
-        for actor in actors:
-            slot = self._require_slot(actor)
-            if slot.retired:
-                raise ValueError(f"Actor {actor!r} was retired and cannot be reused in this session")
-            if slot.spec.allowed_backends == "local":
-                raise ValueError(f"Actor {actor!r} only allows local backends")
-        self._inbox.append(("attach_conn", (conn_id, tuple(actors), reconnected)))
+        with self._lock:
+            for actor in actors:
+                slot = self._require_slot(actor)
+                if slot.retired:
+                    raise ValueError(f"Actor {actor!r} was retired and cannot be reused in this session")
+                if slot.spec.allowed_backends == "local":
+                    raise ValueError(f"Actor {actor!r} only allows local backends")
+            self._inbox.append(("attach_conn", (conn_id, tuple(actors), reconnected)))
 
     def detach_connection(self, conn_id: str, reason: str = "disconnected") -> None:
         """Enqueue network disconnect; zeros all state signals for bound actors."""
-        self._inbox.append(("detach_conn", (conn_id, reason)))
+        with self._lock:
+            self._inbox.append(("detach_conn", (conn_id, reason)))
+
+    def detach_actor(self, conn_id: str, actor: str, reason: str = "disconnected") -> None:
+        """Enqueue network disconnect for a single actor bound to `conn_id`."""
+        with self._lock:
+            self._inbox.append(("detach_actor", (conn_id, actor, reason)))
 
     def leave_actor(self, conn_id: str, actor: str) -> None:
         """Enqueue voluntary leave for an actor; retires slot and zeros signals."""
-        self._inbox.append(("leave_actor", (conn_id, actor)))
+        with self._lock:
+            self._inbox.append(("leave_actor", (conn_id, actor)))
 
     def kick_actor(self, actor: str, reason: str = "kicked") -> None:
-        """Game-side kick for an actor; retires slot and zeros signals."""
-        self._inbox.append(("kick_actor", (actor, reason)))
+        """Game-side kick for a disconnected actor; retires slot, cancels goals, zeros signals."""
+        with self._lock:
+            slot = self._require_slot(actor)
+            if slot.network_conn_id is not None:
+                raise ValueError(f"Cannot kick connected actor {actor!r}; only disconnected actors may be kicked")
+            self._inbox.append(("kick_actor", (actor, reason)))
 
     def bind_local_device(self, actor: str, backend: LocalBackendCallback | None = None) -> None:
         """Bind a local physical device backend to an actor slot."""
-        slot = self._require_slot(actor)
-        if slot.retired:
-            raise ValueError(f"Actor {actor!r} was retired")
-        if slot.spec.allowed_backends == "agent":
-            raise ValueError(f"Actor {actor!r} only allows agent backends")
-        self._inbox.append(("bind_local", (actor, backend)))
+        with self._lock:
+            slot = self._require_slot(actor)
+            if slot.retired:
+                raise ValueError(f"Actor {actor!r} was retired")
+            if slot.spec.allowed_backends == "agent":
+                raise ValueError(f"Actor {actor!r} only allows agent backends")
+            self._inbox.append(("bind_local", (actor, backend)))
 
     def unbind_local_device(self, actor: str, reason: str = "disconnected") -> None:
         """Unbind local physical device; zeros all state signals immediately."""
-        self._inbox.append(("unbind_local", (actor, reason)))
+        with self._lock:
+            self._inbox.append(("unbind_local", (actor, reason)))
 
     # ── Backend API: Input Submission (Unified FIFO) ──────────────────────
 
     def submit_network_message(self, conn_id: str, msg: dict[str, Any]) -> None:
         """Enqueue a raw v2 network input message from Agent Backend."""
-        self._inbox.append(("net_msg", (conn_id, copy.deepcopy(msg))))
+        with self._lock:
+            self._inbox.append(("net_msg", (conn_id, copy.deepcopy(msg))))
 
     def submit_local_act(
         self,
@@ -375,124 +437,138 @@ class GameJackInHost:
         params: dict[str, Any] | None = None,
     ) -> None:
         """Enqueue a local physical device act (same gate & params check, no ack/token)."""
-        self._inbox.append(("local_act", (actor, action, copy.deepcopy(params or {}))))
+        with self._lock:
+            self._inbox.append(("local_act", (actor, action, copy.deepcopy(params or {}))))
 
     def submit_local_signal(self, actor: str, action: str, value: Any) -> None:
         """Enqueue a local physical device signal (no ttl_ms lease, same gate & validation)."""
-        self._inbox.append(("local_signal", (actor, action, copy.deepcopy(value))))
+        with self._lock:
+            self._inbox.append(("local_signal", (actor, action, copy.deepcopy(value))))
 
     # ── GJ API: Tick & Consumption ────────────────────────────────────────
 
     def tick(self, dt_ms: int = 16) -> None:
         """Drain unified FIFO inbox, expire leases, and update bool edge states."""
         _ = dt_ms
-        now = self._clock_ms()
+        with self._lock:
+            now = self._clock_ms()
 
-        # Clear per-tick transient buffers and snapshot previous bool states
-        for slot in self._slots.values():
-            slot.pending_acts.clear()
-            slot.pending_goal_starts.clear()
-            slot.pending_goal_cancels.clear()
-            slot.deltas.clear()
-            for name, cur_val in slot.cur_bool_signals.items():
-                slot.prev_bool_signals[name] = cur_val
+            # Clear per-tick transient buffers and snapshot previous bool states
+            for slot in self._slots.values():
+                slot.pending_acts.clear()
+                slot.pending_goal_starts.clear()
+                slot.pending_goal_cancels.clear()
+                slot.deltas.clear()
+                for name, cur_val in slot.cur_bool_signals.items():
+                    slot.prev_bool_signals[name] = cur_val
 
-        # Drain FIFO strictly in arrival order
-        while self._inbox:
-            kind, payload = self._inbox.popleft()
-            if kind == "attach_conn":
-                self._apply_attach_conn(*payload)
-            elif kind == "detach_conn":
-                self._apply_detach_conn(*payload)
-            elif kind == "leave_actor":
-                self._apply_leave_actor(*payload)
-            elif kind == "kick_actor":
-                self._apply_kick_actor(*payload)
-            elif kind == "bind_local":
-                self._apply_bind_local(*payload)
-            elif kind == "unbind_local":
-                self._apply_unbind_local(*payload)
-            elif kind == "net_msg":
-                self._handle_net_msg(payload[0], payload[1], now)
-            elif kind == "local_act":
-                self._handle_local_act(*payload)
-            elif kind == "local_signal":
-                self._handle_local_signal(*payload)
+            # Drain FIFO strictly in arrival order
+            while self._inbox:
+                kind, payload = self._inbox.popleft()
+                if kind == "attach_conn":
+                    self._apply_attach_conn(*payload)
+                elif kind == "detach_conn":
+                    self._apply_detach_conn(*payload)
+                elif kind == "detach_actor":
+                    self._apply_detach_actor(*payload)
+                elif kind == "leave_actor":
+                    self._apply_leave_actor(*payload)
+                elif kind == "kick_actor":
+                    self._apply_kick_actor(*payload)
+                elif kind == "bind_local":
+                    self._apply_bind_local(*payload)
+                elif kind == "unbind_local":
+                    self._apply_unbind_local(*payload)
+                elif kind == "net_msg":
+                    self._handle_net_msg(payload[0], payload[1], now)
+                elif kind == "local_act":
+                    self._handle_local_act(*payload)
+                elif kind == "local_signal":
+                    self._handle_local_signal(*payload)
 
-        # Expire network signal leases & evict stale dedup/finished_goals
-        for slot in self._slots.values():
-            expired_actions = [
-                act_name
-                for act_name, sig in slot.signals.items()
-                if sig.expires_at_ms is not None and now >= sig.expires_at_ms
-            ]
-            for act_name in expired_actions:
-                self._zero_signal(slot, act_name)
+            # Expire network signal leases & evict stale dedup/finished_goals
+            for slot in self._slots.values():
+                expired_actions = [
+                    act_name
+                    for act_name, sig in slot.signals.items()
+                    if sig.expires_at_ms is not None and now >= sig.expires_at_ms
+                ]
+                for act_name in expired_actions:
+                    self._zero_signal(slot, act_name)
 
-            self._evict_dedup(slot, now)
-            self._evict_finished_goals(slot, now)
+                self._evict_dedup(slot, now)
+                self._evict_finished_goals(slot, now)
 
-            # Update current bool signal edge snapshot
-            for name, adef in self._action_defs.items():
-                if adef.kind == "signal" and adef.mode == "state" and adef.value_type == "bool":
-                    slot.cur_bool_signals[name] = bool(self.get_signal_state(slot.spec.actor, name))
+                # Update current bool signal edge snapshot
+                for name, adef in self._action_defs.items():
+                    if adef.kind == "signal" and adef.mode == "state" and adef.value_type == "bool":
+                        slot.cur_bool_signals[name] = bool(self.get_signal_state(slot.spec.actor, name))
 
     def poll_actor_events(self) -> list[ActorEvent]:
-        out = list(self._actor_events)
-        self._actor_events.clear()
-        return out
+        with self._lock:
+            out = list(self._actor_events)
+            self._actor_events.clear()
+            return out
 
     def poll_acts(self, actor: str) -> list[ActCommand]:
-        slot = self._require_slot(actor)
-        out = list(slot.pending_acts)
-        slot.pending_acts.clear()
-        return out
+        with self._lock:
+            slot = self._require_slot(actor)
+            out = list(slot.pending_acts)
+            slot.pending_acts.clear()
+            return out
 
     def poll_goal_starts(self, actor: str) -> list[GoalStartCommand]:
-        slot = self._require_slot(actor)
-        out = list(slot.pending_goal_starts)
-        slot.pending_goal_starts.clear()
-        return out
+        with self._lock:
+            slot = self._require_slot(actor)
+            out = list(slot.pending_goal_starts)
+            slot.pending_goal_starts.clear()
+            return out
 
     def poll_goal_cancels(self, actor: str) -> list[GoalCancelCommand]:
-        slot = self._require_slot(actor)
-        out = list(slot.pending_goal_cancels)
-        slot.pending_goal_cancels.clear()
-        return out
+        with self._lock:
+            slot = self._require_slot(actor)
+            out = list(slot.pending_goal_cancels)
+            slot.pending_goal_cancels.clear()
+            return out
 
     def get_signal_state(self, actor: str, action: str) -> Any:
-        slot = self._require_slot(actor)
-        adef = self._action_defs.get(action)
-        if adef is None or adef.kind != "signal" or adef.mode != "state":
-            raise KeyError(f"{action!r} is not a registered state signal")
-        sig = slot.signals.get(action)
-        if sig is None:
-            return adef.resolved_default()
-        return copy.deepcopy(sig.value)
+        with self._lock:
+            slot = self._require_slot(actor)
+            adef = self._action_defs.get(action)
+            if adef is None or adef.kind != "signal" or adef.mode != "state":
+                raise KeyError(f"{action!r} is not a registered state signal")
+            sig = slot.signals.get(action)
+            if sig is None:
+                return adef.resolved_default()
+            return copy.deepcopy(sig.value)
 
     def is_just_pressed(self, actor: str, action: str) -> bool:
-        slot = self._require_slot(actor)
-        return (not slot.prev_bool_signals.get(action, False)) and slot.cur_bool_signals.get(action, False)
+        with self._lock:
+            slot = self._require_slot(actor)
+            return (not slot.prev_bool_signals.get(action, False)) and slot.cur_bool_signals.get(action, False)
 
     def is_just_released(self, actor: str, action: str) -> bool:
-        slot = self._require_slot(actor)
-        return slot.prev_bool_signals.get(action, False) and (not slot.cur_bool_signals.get(action, False))
+        with self._lock:
+            slot = self._require_slot(actor)
+            return slot.prev_bool_signals.get(action, False) and (not slot.cur_bool_signals.get(action, False))
 
     def consume_deltas(self, actor: str, action: str) -> list[Any]:
-        slot = self._require_slot(actor)
-        out = list(slot.deltas.get(action, ()))
-        slot.deltas.pop(action, None)
-        return out
+        with self._lock:
+            slot = self._require_slot(actor)
+            out = list(slot.deltas.get(action, ()))
+            slot.deltas.pop(action, None)
+            return out
 
     def reset_signal(self, actor: str, action: str) -> None:
         """Force-zero a state signal from game rules and clear local Toggle state."""
-        slot = self._require_slot(actor)
-        adef = self._action_defs.get(action)
-        if adef is None or adef.kind != "signal" or adef.mode != "state":
-            raise KeyError(f"{action!r} is not a registered state signal")
-        self._zero_signal(slot, action)
-        if adef.value_type == "bool":
-            slot.cur_bool_signals[action] = False
+        with self._lock:
+            slot = self._require_slot(actor)
+            adef = self._action_defs.get(action)
+            if adef is None or adef.kind != "signal" or adef.mode != "state":
+                raise KeyError(f"{action!r} is not a registered state signal")
+            self._zero_signal(slot, action)
+            if adef.value_type == "bool":
+                slot.cur_bool_signals[action] = False
 
     # ── GJ API: Minimal Out hooks (ack / goal completion / frame) ─────────
 
@@ -508,52 +584,53 @@ class GameJackInHost:
         if req_id is None:
             return  # Local physical device act has no wire ack
 
-        slot = self._require_slot(actor)
-        inflight = slot.in_flight.pop(req_id, None)
-        conn_id = inflight.conn_id if inflight is not None else slot.network_conn_id
+        with self._lock:
+            slot = self._require_slot(actor)
+            inflight = slot.in_flight.pop(req_id, None)
+            conn_id = inflight.conn_id if inflight is not None else slot.network_conn_id
 
-        ack: dict[str, Any] = {
-            "type": "ack",
-            "actor": actor,
-            "id": req_id,
-            "ok": bool(ok),
-        }
-        if not ok:
-            ack["code"] = code or "action_failed"
-        elif code is not None:
-            ack["code"] = code
+            ack: dict[str, Any] = {
+                "type": "ack",
+                "actor": actor,
+                "id": req_id,
+                "ok": bool(ok),
+            }
+            if not ok:
+                ack["code"] = code or "action_failed"
+            elif code is not None:
+                ack["code"] = code
 
-        if inflight is not None and inflight.kind == "goal.start":
-            if ok and inflight.goal_id is not None:
-                goal = slot.active_goals.get(inflight.goal_id) or slot.finished_goals.get(inflight.goal_id)
-                if goal is not None:
-                    ack["goal_id"] = goal.goal_id
-                    ack["goal_status"] = goal.status
-                    if goal.status != "running" and goal.reason is not None:
-                        ack["reason"] = goal.reason
-            elif not ok and inflight.goal_id is not None:
-                # Rejected goal.start must NOT carry goal_status and must remove active entry
-                slot.active_goals.pop(inflight.goal_id, None)
-        elif inflight is not None and inflight.kind == "goal.cancel":
-            if ok and inflight.goal_id is not None:
-                goal = slot.active_goals.get(inflight.goal_id) or slot.finished_goals.get(inflight.goal_id)
-                if goal is not None:
-                    ack["goal_id"] = goal.goal_id
-                    ack["goal_status"] = goal.status
-                    if goal.reason is not None:
-                        ack["reason"] = goal.reason
+            if inflight is not None and inflight.kind == "goal.start":
+                if ok and inflight.goal_id is not None:
+                    goal = slot.active_goals.get(inflight.goal_id) or slot.finished_goals.get(inflight.goal_id)
+                    if goal is not None:
+                        ack["goal_id"] = goal.goal_id
+                        ack["goal_status"] = goal.status
+                        if goal.status != "running" and goal.reason is not None:
+                            ack["reason"] = goal.reason
+                elif not ok and inflight.goal_id is not None:
+                    # Rejected goal.start must NOT carry goal_status and must remove active entry
+                    slot.active_goals.pop(inflight.goal_id, None)
+            elif inflight is not None and inflight.kind == "goal.cancel":
+                if ok and inflight.goal_id is not None:
+                    goal = slot.active_goals.get(inflight.goal_id) or slot.finished_goals.get(inflight.goal_id)
+                    if goal is not None:
+                        ack["goal_id"] = goal.goal_id
+                        ack["goal_status"] = goal.status
+                        if goal.reason is not None:
+                            ack["reason"] = goal.reason
 
-        if payload:
-            for k, v in payload.items():
-                if k not in ack:
-                    ack[k] = v
+            if payload:
+                for k, v in payload.items():
+                    if k not in ack:
+                        ack[k] = v
 
-        # Spec 7.7: executed requests (including business failures) are cached in dedup
-        now = self._clock_ms()
-        slot.dedup[req_id] = (now, copy.deepcopy(ack))
-        slot.dedup.move_to_end(req_id)
-        self._evict_dedup(slot, now)
-        self._emit(conn_id, ack)
+            # Spec 7.7: executed requests (including business failures) are cached in dedup
+            now = self._clock_ms()
+            slot.dedup[req_id] = (now, copy.deepcopy(ack))
+            slot.dedup.move_to_end(req_id)
+            self._evict_dedup(slot, now)
+            self._emit(conn_id, ack)
 
     def complete_goal(
         self,
@@ -565,48 +642,50 @@ class GameJackInHost:
         """Transition an active goal to a terminal status and emit `goal_event`."""
         if status not in TERMINAL_GOAL_STATUSES:
             raise ValueError(f"Terminal goal status must be one of {sorted(TERMINAL_GOAL_STATUSES)}")
-        slot = self._require_slot(actor)
-        goal = slot.active_goals.pop(goal_id, None)
-        if goal is None:
-            return
-        now = self._clock_ms()
-        goal.status = status  # type: ignore[assignment]
-        goal.reason = reason
-        goal.finished_at_ms = now
-        slot.finished_goals[goal_id] = goal
-        slot.finished_goals.move_to_end(goal_id)
-        self._evict_finished_goals(slot, now)
+        with self._lock:
+            slot = self._require_slot(actor)
+            goal = slot.active_goals.pop(goal_id, None)
+            if goal is None:
+                return
+            now = self._clock_ms()
+            goal.status = status  # type: ignore[assignment]
+            goal.reason = reason
+            goal.finished_at_ms = now
+            slot.finished_goals[goal_id] = goal
+            slot.finished_goals.move_to_end(goal_id)
+            self._evict_finished_goals(slot, now)
 
-        ev: dict[str, Any] = {
-            "type": "goal_event",
-            "actor": actor,
-            "goal_id": goal_id,
-            "status": status,
-        }
-        if reason is not None:
-            ev["reason"] = reason
-        self._emit(slot.network_conn_id, ev)
+            ev: dict[str, Any] = {
+                "type": "goal_event",
+                "actor": actor,
+                "goal_id": goal_id,
+                "status": status,
+            }
+            if reason is not None:
+                ev["reason"] = reason
+            self._emit(slot.network_conn_id, ev)
 
     def emit_goal_progress(self, actor: str, goal_id: str, progress: float) -> None:
         """Emit a `running` progress `goal_event` for an active goal (Spec 8.3)."""
         if not _is_finite_number(progress) or not (0.0 <= float(progress) <= 1.0):
             raise ValueError("progress must be a finite number between 0.0 and 1.0")
-        slot = self._require_slot(actor)
-        goal = slot.active_goals.get(goal_id)
-        if goal is None:
-            return
-        p = float(progress)
-        goal.progress = p
-        self._emit(
-            slot.network_conn_id,
-            {
-                "type": "goal_event",
-                "actor": actor,
-                "goal_id": goal_id,
-                "status": "running",
-                "progress": p,
-            },
-        )
+        with self._lock:
+            slot = self._require_slot(actor)
+            goal = slot.active_goals.get(goal_id)
+            if goal is None:
+                return
+            p = float(progress)
+            goal.progress = p
+            self._emit(
+                slot.network_conn_id,
+                {
+                    "type": "goal_event",
+                    "actor": actor,
+                    "goal_id": goal_id,
+                    "status": "running",
+                    "progress": p,
+                },
+            )
 
     def emit_frame(
         self,
@@ -615,26 +694,20 @@ class GameJackInHost:
         goals: Sequence[dict[str, Any]] | None = None,
     ) -> None:
         """Emit a semantic `frame` for `actor` with current_seq and exposed gate."""
-        slot = self._require_slot(actor)
-        exposed_wire = slot.exposed.to_wire()
-        if slot.deadline_at_ms is not None:
-            remaining = max(0, slot.deadline_at_ms - self._clock_ms())
-            if remaining > 0:
-                exposed_wire["deadline_ms"] = remaining
-            else:
-                exposed_wire.pop("deadline_ms", None)
-        frame: dict[str, Any] = {
-            "type": "frame",
-            "actor": actor,
-            "seq": slot.current_seq,
-            "exposed": exposed_wire,
-            "state": copy.deepcopy(state),
-        }
-        if goals is not None:
-            frame["goals"] = list(goals)
-        elif slot.active_goals:
-            frame["goals"] = [g.to_wire() for g in slot.active_goals.values()]
-        self._emit(slot.network_conn_id, frame)
+        with self._lock:
+            slot = self._require_slot(actor)
+            frame: dict[str, Any] = {
+                "type": "frame",
+                "actor": actor,
+                "seq": slot.current_seq,
+                "exposed": self._exposed_wire(slot),
+                "state": copy.deepcopy(state),
+            }
+            if goals is not None:
+                frame["goals"] = list(goals)
+            elif slot.active_goals:
+                frame["goals"] = [g.to_wire() for g in slot.active_goals.values()]
+            self._emit(slot.network_conn_id, frame)
 
     # ── GJ API: Haptic bypass (UX only; silently ignored for AX) ──────────
 
@@ -652,15 +725,17 @@ class GameJackInHost:
             raise ValueError("high_freq must be a finite number between 0.0 and 1.0")
         if not isinstance(duration_ms, int) or isinstance(duration_ms, bool) or duration_ms <= 0:
             raise ValueError("duration_ms must be a positive integer")
-        slot = self._require_slot(actor)
-        cb = getattr(slot.local_backend, "on_haptic_pulse", None) if slot.local_backend is not None else None
+        with self._lock:
+            slot = self._require_slot(actor)
+            cb = getattr(slot.local_backend, "on_haptic_pulse", None) if slot.local_backend is not None else None
         if callable(cb):
             cb(actor, float(low_freq), float(high_freq), duration_ms)
 
     def clear_haptics(self, actor: str) -> None:
         """Clear active haptics on local UX backend (ignored for AX)."""
-        slot = self._require_slot(actor)
-        cb = getattr(slot.local_backend, "on_clear_haptics", None) if slot.local_backend is not None else None
+        with self._lock:
+            slot = self._require_slot(actor)
+            cb = getattr(slot.local_backend, "on_clear_haptics", None) if slot.local_backend is not None else None
         if callable(cb):
             cb(actor)
 
@@ -716,6 +791,16 @@ class GameJackInHost:
                 self._zero_all_signals(slot)
                 self._actor_events.append(ActorEvent(type="disconnected", actor=actor, reason=reason))
 
+    def _apply_detach_actor(self, conn_id: str, actor: str, reason: str) -> None:
+        slot = self._slots.get(actor)
+        if slot is not None and slot.network_conn_id == conn_id:
+            slot.network_conn_id = None
+            self._zero_all_signals(slot)
+            self._actor_events.append(ActorEvent(type="disconnected", actor=actor, reason=reason))
+        conn_list = self._conn_actors.get(conn_id)
+        if conn_list and actor in conn_list:
+            conn_list.remove(actor)
+
     def _apply_leave_actor(self, conn_id: str, actor: str) -> None:
         slot = self._slots.get(actor)
         if slot is None or slot.network_conn_id != conn_id:
@@ -736,6 +821,15 @@ class GameJackInHost:
         slot.network_conn_id = None
         slot.retired = True
         self._zero_all_signals(slot)
+        now = self._clock_ms()
+        for gid in list(slot.active_goals.keys()):
+            goal = slot.active_goals.pop(gid)
+            goal.status = "cancelled"
+            goal.reason = reason
+            goal.finished_at_ms = now
+            slot.finished_goals[gid] = goal
+            slot.finished_goals.move_to_end(gid)
+        self._evict_finished_goals(slot, now)
         if conn_id is not None:
             conn_list = self._conn_actors.get(conn_id)
             if conn_list and actor in conn_list:
@@ -837,6 +931,22 @@ class GameJackInHost:
         elif mtype == "goal.cancel":
             self._handle_net_goal_cancel(conn_id, msg, now)
         elif mtype == "sync":
+            raw_actor = msg.get("actor")
+            if raw_actor is None:
+                bound = list(self._conn_actors.get(conn_id, []))
+                active_actors = [
+                    a
+                    for a in bound
+                    if (s := self._slots.get(a)) is not None
+                    and s.network_conn_id == conn_id
+                    and not s.retired
+                ]
+                if not active_actors:
+                    self._emit_error(conn_id, "actor_unauthorized")
+                    return
+                for a in active_actors:
+                    self._actor_events.append(ActorEvent(type="sync_requested", actor=a))
+                return
             slot, _actor, err = self._resolve_actor(conn_id, msg)
             if err is not None or slot is None:
                 self._emit_error(conn_id, err or "malformed")

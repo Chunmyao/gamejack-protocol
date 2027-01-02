@@ -1,0 +1,453 @@
+"""GameJack Protocol v2 WebSocket Agent Backend (`AgentBackend`).
+
+Implements the network plug attached to `GameJackInHost`:
+- Default loopback-only listener (`127.0.0.1` / `::1`) with fail-closed `Origin` whitelist
+- Strict JSON decoding rejecting `NaN` / `Infinity` / `-Infinity`
+- WebSocket heartbeat (`ping_interval=15`, `ping_timeout=10`) & `max_message_size` enforcement
+- Full v2 Session state machine (`join`, `joined`, `sync`, `leave`, `error`)
+- Single-token & batch-tokens reconnect takeover with monotonic per-actor generation
+- Constant-time token verification (`secrets.compare_digest`), 128-bit tokens (`tok_<32 hex>`)
+- Voluntary `leave` token revocation and non-reusable actor slots within a Session
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import secrets
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from typing import Any
+
+import websockets
+from websockets.asyncio.server import Server, ServerConnection
+from websockets.datastructures import Headers
+from websockets.exceptions import ConnectionClosed
+from websockets.http11 import Request, Response
+
+from .host_in import GameJackInHost
+
+PROTOCOL_MAJOR_V2 = "2"
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+_FORWARDED_TYPES = frozenset({"act", "signal", "goal.start", "goal.cancel", "sync"})
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"Non-finite JSON constant not allowed: {token}")
+
+
+def loads_strict(raw: str | bytes) -> Any:
+    """Parse JSON strictly, rejecting NaN / Infinity / -Infinity constants."""
+    return json.loads(raw, parse_constant=_reject_json_constant)
+
+
+def _const_eq(a: Any, b: Any) -> bool:
+    if not isinstance(a, str) or not isinstance(b, str):
+        return False
+    return secrets.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
+
+
+def _is_strict_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+@dataclass
+class _ConnState:
+    conn_id: str
+    ws: ServerConnection
+    joined: bool = False
+    actors: list[str] = field(default_factory=list)
+    actor_gens: dict[str, int] = field(default_factory=dict)
+
+
+class AgentBackend:
+    """GameJack Protocol v2 WebSocket server backend attached to a `GameJackInHost`."""
+
+    def __init__(
+        self,
+        host: GameJackInHost,
+        *,
+        game_name: str,
+        game_version: str = "0.1.0",
+        bind_host: str = "127.0.0.1",
+        port: int = 8765,
+        allowed_origins: Iterable[str] = (),
+        max_message_size: int = 1048576,
+        max_actors_per_join: int = 8,
+        allow_non_loopback: bool = False,
+        retry_after_ms: int = 1000,
+        on_message_enqueued: Callable[[], None] | None = None,
+    ) -> None:
+        if bind_host not in _LOOPBACK_HOSTS and not allow_non_loopback:
+            raise ValueError(
+                f"Refusing to bind non-loopback host {bind_host!r} without allow_non_loopback=True (Spec 3.4)"
+            )
+        if not _is_strict_int(max_message_size) or max_message_size <= 0:
+            raise ValueError("max_message_size must be a positive integer")
+        if not _is_strict_int(max_actors_per_join) or max_actors_per_join <= 0:
+            raise ValueError("max_actors_per_join must be a positive integer")
+        if not _is_strict_int(retry_after_ms) or retry_after_ms < 0:
+            raise ValueError("retry_after_ms must be a non-negative integer")
+
+        self.host = host
+        self.game_name = game_name
+        self.game_version = game_version
+        self.bind_host = bind_host
+        self.requested_port = port
+        self.bound_port: int | None = None
+        self.session_id: str = f"ses_{secrets.token_hex(8)}"
+
+        self._allowed_origins: frozenset[str] = frozenset(allowed_origins)
+        self._max_message_size = max_message_size
+        self._max_actors_per_join = max_actors_per_join
+        self._retry_after_ms = retry_after_ms
+        self._on_message_enqueued = on_message_enqueued
+
+        self._server: Server | None = None
+        self._conns: dict[str, _ConnState] = {}
+        self._tokens: dict[str, str] = {}  # token -> actor
+        self._actor_token: dict[str, str] = {}  # actor -> token
+        self._allocated_actors: set[str] = set()
+        self._actor_gen: dict[str, int] = {}
+
+    # ── Lifecycle ─────────────────────────────────────────────────────────
+
+    async def start(self) -> int:
+        """Start the WebSocket listener and return the bound TCP port."""
+        self._server = await websockets.asyncio.server.serve(
+            self._handle_connection,
+            host=self.bind_host,
+            port=self.requested_port,
+            process_request=self._process_request,
+            ping_interval=15,
+            ping_timeout=10,
+            max_size=None,  # Checked manually so we can send error(message_too_large) before closing
+        )
+        sockets = self._server.sockets
+        if not sockets:
+            raise RuntimeError("WebSocket server started without bound sockets")
+        self.bound_port = int(sockets[0].getsockname()[1])
+        return self.bound_port
+
+    async def stop(self) -> None:
+        """Close all client connections and shut down the WebSocket server."""
+        for conn in list(self._conns.values()):
+            try:
+                await conn.ws.close()
+            except Exception:
+                pass
+        if self._server is not None:
+            self._server.close()
+            await self._server.wait_closed()
+            self._server = None
+        self.bound_port = None
+
+    def _process_request(self, connection: ServerConnection, request: Request) -> Response | None:
+        _ = connection
+        origins = request.headers.get_all("Origin")
+        if not origins:
+            return None  # Non-browser clients without Origin proceed per Spec 3.4
+        if len(origins) != 1 or origins[0] not in self._allowed_origins:
+            return Response(
+                403,
+                "Forbidden",
+                Headers([("Content-Type", "text/plain; charset=utf-8")]),
+                b"Origin not allowed",
+            )
+        return None
+
+    # ── Outbound flushing ─────────────────────────────────────────────────
+
+    async def flush_outbound(self, *, force_warns: bool = False) -> int:
+        """Drain ordered messages from Host and send each to its WebSocket connection."""
+        records = self.host.drain_outbound(force_warns=force_warns)
+        sent = 0
+        for rec in records:
+            if rec.conn_id is None:
+                continue
+            conn = self._conns.get(rec.conn_id)
+            if conn is None:
+                continue
+            payload = json.dumps(rec.message, ensure_ascii=False)
+            try:
+                await conn.ws.send(payload)
+                sent += 1
+            except ConnectionClosed:
+                pass
+        return sent
+
+    async def _send_json(self, ws: ServerConnection, msg: dict[str, Any]) -> None:
+        try:
+            await ws.send(json.dumps(msg, ensure_ascii=False))
+        except ConnectionClosed:
+            pass
+
+    async def _send_error_and_close(
+        self,
+        ws: ServerConnection,
+        code: str,
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        msg: dict[str, Any] = {"type": "error", "code": code}
+        if extra:
+            msg.update(extra)
+        await self._send_json(ws, msg)
+        try:
+            await ws.close()
+        except Exception:
+            pass
+
+    # ── Connection handler ────────────────────────────────────────────────
+
+    async def _handle_connection(self, ws: ServerConnection) -> None:
+        conn_id = f"conn_{secrets.token_hex(8)}"
+        conn = _ConnState(conn_id=conn_id, ws=ws)
+        self._conns[conn_id] = conn
+        try:
+            async for raw in ws:
+                if isinstance(raw, bytes):
+                    if not conn.joined:
+                        await self._send_error_and_close(ws, "malformed")
+                        return
+                    await self._send_json(ws, {"type": "error", "code": "malformed"})
+                    continue
+
+                if len(raw.encode("utf-8")) > self._max_message_size:
+                    await self._send_error_and_close(ws, "message_too_large")
+                    return
+
+                try:
+                    msg = loads_strict(raw)
+                except (ValueError, TypeError):
+                    if not conn.joined:
+                        await self._send_error_and_close(ws, "malformed")
+                        return
+                    await self._send_json(ws, {"type": "error", "code": "malformed"})
+                    continue
+
+                if not isinstance(msg, dict):
+                    if not conn.joined:
+                        await self._send_error_and_close(ws, "malformed")
+                        return
+                    await self._send_json(ws, {"type": "error", "code": "malformed"})
+                    continue
+
+                if not conn.joined:
+                    ok = await self._handle_join(conn, msg)
+                    if not ok:
+                        return
+                else:
+                    keep_open = await self._handle_joined_msg(conn, msg)
+                    if not keep_open:
+                        return
+        except ConnectionClosed:
+            pass
+        finally:
+            self._on_conn_closed(conn)
+
+    def _lookup_token_actor(self, candidate: str) -> str | None:
+        matched: str | None = None
+        for known_token, actor in self._tokens.items():
+            if _const_eq(known_token, candidate):
+                matched = actor
+        if matched is None:
+            return None
+        if self.host.is_actor_retired(matched):
+            return None
+        return matched
+
+    def _detach_actor_from_other_conns(self, actor: str, keep_conn_id: str) -> None:
+        for other_id, other_conn in self._conns.items():
+            if other_id == keep_conn_id:
+                continue
+            if actor in other_conn.actors:
+                other_conn.actors.remove(actor)
+                other_conn.actor_gens.pop(actor, None)
+
+    async def _handle_join(self, conn: _ConnState, msg: dict[str, Any]) -> bool:
+        ws = conn.ws
+        if msg.get("type") != "join":
+            await self._send_error_and_close(ws, "malformed")
+            return False
+
+        if msg.get("v") != PROTOCOL_MAJOR_V2:
+            await self._send_error_and_close(ws, "version_mismatch")
+            return False
+
+        if "client_info" in msg:
+            ci = msg["client_info"]
+            if (
+                not isinstance(ci, dict)
+                or not isinstance(ci.get("name"), str)
+                or not isinstance(ci.get("version"), str)
+            ):
+                await self._send_error_and_close(ws, "malformed")
+                return False
+
+        if "extensions" in msg:
+            ext = msg["extensions"]
+            if not isinstance(ext, list) or not all(isinstance(item, str) for item in ext):
+                await self._send_error_and_close(ws, "malformed")
+                return False
+
+        has_token = "token" in msg
+        has_tokens = "tokens" in msg
+        has_count = "count" in msg
+        if (int(has_token) + int(has_tokens) + int(has_count)) > 1:
+            await self._send_error_and_close(ws, "malformed")
+            return False
+
+        reconnected = False
+        actors: list[str] = []
+
+        if has_token:
+            raw_tok = msg["token"]
+            if not isinstance(raw_tok, str) or not raw_tok:
+                await self._send_error_and_close(ws, "malformed")
+                return False
+            actor = self._lookup_token_actor(raw_tok)
+            if actor is None:
+                # Spec 9.4: actor_unauthorized carries NO recovery fields for single token
+                await self._send_error_and_close(ws, "actor_unauthorized")
+                return False
+            actors = [actor]
+            reconnected = True
+
+        elif has_tokens:
+            raw_tokens = msg["tokens"]
+            if (
+                not isinstance(raw_tokens, list)
+                or len(raw_tokens) == 0
+                or not all(isinstance(t, str) and t for t in raw_tokens)
+            ):
+                await self._send_error_and_close(ws, "malformed")
+                return False
+            if len(set(raw_tokens)) != len(raw_tokens):
+                await self._send_error_and_close(ws, "malformed")
+                return False
+            for idx, tok in enumerate(raw_tokens):
+                actor = self._lookup_token_actor(tok)
+                if actor is None:
+                    # Spec 5.1 & 9.4: token_index is the sole exception on actor_unauthorized
+                    await self._send_error_and_close(ws, "actor_unauthorized", {"token_index": idx})
+                    return False
+                actors.append(actor)
+            reconnected = True
+
+        else:
+            count = msg.get("count", 1)
+            if not _is_strict_int(count) or count < 1:
+                await self._send_error_and_close(ws, "malformed")
+                return False
+            if count > self._max_actors_per_join:
+                await self._send_error_and_close(ws, "room_full", {"retry_after_ms": self._retry_after_ms})
+                return False
+            available = [
+                a for a in self.host.list_declared_agent_actors() if a not in self._allocated_actors
+            ]
+            if len(available) < count:
+                await self._send_error_and_close(ws, "room_full", {"retry_after_ms": self._retry_after_ms})
+                return False
+            actors = available[:count]
+            for actor in actors:
+                tok = f"tok_{secrets.token_hex(16)}"
+                self._tokens[tok] = actor
+                self._actor_token[actor] = tok
+                self._allocated_actors.add(actor)
+
+        # Bind actors with strictly monotonic internal generation
+        for actor in actors:
+            if reconnected:
+                self._detach_actor_from_other_conns(actor, conn.conn_id)
+            gen = self._actor_gen.get(actor, 0) + 1
+            self._actor_gen[actor] = gen
+            conn.actors.append(actor)
+            conn.actor_gens[actor] = gen
+
+        conn.joined = True
+        self.host.attach_connection(conn.conn_id, actors, reconnected=reconnected)
+
+        joined_actors = [
+            {**self.host.get_actor_snapshot(a), "token": self._actor_token[a]} for a in actors
+        ]
+        joined_msg: dict[str, Any] = {
+            "type": "joined",
+            "v": PROTOCOL_MAJOR_V2,
+            "session_id": self.session_id,
+            "game": {"name": self.game_name, "version": self.game_version},
+            "actors": joined_actors,
+            "action_defs": self.host.action_defs_wire,
+            "capabilities": {"copilot": False},
+            "limits": {
+                "max_message_size": self._max_message_size,
+                "max_actors_per_join": self._max_actors_per_join,
+            },
+        }
+        await self._send_json(ws, joined_msg)
+        if self._on_message_enqueued is not None:
+            self._on_message_enqueued()
+        return True
+
+    async def _handle_joined_msg(self, conn: _ConnState, msg: dict[str, Any]) -> bool:
+        mtype = msg.get("type")
+        if mtype == "join":
+            # Spec 4.1: duplicate join after joined -> runtime malformed, do NOT close
+            await self._send_json(conn.ws, {"type": "error", "code": "malformed"})
+            return True
+
+        if mtype == "leave":
+            raw_actor = msg.get("actor")
+            if raw_actor is not None:
+                if not isinstance(raw_actor, str) or not raw_actor:
+                    await self._send_json(conn.ws, {"type": "error", "code": "malformed"})
+                    return True
+                if raw_actor not in conn.actors:
+                    await self._send_json(conn.ws, {"type": "error", "code": "actor_unauthorized"})
+                    return True
+                targets = [raw_actor]
+            else:
+                targets = list(conn.actors)
+
+            for actor in targets:
+                tok = self._actor_token.pop(actor, None)
+                if tok is not None:
+                    self._tokens.pop(tok, None)
+                if actor in conn.actors:
+                    conn.actors.remove(actor)
+                conn.actor_gens.pop(actor, None)
+                self.host.leave_actor(conn.conn_id, actor)
+
+            if self._on_message_enqueued is not None:
+                self._on_message_enqueued()
+
+            if not conn.actors:
+                try:
+                    await conn.ws.close()
+                except Exception:
+                    pass
+                return False
+            return True
+
+        if mtype in _FORWARDED_TYPES:
+            self.host.submit_network_message(conn.conn_id, msg)
+            if self._on_message_enqueued is not None:
+                self._on_message_enqueued()
+            return True
+
+        await self._send_json(conn.ws, {"type": "error", "code": "malformed"})
+        return True
+
+    def _on_conn_closed(self, conn: _ConnState) -> None:
+        self._conns.pop(conn.conn_id, None)
+        if not conn.joined:
+            return
+        notified = False
+        for actor in list(conn.actors):
+            gen = conn.actor_gens.get(actor)
+            if gen is not None and gen == self._actor_gen.get(actor):
+                self.host.detach_actor(conn.conn_id, actor, reason="disconnected")
+                notified = True
+        conn.actors.clear()
+        conn.actor_gens.clear()
+        if notified and self._on_message_enqueued is not None:
+            self._on_message_enqueued()
