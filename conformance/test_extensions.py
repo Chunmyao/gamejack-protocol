@@ -1188,6 +1188,101 @@ class ProtocolUpgradeAuditRegressionTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await backend.stop()
 
+    def test_pending_goal_complete_goal_and_direct_cancel_ack_transition(self) -> None:
+        clock = _FakeClock(1000)
+        host = GameJackInHost(clock_ms=clock)
+        host.register_actions(
+            {
+                "dig": {
+                    "kind": "goal",
+                    "description": "dig goal",
+                    "params": {"type": "object", "properties": {}},
+                }
+            }
+        )
+        host.declare_actors([ActorSpec("p1")])
+        host.set_exposed("p1", "play", ["dig"])
+        host.attach_connection("c1", ["p1"])
+        host.tick(16)
+
+        # Case A: complete_goal() called directly on a pending goal
+        host.submit_network_message(
+            "c1", {"type": "goal.start", "id": "rs_a", "goal_id": "g_a", "action": "dig", "params": {}}
+        )
+        host.tick(16)
+        host.poll_goal_starts("p1")
+        host.complete_goal("p1", "g_a", "cancelled", reason="aborted")
+        g_a = host.get_goal("p1", "g_a")
+        self.assertIsNotNone(g_a)
+        assert g_a is not None
+        self.assertEqual(g_a.status, "cancelled")
+        self.assertEqual(g_a.reason, "aborted")
+        ev_msgs = [_validate(r.message) for r in host.drain_outbound()]
+        self.assertEqual(len(ev_msgs), 1)
+        self.assertEqual(ev_msgs[0]["type"], "goal_event")
+        self.assertEqual(ev_msgs[0]["goal_id"], "g_a")
+        self.assertEqual(ev_msgs[0]["status"], "cancelled")
+        self.assertEqual(ev_msgs[0]["reason"], "aborted")
+
+        # Case B: direct emit_ack(ok=True) on goal.cancel targeting a pending goal
+        host.submit_network_message(
+            "c1", {"type": "goal.start", "id": "rs_b", "goal_id": "g_b", "action": "dig", "params": {}}
+        )
+        host.tick(16)
+        host.poll_goal_starts("p1")
+        host.submit_network_message("c1", {"type": "goal.cancel", "id": "rc_b", "goal_id": "g_b"})
+        host.tick(16)
+        host.poll_goal_cancels("p1")
+        host.emit_ack("p1", "rc_b", ok=True, payload={"reason": "user_abort"})
+        out_b = [_validate(r.message) for r in host.drain_outbound()]
+        self.assertEqual([m["type"] for m in out_b], ["goal_event", "ack"])
+        self.assertEqual(out_b[0]["status"], "cancelled")
+        self.assertEqual(out_b[0]["reason"], "user_abort")
+        self.assertEqual(out_b[1]["goal_id"], "g_b")
+        self.assertEqual(out_b[1]["goal_status"], "cancelled")
+        self.assertEqual(out_b[1]["reason"], "user_abort")
+        g_b = host.get_goal("p1", "g_b")
+        self.assertIsNotNone(g_b)
+        assert g_b is not None
+        self.assertEqual(g_b.status, "cancelled")
+
+    def test_unauth_warn_isolation_rebind_and_spoof_flood(self) -> None:
+        out = OutPipeline(warn_window_ms=1000, max_warn_windows=2)
+
+        # (a) Already-flushed actor_unauthorized records in bucket.non_frames are NOT retargeted on rebind
+        out.enqueue_ack(
+            "old_c",
+            {"type": "ack", "actor": "p1", "id": "r_old", "ok": False, "code": "actor_unauthorized"},
+        )
+        out.enqueue_ack("old_c", {"type": "ack", "actor": "p1", "id": "r_ok", "ok": True})
+        out.rebind_actor_conn("p1", "new_owner")
+        flushed_a = out.flush(now_ms=1000)
+        by_id = {r.message["id"]: r.conn_id for r in flushed_a}
+        self.assertEqual(by_id["r_old"], "old_c")
+        self.assertEqual(by_id["r_ok"], "new_owner")
+
+        # (b) Spoofed actor_unauthorized warns do NOT evict legitimate player warn windows or create fake buckets
+        out2 = OutPipeline(warn_window_ms=1000, max_warn_windows=3)
+        out2.record_warn("legit_c", "p1", "move", "invalid_params", 1000, {"param_path": "value"})
+        for i in range(25):
+            out2.record_warn("evil_c", f"fake_{i}", f"act_{i}", "actor_unauthorized", 1010)
+        self.assertEqual(set(out2._buckets.keys()), set())
+        self.assertIn(("p1", "move", "invalid_params"), out2._warn_windows)
+
+        # (c) Two unauthorized connections alternating on the same (actor, action) aggregate independently
+        out3 = OutPipeline(warn_window_ms=1000, max_warn_windows=4)
+        out3.record_warn("bad_1", "p1", "move", "actor_unauthorized", 1000)
+        out3.record_warn("bad_2", "p1", "move", "actor_unauthorized", 1050)
+        out3.record_warn("bad_1", "p1", "move", "actor_unauthorized", 1100)
+        out3.record_warn("bad_2", "p1", "move", "actor_unauthorized", 1150)
+        # Before window expires, nothing should have been flushed by thrashing
+        self.assertEqual(out3.flush(now_ms=1500), [])
+        flushed_c = out3.flush(now_ms=2500)
+        self.assertEqual(
+            sorted((r.conn_id, r.message["count"]) for r in flushed_c),
+            [("bad_1", 2), ("bad_2", 2)],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
