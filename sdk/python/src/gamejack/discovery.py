@@ -131,10 +131,12 @@ def register_instance(
     resolved_pid = int(pid if pid is not None else os.getpid())
     resolved_started = int(started_at_ms if started_at_ms is not None else time.time() * 1000)
 
+    from .agent_backend import PROTOCOL_VERSION
+
     record: dict[str, Any] = {
         "schema_version": 1,
         "instance_id": session_id,
-        "protocol_version": "2",
+        "protocol_version": PROTOCOL_VERSION,
         "game_id": resolved_game_id,
         "game_name": game_name,
         "game_version": game_version,

@@ -20,6 +20,7 @@ from gamejack import (  # noqa: E402
     AgentBackend,
     GameJackInHost,
     GameJackClient,
+    PROTOCOL_VERSION,
     list_live_instances,
     register_instance,
 )
@@ -57,6 +58,7 @@ class TestDiscoveryAndGoals(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(live), 1)
                 rec = live[0]
                 self.assertEqual(rec["session_id"], backend.session_id)
+                self.assertEqual(rec["protocol_version"], PROTOCOL_VERSION)
                 self.assertEqual(rec["game_id"], "discovery-demo")
                 self.assertEqual(rec["game_name"], "Discovery Demo")
                 self.assertEqual(rec["game_version"], "0.2.0")
