@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 
 import websockets
 
-from .agent_backend import PROTOCOL_VERSION
+from .agent_backend import PROTOCOL_VERSION, loads_strict
 
 _UNSET: Any = object()
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "::ffff:127.0.0.1"})
@@ -54,7 +54,10 @@ def validate_handoff_target(
     - Forbids remote (non-loopback) servers from redirecting to cleartext `ws://`, loopback,
       private/link-local/CGNAT/unspecified/non-global IPs (including after DNS resolution).
     - Fails closed if DNS resolution fails for a remote target when `resolve_dns=True`.
-    - Enforces optional `allowed_hosts` whitelist for cross-host jumps.
+    - Enforces optional `allowed_hosts` whitelist for cross-host jumps; callers accepting
+      handoffs from untrusted remote servers should pass `allowed_hosts` explicitly.
+    - Note: standard WebSocket dialing performs a second DNS lookup after validation, so
+      deployments exposed to hostile DNS should combine `allowed_hosts` with pinned egress.
     """
     parsed_target = urlparse(target_uri)
     if parsed_target.scheme not in ("ws", "wss") or not parsed_target.hostname:
@@ -186,7 +189,7 @@ class GameJackClient:
                 join_msg["extensions"] = ext_list
 
         await self._ws.send(json.dumps(join_msg, ensure_ascii=False))
-        reply = json.loads(await asyncio.wait_for(self._ws.recv(), timeout=timeout))
+        reply = loads_strict(await asyncio.wait_for(self._ws.recv(), timeout=timeout))
         if reply.get("type") == "joined":
             self.session_id = reply.get("session_id")
             self.role = str(reply.get("role") or "actor")
@@ -201,6 +204,8 @@ class GameJackClient:
                     self.actor_action_defs[aname] = copy.deepcopy(a["action_defs"])
                 else:
                     self.actor_action_defs[aname] = copy.deepcopy(self.action_defs)
+            if len(self.actors) == 1:
+                self.action_defs = copy.deepcopy(self.actor_action_defs[self.actors[0]["actor"]])
             self.capabilities = dict(reply.get("capabilities", {}))
             self.limits = dict(reply.get("limits", {}))
             self.tokens = {a["actor"]: a["token"] for a in self.actors}
@@ -250,7 +255,7 @@ class GameJackClient:
             if remaining <= 0:
                 raise asyncio.TimeoutError("Timed out waiting for message")
             raw = await asyncio.wait_for(self._ws.recv(), timeout=remaining)
-            msg = json.loads(raw)
+            msg = loads_strict(raw)
             mtype = msg.get("type")
             if mtype == "frame":
                 actor = msg.get("actor")
@@ -424,11 +429,15 @@ class GameJackClient:
             if rec_at is not None and (time.monotonic() - rec_at) * 1000.0 >= expires_ms:
                 raise TimeoutError(f"Handoff ticket expired after {expires_ms} ms")
 
-        validate_handoff_target(
-            self.uri,
-            target_uri,
-            allowed_hosts=allowed_hosts,
-            resolve_dns=resolve_dns,
+        await asyncio.wait_for(
+            asyncio.to_thread(
+                validate_handoff_target,
+                self.uri,
+                target_uri,
+                allowed_hosts=allowed_hosts,
+                resolve_dns=resolve_dns,
+            ),
+            timeout=timeout,
         )
 
         now = time.monotonic()

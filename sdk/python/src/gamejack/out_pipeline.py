@@ -171,7 +171,7 @@ class OutPipeline:
             if bucket.pending_frame is not None:
                 bucket.pending_frame.conn_id = conn_id
         for key, win in self._warn_windows.items():
-            if key[0] == actor:
+            if key[0] == actor and key[2] != "actor_unauthorized":
                 win.conn_id = conn_id
 
     def enqueue_ack(self, conn_id: str | None, msg: dict[str, Any]) -> None:
@@ -305,7 +305,9 @@ class OutPipeline:
         key = (actor, action, code)
         win = self._warn_windows.get(key)
         if win is not None:
-            if now_ms >= win.start_ms + self._warn_window_ms:
+            if now_ms >= win.start_ms + self._warn_window_ms or (
+                code == "actor_unauthorized" and win.conn_id != conn_id
+            ):
                 self._flush_warn_key(key, win)
                 self._warn_windows.pop(key, None)
                 self._warn_windows[key] = _WarnWindow(

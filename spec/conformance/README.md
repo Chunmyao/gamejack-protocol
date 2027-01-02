@@ -73,3 +73,6 @@
 | `invalid/025-actions-updated-replace-with-remove.json` | `actions_updated` 中 `replace: true` 与 `remove` 混传，规范第 11.8 节 |
 | `invalid/026-handoff-invalid-uri.json` | `handoff.target_uri` 非 `ws://`/`wss://` 地址，规范第 11.9 节 |
 | `invalid/027-join-auth-missing-credential.json` | `join.auth` 缺少 `credential`，规范第 11.6 节 |
+| `invalid/028-joined-reserved-actor-name.json` | `joined.actors[].actor` 使用保留名 `spectator`，规范第 10.1 节 |
+| `invalid/029-spectator-view-delayed-zero.json` | `spectator_view` 中 `release_policy: "delayed"` 时 `delay_ms` 为 0，规范第 11.7.2 节 |
+| `invalid/030-actions-updated-empty-upsert.json` | `actions_updated.upsert` 为空对象，规范第 11.8 节 |

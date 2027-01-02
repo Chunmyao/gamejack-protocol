@@ -36,8 +36,10 @@ from gamejack import (
     AuthResult,
     GameJackClient,
     GameJackInHost,
+    OutPipeline,
     probe_protocol_version,
     validate_frame,
+    validate_params_value,
     validate_handoff_target,
     validate_omniscient_state,
     validate_player_state,
@@ -979,6 +981,212 @@ class KernelAxAuditRegressionTests(unittest.IsolatedAsyncioTestCase):
                         )
             finally:
                 await backend.stop()
+
+
+class ProtocolUpgradeAuditRegressionTests(unittest.IsolatedAsyncioTestCase):
+    def test_goal_cancel_pending_goal_and_in_flight_duplicate_req_id(self) -> None:
+        clock = _FakeClock(1000)
+        host = GameJackInHost(clock_ms=clock)
+        host.register_actions(
+            {
+                "dig": {
+                    "kind": "goal",
+                    "description": "dig goal",
+                    "params": {"type": "object", "properties": {}},
+                }
+            }
+        )
+        host.declare_actors([ActorSpec("p1")])
+        host.set_exposed("p1", "play", ["dig"])
+        host.attach_connection("c1", ["p1"])
+        host.tick(16)
+
+        # Start g1 with req_id r_start (remains in pending_goals until emit_ack)
+        host.submit_network_message(
+            "c1", {"type": "goal.start", "id": "r_start", "goal_id": "g1", "action": "dig", "params": {}}
+        )
+        host.tick(16)
+        self.assertEqual(len(host.poll_goal_starts("p1")), 1)
+
+        # P1-2: resending same req_id with a DIFFERENT goal_id while in-flight is ignored (no leak)
+        host.submit_network_message(
+            "c1", {"type": "goal.start", "id": "r_start", "goal_id": "g_leak", "action": "dig", "params": {}}
+        )
+        host.tick(16)
+        self.assertEqual(host.poll_goal_starts("p1"), [])
+        self.assertIsNone(host.get_goal("p1", "g_leak"))
+
+        # P1-1: cancelling g1 while still pending MUST be forwarded, NOT answered with premature noop
+        host.submit_network_message("c1", {"type": "goal.cancel", "id": "r_cancel", "goal_id": "g1"})
+        host.tick(16)
+        cancels = host.poll_goal_cancels("p1")
+        self.assertEqual(len(cancels), 1)
+        self.assertEqual(cancels[0].goal_id, "g1")
+        self.assertEqual(host.drain_outbound(), [])
+
+        # If game rejects g1 start, then acks the cancel with noop, noop is NOT cached in dedup
+        host.emit_ack("p1", "r_start", ok=False, code="blocked")
+        host.emit_ack("p1", "r_cancel", ok=True, code="noop")
+        msgs = [_validate(r.message) for r in host.drain_outbound()]
+        self.assertEqual(msgs[0]["code"], "blocked")
+        self.assertEqual(msgs[1]["code"], "noop")
+        self.assertNotIn("goal_status", msgs[1])
+
+        # Reusing r_cancel after a noop does NOT replay a cached noop; starts g2 & cancels it cleanly
+        host.submit_network_message(
+            "c1", {"type": "goal.start", "id": "r_s2", "goal_id": "g2", "action": "dig", "params": {}}
+        )
+        host.tick(16)
+        host.poll_goal_starts("p1")
+        host.submit_network_message("c1", {"type": "goal.cancel", "id": "r_cancel", "goal_id": "g2"})
+        host.tick(16)
+        cancels2 = host.poll_goal_cancels("p1")
+        self.assertEqual(len(cancels2), 1)
+        self.assertEqual(cancels2[0].goal_id, "g2")
+        host.emit_ack("p1", "r_s2", ok=True)
+        host.complete_goal("p1", "g2", "cancelled", reason="player_cancelled")
+        host.emit_ack("p1", "r_cancel", ok=True)
+        out2 = [_validate(r.message) for r in host.drain_outbound()]
+        cancel_ack = next(m for m in out2 if m["type"] == "ack" and m["id"] == "r_cancel")
+        self.assertTrue(cancel_ack["ok"])
+        self.assertEqual(cancel_ack["goal_status"], "cancelled")
+        self.assertEqual(cancel_ack["reason"], "player_cancelled")
+
+    def test_kick_actor_same_tick_reconnect_race_guarded(self) -> None:
+        clock = _FakeClock(1000)
+        host = GameJackInHost(clock_ms=clock)
+        host.register_actions(_street_actions())
+        host.declare_actors([ActorSpec("p1")])
+        host.attach_connection("c1", ["p1"])
+        host.tick(16)
+        host.detach_connection("c1", reason="dropped")
+        host.tick(16)
+        host.poll_actor_events()
+
+        # Reconnect is enqueued BEFORE kick_actor in the same tick; tick drains FIFO so p1 is connected when kick runs
+        host.attach_connection("c2", ["p1"], reconnected=True)
+        host.kick_actor("p1", reason="idle_timeout")
+        host.tick(16)
+        self.assertFalse(host.is_actor_retired("p1"))
+        events = host.poll_actor_events()
+        self.assertEqual([e.type for e in events], ["reconnected"])
+
+    async def test_k5_unauthorized_signal_and_thought_warn_aggregation_and_isolation(self) -> None:
+        clock = _FakeClock(1000)
+        host = GameJackInHost(clock_ms=clock, allow_thoughts=True, warn_window_ms=1000)
+        host.register_actions(_street_actions())
+        host.declare_actors([ActorSpec("p1")])
+        host.set_exposed("p1", "lobby", ["street.chat"])
+
+        # OutPipeline isolates actor_unauthorized warn windows across conn_ids & skips rebind
+        out = OutPipeline(warn_window_ms=1000)
+        out.record_warn("old_c", "p1", "street.chat", "actor_unauthorized", 1000)
+        out.rebind_actor_conn("p1", "new_owner")
+        out.record_warn("other_bad", "p1", "street.chat", "actor_unauthorized", 1100)
+        flushed = out.flush(now_ms=2500)
+        self.assertEqual([(r.conn_id, r.message["count"]) for r in flushed], [("old_c", 1), ("other_bad", 1)])
+
+        backend = AgentBackend(host, game_name="warn-agg-demo", port=0, loopback_auth_delay_ms=0, register_instance=False)
+        port = await backend.start()
+        uri = f"ws://127.0.0.1:{port}"
+        try:
+            async with GameJackClient(uri) as c1, GameJackClient(uri) as c2:
+                j1 = _validate(await c1.connect())
+                tok = j1["actors"][0]["token"]
+                await c2.connect(token=tok)
+                # c1 spams 3 unauthorized signals + 2 unauthorized thoughts before warn window closes
+                for _ in range(3):
+                    await c1.signal("move", [1.0, 0.0], ttl_ms=100, actor="p1")
+                for _ in range(2):
+                    await c1.thought("stale thought", actor="p1")
+                await asyncio.sleep(0.05)
+                host.tick(16)
+                await backend.flush_outbound(force_warns=True)
+                w1 = _validate(await c1.recv())
+                w2 = _validate(await c1.recv())
+                by_action = {w["action"]: w for w in (w1, w2)}
+                self.assertEqual(by_action["move"]["code"], "actor_unauthorized")
+                self.assertEqual(by_action["move"]["count"], 3)
+                self.assertEqual(by_action["$thought"]["code"], "actor_unauthorized")
+                self.assertEqual(by_action["$thought"]["count"], 2)
+        finally:
+            await backend.stop()
+
+    def test_delayed_omniscient_thought_flood_preserves_frames(self) -> None:
+        clock = _FakeClock(1000)
+        host = GameJackInHost(
+            clock_ms=clock,
+            allow_thoughts=True,
+            max_omniscient_queue=10,
+            omniscient_release_policy="delayed",
+            omniscient_delay_ms=2000,
+        )
+        host.register_actions(_street_actions())
+        host.declare_actors([ActorSpec("p1")])
+        host.set_exposed("p1", "lobby", ["street.chat"])
+        host.attach_connection("c1", ["p1"])
+        host.attach_omniscient_spectator("god")
+        host.tick(16)
+
+        host.emit_omniscient_frame({"hand": "ace_spades"}, exposed_name="lobby")
+        for i in range(60):
+            host.submit_network_message("c1", {"type": "thought", "text": f"t{i}"})
+        host.tick(16)
+
+        # Advance past delay: frame MUST survive the thought flood and arrive before thoughts
+        clock.advance(2000)
+        host.tick(16)
+        flushed = [_validate(r.message) for r in host.drain_outbound() if r.conn_id == "god"]
+        self.assertEqual(flushed[0]["type"], "frame")
+        self.assertEqual(flushed[0]["actor"], "spectator_omniscient")
+        self.assertEqual(flushed[0]["state"], {"hand": "ace_spades"})
+        thoughts = [m for m in flushed if m["type"] == "thought_event"]
+        self.assertEqual(len(thoughts), 10)
+        self.assertEqual(thoughts[-1]["text"], "t59")
+
+    async def test_client_reconnect_syncs_action_defs_params_big_int_and_bool_default(self) -> None:
+        # P2-8: state signal with omitted value_type and default=True MUST be rejected
+        host = GameJackInHost()
+        with self.assertRaises(ValueError):
+            host.register_actions(
+                {"bad_hold": {"kind": "signal", "mode": "state", "default": True, "description": "bad"}}
+            )
+
+        # P2-8: exact integer comparison beyond 2**53
+        big_a = 2**53
+        big_b = 2**53 + 1
+        self.assertFalse(validate_params_value({"const": big_a}, big_b)[0])
+        self.assertFalse(validate_params_value({"enum": [big_a]}, big_b)[0])
+        self.assertFalse(validate_params_value({"type": "integer", "minimum": big_b}, big_a)[0])
+        self.assertTrue(validate_params_value({"const": 1.0}, 1)[0])
+
+        # P2-7: single-actor reconnect syncs client.action_defs from joined.actors[0].action_defs
+        host.register_actions(_street_actions())
+        host.declare_actors([ActorSpec("p1")])
+        host.set_exposed("p1", "lobby", ["street.chat"])
+        backend = AgentBackend(host, game_name="dyn-sync-demo", port=0, loopback_auth_delay_ms=0, register_instance=False)
+        port = await backend.start()
+        uri = f"ws://127.0.0.1:{port}"
+        try:
+            async with GameJackClient(uri) as c1:
+                j1 = _validate(await c1.connect())
+                tok = j1["actors"][0]["token"]
+                host.update_actor_actions(
+                    "p1",
+                    upsert={
+                        "cart.ping": {
+                            "kind": "act",
+                            "description": "ping",
+                            "params": {"type": "object", "properties": {}},
+                        }
+                    },
+                )
+            async with GameJackClient(uri) as c2:
+                _validate(await c2.connect(token=tok))
+                self.assertIn("cart.ping", c2.action_defs)
+                self.assertIn("cart.ping", c2.get_action_defs("p1"))
+        finally:
+            await backend.stop()
 
 
 if __name__ == "__main__":

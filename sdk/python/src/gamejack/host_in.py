@@ -134,7 +134,7 @@ def _parse_action_def(name: str, raw: dict[str, Any]) -> ActionDef:
     if mode == "state":
         if not has_default and value_type is None:
             raise ValueError(f"action_defs[{name!r}] (state signal) must define 'default' or 'value_type'")
-        if value_type == "bool" and has_default and default_val is not False:
+        if has_default and (value_type == "bool" or isinstance(default_val, bool)) and default_val is not False:
             raise ValueError(f"action_defs[{name!r}] (bool hold signal) default must be False")
         if has_default:
             probe = ActionDef(
@@ -268,7 +268,8 @@ class GameJackInHost:
         self._omniscient_seq: int = 0
         self._last_released_omniscient_frame: dict[str, Any] | None = None
         self._omniscient_unlocked: bool = omniscient_release_policy != "post_match"
-        self._omniscient_queue: deque[tuple[int, str, dict[str, Any]]] = deque(maxlen=max_omniscient_queue)
+        self._omniscient_frame_queue: deque[tuple[int, dict[str, Any]]] = deque(maxlen=max_omniscient_queue)
+        self._omniscient_thought_queue: deque[tuple[int, dict[str, Any]]] = deque(maxlen=max_omniscient_queue)
         self._post_match_omniscient_frame: dict[str, Any] | None = None
         self._post_match_thoughts: deque[dict[str, Any]] = deque(maxlen=max_post_match_thoughts)
         self._lock = threading.RLock()
@@ -884,8 +885,12 @@ class GameJackInHost:
                     slot.pending_goals.pop(inflight.goal_id, None)
                     slot.active_goals.pop(inflight.goal_id, None)
             elif inflight is not None and inflight.kind == "goal.cancel":
-                if ok and inflight.goal_id is not None:
-                    goal = slot.active_goals.get(inflight.goal_id) or slot.finished_goals.get(inflight.goal_id)
+                if ok and code != "noop" and inflight.goal_id is not None:
+                    goal = (
+                        slot.active_goals.get(inflight.goal_id)
+                        or slot.finished_goals.get(inflight.goal_id)
+                        or slot.pending_goals.get(inflight.goal_id)
+                    )
                     if goal is not None:
                         ack["goal_id"] = goal.goal_id
                         ack["goal_status"] = goal.status
@@ -917,11 +922,13 @@ class GameJackInHost:
                 if not isinstance(pp, str) or not pp:
                     raise ValueError("ack with code='invalid_params' requires non-empty string 'param_path'")
 
-            # Spec 7.7: executed requests (including business failures) are cached in dedup
-            now = self._clock_ms()
-            slot.dedup[req_id] = (now, copy.deepcopy(ack))
-            slot.dedup.move_to_end(req_id)
-            self._evict_dedup(slot, now)
+            # Spec 7.5 & 7.7: executed requests (including business failures) are cached in dedup,
+            # except `noop` which MUST NOT be cached.
+            if not (ok and ack.get("code") == "noop"):
+                now = self._clock_ms()
+                slot.dedup[req_id] = (now, copy.deepcopy(ack))
+                slot.dedup.move_to_end(req_id)
+                self._evict_dedup(slot, now)
             self._emit(conn_id, ack)
 
     def complete_goal(
@@ -1124,7 +1131,7 @@ class GameJackInHost:
                     self._out.enqueue_omniscient_frame(cid, copy.deepcopy(frame))
             elif self._omniscient_release_policy == "delayed":
                 release_at = self._clock_ms() + self._omniscient_delay_ms
-                self._omniscient_queue.append((release_at, "frame", frame))
+                self._omniscient_frame_queue.append((release_at, frame))
             else:  # post_match
                 if self._omniscient_unlocked:
                     self._last_released_omniscient_frame = frame
@@ -1156,7 +1163,7 @@ class GameJackInHost:
             for cid in list(self._omniscient_conns):
                 self._out.enqueue_thought_event(cid, copy.deepcopy(ev))
         elif self._omniscient_release_policy == "delayed":
-            self._omniscient_queue.append((now + self._omniscient_delay_ms, "thought", ev))
+            self._omniscient_thought_queue.append((now + self._omniscient_delay_ms, ev))
         else:  # post_match
             if self._omniscient_unlocked:
                 for cid in list(self._omniscient_conns):
@@ -1165,15 +1172,16 @@ class GameJackInHost:
                 self._post_match_thoughts.append(ev)
 
     def _flush_omniscient_delay_queue(self, now: int) -> None:
-        while self._omniscient_queue and self._omniscient_queue[0][0] <= now:
-            _, kind, msg = self._omniscient_queue.popleft()
-            if kind == "frame":
-                self._last_released_omniscient_frame = msg
-                for cid in list(self._omniscient_conns):
-                    self._out.enqueue_omniscient_frame(cid, copy.deepcopy(msg))
-            elif kind == "thought":
-                for cid in list(self._omniscient_conns):
-                    self._out.enqueue_thought_event(cid, copy.deepcopy(msg))
+        # Flush matured frames before thoughts so thoughts cannot evict or overtake frames.
+        while self._omniscient_frame_queue and self._omniscient_frame_queue[0][0] <= now:
+            _, msg = self._omniscient_frame_queue.popleft()
+            self._last_released_omniscient_frame = msg
+            for cid in list(self._omniscient_conns):
+                self._out.enqueue_omniscient_frame(cid, copy.deepcopy(msg))
+        while self._omniscient_thought_queue and self._omniscient_thought_queue[0][0] <= now:
+            _, msg = self._omniscient_thought_queue.popleft()
+            for cid in list(self._omniscient_conns):
+                self._out.enqueue_thought_event(cid, copy.deepcopy(msg))
 
     # ── Handoff extension (`handoff`, Make-Before-Break) ──────────────────
 
@@ -1342,7 +1350,7 @@ class GameJackInHost:
 
     def _apply_kick_actor(self, actor: str, reason: str) -> None:
         slot = self._slots.get(actor)
-        if slot is None:
+        if slot is None or slot.network_conn_id is not None:
             return
         conn_id = slot.network_conn_id
         slot.network_conn_id = None
@@ -1403,6 +1411,18 @@ class GameJackInHost:
         if len(bound) == 0:
             return None, None, "actor_unauthorized"
         return None, None, "malformed"  # Multi-actor connection must specify `actor`
+
+    def record_external_warn(
+        self,
+        conn_id: str,
+        actor: str,
+        action: str,
+        code: str,
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        """Record an aggregated warn from an external backend layer (e.g., K5 auth rejection)."""
+        with self._lock:
+            self._out.record_warn(conn_id, actor, action, code, self._clock_ms(), extra)
 
     def _record_warn(
         self,
@@ -1743,6 +1763,8 @@ class GameJackInHost:
         if cached is not None:
             self._emit(conn_id, copy.deepcopy(cached))
             return
+        if req_id in slot.in_flight:
+            return
 
         action = msg.get("action")
         if not isinstance(action, str) or not action:
@@ -1845,6 +1867,16 @@ class GameJackInHost:
             )
             slot.pending_goal_cancels.append(
                 GoalCancelCommand(req_id=req_id, goal_id=goal_id, action=active.action)
+            )
+            return
+
+        pending = slot.pending_goals.get(goal_id)
+        if pending is not None:
+            slot.in_flight[req_id] = _InFlightRequest(
+                req_id=req_id, conn_id=conn_id, kind="goal.cancel", goal_id=goal_id
+            )
+            slot.pending_goal_cancels.append(
+                GoalCancelCommand(req_id=req_id, goal_id=goal_id, action=pending.action)
             )
             return
 

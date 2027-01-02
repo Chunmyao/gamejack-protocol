@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import importlib.resources
 import json
 import re
@@ -216,7 +217,13 @@ async def _recv_matching(
         msg = await client.recv(timeout=remaining)
         mtype = msg.get("type")
         if mtype == "frame":
-            validate_frame(msg, action_defs=action_defs, label="pushed frame")
+            frame_actor = msg.get("actor")
+            effective_defs = (
+                client.get_action_defs(frame_actor)
+                if (isinstance(frame_actor, str) and frame_actor in client.actor_action_defs)
+                else action_defs
+            )
+            validate_frame(msg, action_defs=effective_defs, label="pushed frame")
             if expected_actor is None or msg.get("actor") == expected_actor:
                 last_frame = msg
         elif mtype in ("ack", "error", "warn", "goal_event", "actions_updated", "handoff", "thought_event"):
@@ -297,11 +304,10 @@ async def run_conformance(
         _validate_schema(joined, "joined")
         assert joined.get("type") == "joined", f"Expected joined, got {joined}"
         assert len(joined["actors"]) == actors, f"Expected {actors} actors, got {len(joined['actors'])}"
-        action_defs = joined["action_defs"]
-        assert isinstance(action_defs, dict) and len(action_defs) > 0, "action_defs must be non-empty"
-
         primary = joined["actors"][0]
         primary_actor = str(primary["actor"])
+        action_defs = copy.deepcopy(primary.get("action_defs") or joined["action_defs"])
+        assert isinstance(action_defs, dict) and len(action_defs) > 0, "action_defs must be non-empty"
         saved_token = str(primary["token"])
         assert _TOKEN_RE.match(saved_token), f"Invalid token format: {saved_token!r}"
         game_info = dict(joined["game"])
@@ -445,6 +451,7 @@ async def run_conformance(
         re_actor = rejoined["actors"][0]
         assert re_actor["actor"] == primary_actor, "Reconnect changed actor slot"
         assert re_actor["token"] == saved_token, "Reconnect unexpectedly rotated token"
+        action_defs = copy.deepcopy(re_actor.get("action_defs") or rejoined["action_defs"])
         await client.sync(actor=primary_actor)
         cur_frame, _ = await _recv_matching(
             client,

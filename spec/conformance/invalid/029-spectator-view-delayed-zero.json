@@ -1,0 +1,16 @@
+{
+  "type": "joined",
+  "v": "1",
+  "role": "spectator",
+  "spectator_view": {
+    "mode": "omniscient",
+    "release_policy": "delayed",
+    "delay_ms": 0
+  },
+  "session_id": "ses_bad_delay",
+  "game": { "name": "demo", "version": "1.0.0" },
+  "actors": [],
+  "action_defs": {},
+  "capabilities": { "spectator": true, "spectator_omniscient": true },
+  "limits": { "max_message_size": 1048576, "max_actors_per_join": 8, "max_spectators": 4 }
+}

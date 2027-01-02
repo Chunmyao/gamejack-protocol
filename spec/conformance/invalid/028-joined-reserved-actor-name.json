@@ -1,0 +1,19 @@
+{
+  "type": "joined",
+  "v": "1",
+  "session_id": "ses_reserved_actor",
+  "game": { "name": "demo", "version": "1.0.0" },
+  "actors": [
+    {
+      "actor": "spectator",
+      "current_seq": 0,
+      "token": "tok_00112233445566778899aabbccddeeff",
+      "exposed": { "name": "waiting", "actions": [] },
+      "goals": [],
+      "finished_goals": []
+    }
+  ],
+  "action_defs": {},
+  "capabilities": { "copilot": false },
+  "limits": { "max_message_size": 1048576, "max_actors_per_join": 8 }
+}

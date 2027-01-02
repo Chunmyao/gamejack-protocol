@@ -47,7 +47,9 @@ gamejack-protocol/
 │   ├── test_out.py                 # Out 管线与震动旁路测试
 │   ├── test_session.py             # 真实 WS 握手、重连、Origin 与模式测试
 │   ├── test_discovery.py           # 自动发现与客户端 goal 线格式测试
-│   └── test_check.py               # 黑盒检查器与 `gj` CLI 测试
+│   ├── test_check.py               # 黑盒检查器与 `gj` CLI 测试
+│   ├── test_spectator.py           # 只读 spectator 扩展测试
+│   └── test_extensions.py          # auth、thought、全知观战、dynamic_actions、handoff 与审计回归测试
 ├── examples/
 │   └── 2048/                       # 完整样板（gui / headless / watch / assist）
 │       ├── board_2048.py           # 符合 AX 规范的 2048 引擎与 GameSettings
@@ -68,7 +70,7 @@ gamejack-protocol/
 python -m pip install -e "./sdk/python[dev]"
 
 # 运行全套一致性测试
-python -m unittest conformance/test_schema.py conformance/test_in.py conformance/test_out.py conformance/test_session.py conformance/test_discovery.py conformance/test_check.py -v
+python -m unittest discover -s conformance -v
 
 # 运行 2048 引擎与独立 AI 控制台自检
 python examples/2048/board_2048.py

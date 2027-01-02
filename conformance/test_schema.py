@@ -1,4 +1,4 @@
-"""Official schema conformance test across all 46 fixtures in spec/conformance/."""
+"""Official schema conformance test across all 63 fixtures in spec/conformance/."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ class TestOfficialSchemaFixtures(unittest.TestCase):
     def test_all_invalid_fixtures_fail_schema(self) -> None:
         invalid_dir = CONFORMANCE_DIR / "invalid"
         files = sorted(invalid_dir.glob("*.json"))
-        self.assertGreaterEqual(len(files), 27, "Expected at least 27 invalid fixtures")
+        self.assertGreaterEqual(len(files), 30, "Expected at least 30 invalid fixtures")
         for path in files:
             with self.subTest(fixture=path.name):
                 data = json.loads(path.read_text(encoding="utf-8"))

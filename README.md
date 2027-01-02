@@ -47,7 +47,9 @@ gamejack-protocol/
 │   ├── test_out.py                 # Out pipeline & haptic bypass tests
 │   ├── test_session.py             # Live WS handshake, reconnect, origin & modes tests
 │   ├── test_discovery.py           # Auto-discovery & client goal wire-shape tests
-│   └── test_check.py               # Black-box checker & `gj` CLI tests
+│   ├── test_check.py               # Black-box checker & `gj` CLI tests
+│   ├── test_spectator.py           # Read-only spectator extension tests
+│   └── test_extensions.py          # Auth, thought, omniscient, dynamic_actions, handoff & audit regression tests
 ├── examples/
 │   └── 2048/                       # Complete reference game (gui/headless/watch/assist)
 │       ├── board_2048.py           # AX-compliant 2048 engine & GameSettings
@@ -68,7 +70,7 @@ gamejack-protocol/
 python -m pip install -e "./sdk/python[dev]"
 
 # Run conformance suite
-python -m unittest conformance/test_schema.py conformance/test_in.py conformance/test_out.py conformance/test_session.py conformance/test_discovery.py conformance/test_check.py -v
+python -m unittest discover -s conformance -v
 
 # Run 2048 engine & standalone AI console self-tests
 python examples/2048/board_2048.py

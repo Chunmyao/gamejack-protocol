@@ -830,27 +830,23 @@ class AgentBackend:
                         },
                     )
                 elif mtype == "signal" and unauthorized_actor is not None and isinstance(msg.get("action"), str) and msg["action"]:
-                    await self._send_json(
-                        conn.ws,
-                        {
-                            "type": "warn",
-                            "actor": unauthorized_actor,
-                            "action": msg["action"],
-                            "code": "actor_unauthorized",
-                            "count": 1,
-                        },
+                    self.host.record_external_warn(
+                        conn.conn_id,
+                        unauthorized_actor,
+                        msg["action"],
+                        "actor_unauthorized",
                     )
+                    if self._on_message_enqueued is not None:
+                        self._on_message_enqueued()
                 elif mtype == "thought" and unauthorized_actor is not None:
-                    await self._send_json(
-                        conn.ws,
-                        {
-                            "type": "warn",
-                            "actor": unauthorized_actor,
-                            "action": "$thought",
-                            "code": "actor_unauthorized",
-                            "count": 1,
-                        },
+                    self.host.record_external_warn(
+                        conn.conn_id,
+                        unauthorized_actor,
+                        "$thought",
+                        "actor_unauthorized",
                     )
+                    if self._on_message_enqueued is not None:
+                        self._on_message_enqueued()
                 else:
                     await self._send_json(conn.ws, {"type": "error", "code": "actor_unauthorized"})
                 return True

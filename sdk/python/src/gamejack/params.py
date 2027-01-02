@@ -57,7 +57,7 @@ def _json_equal(a: Any, b: Any) -> bool:
     if isinstance(a, bool) or isinstance(b, bool):
         return type(a) is type(b) and a == b
     if _is_number(a) and _is_number(b):
-        return float(a) == float(b)
+        return a == b
     if type(a) is not type(b):
         return False
     if isinstance(a, list):
@@ -193,14 +193,13 @@ def validate_params_value(
             return False, path, f"must match pattern {schema['pattern']!r}"
 
     if _is_number(value):
-        num = float(value)
-        if "minimum" in schema and num < schema["minimum"]:
+        if "minimum" in schema and value < schema["minimum"]:
             return False, path, f"must be >= {schema['minimum']}"
-        if "maximum" in schema and num > schema["maximum"]:
+        if "maximum" in schema and value > schema["maximum"]:
             return False, path, f"must be <= {schema['maximum']}"
-        if "exclusiveMinimum" in schema and num <= schema["exclusiveMinimum"]:
+        if "exclusiveMinimum" in schema and value <= schema["exclusiveMinimum"]:
             return False, path, f"must be > {schema['exclusiveMinimum']}"
-        if "exclusiveMaximum" in schema and num >= schema["exclusiveMaximum"]:
+        if "exclusiveMaximum" in schema and value >= schema["exclusiveMaximum"]:
             return False, path, f"must be < {schema['exclusiveMaximum']}"
 
     if isinstance(value, list):

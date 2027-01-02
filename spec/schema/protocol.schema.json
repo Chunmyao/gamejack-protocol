@@ -160,6 +160,33 @@
           "if": {
             "properties": {
               "kind": {
+                "const": "signal"
+              },
+              "mode": {
+                "const": "state"
+              },
+              "default": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "kind",
+              "mode",
+              "default"
+            ]
+          },
+          "then": {
+            "properties": {
+              "default": {
+                "const": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
                 "enum": [
                   "act",
                   "goal"
@@ -181,160 +208,7 @@
     "action_defs": {
       "type": "object",
       "additionalProperties": {
-        "type": "object",
-        "required": [
-          "kind",
-          "description"
-        ],
-        "properties": {
-          "kind": {
-            "enum": [
-              "act",
-              "signal",
-              "goal"
-            ]
-          },
-          "description": {
-            "type": "string",
-            "minLength": 1
-          },
-          "params": {
-            "type": "object",
-            "required": [
-              "type"
-            ],
-            "properties": {
-              "type": {
-                "const": "object"
-              }
-            },
-            "additionalProperties": true
-          },
-          "destructive": {
-            "type": "boolean"
-          },
-          "mode": {
-            "enum": [
-              "state",
-              "delta"
-            ]
-          },
-          "default": {},
-          "max_ttl_ms": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "strict_seq": {
-            "type": "boolean"
-          },
-          "value_type": {
-            "enum": [
-              "number",
-              "bool",
-              "vec2",
-              "vec3"
-            ]
-          }
-        },
-        "additionalProperties": true,
-        "allOf": [
-          {
-            "if": {
-              "properties": {
-                "kind": {
-                  "const": "signal"
-                }
-              },
-              "required": [
-                "kind"
-              ]
-            },
-            "then": {
-              "required": [
-                "mode"
-              ],
-              "not": {
-                "required": [
-                  "params"
-                ]
-              }
-            }
-          },
-          {
-            "if": {
-              "properties": {
-                "mode": {
-                  "const": "state"
-                }
-              },
-              "required": [
-                "mode"
-              ]
-            },
-            "then": {
-              "anyOf": [
-                {
-                  "required": [
-                    "default"
-                  ]
-                },
-                {
-                  "required": [
-                    "value_type"
-                  ]
-                }
-              ]
-            }
-          },
-          {
-            "if": {
-              "properties": {
-                "kind": {
-                  "const": "signal"
-                },
-                "mode": {
-                  "const": "state"
-                },
-                "value_type": {
-                  "const": "bool"
-                }
-              },
-              "required": [
-                "kind",
-                "mode",
-                "value_type",
-                "default"
-              ]
-            },
-            "then": {
-              "properties": {
-                "default": {
-                  "const": false
-                }
-              }
-            }
-          },
-          {
-            "if": {
-              "properties": {
-                "kind": {
-                  "enum": [
-                    "act",
-                    "goal"
-                  ]
-                }
-              },
-              "required": [
-                "kind"
-              ]
-            },
-            "then": {
-              "required": [
-                "params"
-              ]
-            }
-          }
-        ]
+        "$ref": "#/$defs/action_def"
       }
     },
     "exposed": {
@@ -445,7 +319,47 @@
           "minimum": 0
         }
       },
-      "additionalProperties": true
+      "additionalProperties": true,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "release_policy": {
+                "const": "delayed"
+              }
+            },
+            "required": [
+              "release_policy"
+            ]
+          },
+          "then": {
+            "properties": {
+              "delay_ms": {
+                "minimum": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "release_policy": {
+                "const": "live"
+              }
+            },
+            "required": [
+              "release_policy"
+            ]
+          },
+          "then": {
+            "properties": {
+              "delay_ms": {
+                "const": 0
+              }
+            }
+          }
+        }
+      ]
     }
   },
   "oneOf": [
@@ -636,7 +550,13 @@
             "properties": {
               "actor": {
                 "type": "string",
-                "minLength": 1
+                "minLength": 1,
+                "not": {
+                  "enum": [
+                    "spectator",
+                    "spectator_omniscient"
+                  ]
+                }
               },
               "token": {
                 "type": "string",
@@ -1409,7 +1329,14 @@
           "minimum": 0
         },
         "upsert": {
-          "$ref": "#/$defs/action_defs"
+          "allOf": [
+            {
+              "$ref": "#/$defs/action_defs"
+            },
+            {
+              "minProperties": 1
+            }
+          ]
         },
         "remove": {
           "type": "array",
@@ -1417,6 +1344,7 @@
             "type": "string",
             "minLength": 1
           },
+          "minItems": 1,
           "uniqueItems": true
         },
         "replace": {

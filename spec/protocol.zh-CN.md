@@ -79,7 +79,7 @@ GameJack In 是游戏的原生输入总线。物理手柄、键盘、无障碍�
 
 ### 1.4 文档状态与版本
 
-本规范仍处于草案演进阶段，尚未冻结。2027-01-01 澄清了驱动者、终端、Actor 槽位与授权人的模型，补明本地设备与网络终端的边界，并把持续按住状态定为 `state` 型 boolean `signal`；其中 boolean 按住动作的 `default` 必须为 `false`。Core 与附录 B 所列待定事项、第 11 章所列扩展均可随架构验证继续调整。
+本规范的 Core 基线已于 `v="1"` 冻结（Session、三原语 `act`/`signal`/`goal`、暴露门控、输出与错误处理）。2027-01-01 澄清了驱动者、终端、Actor 槽位与授权人的模型，补明本地设备与网络终端的边界，并把持续按住状态定为 `state` 型 boolean `signal`（其 `default` 必须为 `false`）；2027-01-02 通过 `capabilities` 增补 `auth`、`thought`、`spectator_omniscient`、`dynamic_actions`、`handoff` 五项可选扩展并关闭 TBD-5、TBD-12。后续能力继续以向后兼容的可选扩展演进，附录 B 所列待定事项除外。
 
 线版本字段 `v` 的值为字符串 `"1"`，仅表示主版本。版本演进规则见第 11 章。功能差异通过 `capabilities` 广告发现，不通过次版本号表达。
 
@@ -168,7 +168,7 @@ GameJack In 是游戏的原生输入总线。物理手柄、键盘、无障碍�
 | 状态 | 进入条件 | 允许的客户端消息 |
 |---|---|---|
 | 未握手 | WebSocket 连接建立 | `join` |
-| 已加入 | 服务端发送 `joined` | `sync`、`leave`、`act`、`signal`、`goal.start`、`goal.cancel` |
+| 已加入 | 服务端发送 `joined` | `sync`、`leave`、`act`、`signal`、`goal.start`、`goal.cancel`、`thought`（启用 `thought` 扩展时） |
 | 已关闭 | 任一方关闭连接，或握手失败后服务端关闭连接 | 无 |
 
 未握手状态下收到 `join` 以外的消息时，服务端必须返回 `error` 并关闭连接。已加入状态下再次收到 `join` 时，服务端必须返回运行期 `malformed`，且不得关闭连接。
@@ -906,8 +906,8 @@ Co-Pilot 是多台终端抢控同一 Actor 槽位的可选扩展，当前状态�
 `dynamic_actions` 扩展允许服务端在单条 WebSocket 会话内，按 **Actor 作用域**动态新增、更新或卸载动作定义（适用于 UGC 卡带切桌、大厅与子玩法叠加等低频上下文切换）。
 
 - **消息格式（服务端 → 客户端）**：`{ "type": "actions_updated", "actor": string, "current_seq"?: integer, "upsert"?: object, "remove"?: string[], "replace"?: boolean }`。
-  - 至少包含 `upsert`、`remove` 或 `replace: true` 之一；`replace: true` 与 `remove` 互斥。
-  - `upsert` 中每条定义必须符合第 6 章动作定义与受限 JSON Schema 校验规则。
+  - 至少包含 `upsert`、`remove` 或 `replace: true` 之一；`replace: true` 与 `remove` 互斥。若同一条消息同时包含 `remove` 与 `upsert` 且存在同名动作，实现必须先执行 `remove` 再执行 `upsert`。
+  - `upsert` 中每条定义必须符合第 6 章动作定义与受限 JSON Schema 校验规则，`upsert` 为空对象或 `remove` 为空数组均视为非法。
   - 建议携带 `current_seq`（变更推进后的最新帧号），以便客户端在紧随新 `frame` 抵达前即保持帧号同步，避免无谓 `seq_stale`。
 - **AX 护栏与不变量**：
   - **禁止替代 `exposed`**：本消息仅用于载入/卸载子玩法或上下文，回合合法性切换仍必须走 `exposed.actions`，避免高频变更破坏客户端/大模型缓存。
@@ -967,7 +967,7 @@ Co-Pilot 是多台终端抢控同一 Actor 槽位的可选扩展，当前状态�
 
 ### 12.4 当前实现状态
 
-截至 `2027-01-02`（Python 参考 SDK `1.0.0a2`），本规范的 Core 全部要求与 6 项可选扩展均已完成参考实现、JSON Schema 校验与一致性测试（60 份官方单消息样本 + 44 项单元与端到端行为测试全量通过）：
+截至 `2027-01-03`（Python 参考 SDK `1.0.0a2`），本规范的 Core 全部要求与 6 项可选扩展均已完成参考实现、JSON Schema 校验与一致性测试（63 份官方单消息样本 + 53 项单元与端到端行为测试全量通过）：
 
 - **Core（`v="1"` 冻结基线）**：按 Actor 独立维护 `current_seq` / 暴露门控 / 去重窗口 / 任务集合；`goal.cancel` 免门控；`leave` / 断线 / 踢除与 `actor` 同 Session 不复用；`action_defs` 参数模式校验与破坏性动作默认不暴露；`OutPipeline` 排序屏障与 `warn` 窗口聚合；`state` 信息对等与 `state.untrusted` 隔离；本地设备与网络终端共用 FIFO 门控；boolean 按住归零；回环 1s 鉴权延迟与非回环 5 次/60s 限频。
 - **已实现扩展**：`spectator`（§11.5）、`auth`（§11.6）、`thought` 与 `spectator_omniscient`（§11.7）、`dynamic_actions`（§11.8）、`handoff`（§11.9）。
