@@ -182,6 +182,9 @@ class AgentBackend:
 
     async def start(self) -> int:
         """Start the WebSocket listener and return the bound TCP port."""
+        # Keep a small headroom above max_message_size so slightly oversized frames still
+        # receive error(message_too_large) before close, while capping huge payloads at socket layer.
+        socket_max_size = max(self._max_message_size + 8192, 16384)
         self._server = await websockets.asyncio.server.serve(
             self._handle_connection,
             host=self.bind_host,
@@ -189,7 +192,7 @@ class AgentBackend:
             process_request=self._process_request,
             ping_interval=15,
             ping_timeout=10,
-            max_size=None,  # Checked manually so we can send error(message_too_large) before closing
+            max_size=socket_max_size,
         )
         sockets = self._server.sockets
         if not sockets:
@@ -288,11 +291,11 @@ class AgentBackend:
             conn = self._conns.get(rec.conn_id)
             if conn is None:
                 continue
-            payload = json.dumps(rec.message, ensure_ascii=False)
+            payload = json.dumps(rec.message, ensure_ascii=False, allow_nan=False)
             try:
-                await conn.ws.send(payload)
+                await asyncio.wait_for(conn.ws.send(payload), timeout=5.0)
                 sent += 1
-            except ConnectionClosed:
+            except (ConnectionClosed, asyncio.TimeoutError, OSError, TypeError, ValueError):
                 pass
         return sent
 
@@ -551,7 +554,13 @@ class AgentBackend:
             return False
 
         if self._auth_verifier is not None and (self._require_auth or auth_payload is not None):
-            auth_verdict = self._auth_verifier(auth_payload, role, msg)
+            try:
+                auth_verdict = self._auth_verifier(auth_payload, role, msg)
+            except Exception:
+                retry_ms = await self._apply_auth_failure_penalty(peer_host, is_loopback)
+                extra_fail = {"retry_after_ms": retry_ms} if retry_ms is not None else None
+                await self._send_error_and_close(ws, "auth_failed", extra_fail)
+                return False
             if not auth_verdict.ok:
                 if auth_verdict.code == "auth_required":
                     schemes = list(auth_verdict.schemes) if auth_verdict.schemes else list(self._auth_schemes)
@@ -980,14 +989,17 @@ class ThreadedAgentBackend:
 
     def flush_outbound(self, *, force_warns: bool = False) -> int:
         """Synchronously drain ordered Host records and enqueue them onto the sender loop."""
-        records = self.backend.host.drain_outbound(force_warns=force_warns)
-        if not records:
-            return 0
         loop = self._loop
         queue = self._queue
         if loop is None or queue is None or loop.is_closed():
             return 0
-        loop.call_soon_threadsafe(queue.put_nowait, records)
+        records = self.backend.host.drain_outbound(force_warns=force_warns)
+        if not records:
+            return 0
+        try:
+            loop.call_soon_threadsafe(queue.put_nowait, records)
+        except RuntimeError:
+            return 0
         return len(records)
 
     def stop(self, timeout: float = 5.0) -> None:

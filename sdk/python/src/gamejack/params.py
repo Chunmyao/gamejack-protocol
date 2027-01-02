@@ -45,7 +45,13 @@ _VALID_JSON_TYPES: frozenset[str] = frozenset(
 
 
 def _is_number(val: Any) -> bool:
-    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
+    if isinstance(val, bool):
+        return False
+    if isinstance(val, int):
+        return abs(val) <= 10**308
+    if isinstance(val, float):
+        return math.isfinite(val)
+    return False
 
 
 def _is_integer(val: Any) -> bool:

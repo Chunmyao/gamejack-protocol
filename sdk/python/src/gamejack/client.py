@@ -188,14 +188,33 @@ class GameJackClient:
             if extensions is not None:
                 join_msg["extensions"] = ext_list
 
-        await self._ws.send(json.dumps(join_msg, ensure_ascii=False))
-        reply = loads_strict(await asyncio.wait_for(self._ws.recv(), timeout=timeout))
+        try:
+            await self._ws.send(json.dumps(join_msg, ensure_ascii=False, allow_nan=False))
+            reply = loads_strict(await asyncio.wait_for(self._ws.recv(), timeout=timeout))
+        except Exception:
+            await self.close()
+            raise
         if reply.get("type") == "joined":
+            if reply.get("v") != PROTOCOL_VERSION:
+                await self.close()
+                raise ValueError(f"Unsupported joined protocol version: {reply.get('v')!r}")
+            reply_role = str(reply.get("role") or "actor")
+            reply_actors = list(reply.get("actors", ()))
+            if role == "spectator" and (reply_role != "spectator" or reply_actors):
+                await self.close()
+                raise ValueError(
+                    f"Server did not honor spectator join (role={reply_role!r}, actors={len(reply_actors)})"
+                )
+            if role != "spectator" and (reply_role == "spectator" or not reply_actors):
+                await self.close()
+                raise ValueError(
+                    f"Server returned invalid actor joined payload (role={reply_role!r}, actors={len(reply_actors)})"
+                )
             self.session_id = reply.get("session_id")
-            self.role = str(reply.get("role") or "actor")
+            self.role = reply_role
             self.spectator_view = reply.get("spectator_view")
             self.game = reply.get("game")
-            self.actors = list(reply.get("actors", ()))
+            self.actors = reply_actors
             self.action_defs = copy.deepcopy(dict(reply.get("action_defs", {})))
             self.actor_action_defs = {}
             for a in self.actors:
@@ -399,6 +418,7 @@ class GameJackClient:
         handoff_msg: dict[str, Any],
         *,
         allowed_hosts: Iterable[str] | None = None,
+        require_allowlist_for_remote: bool = False,
         client_info: dict[str, str] | None = None,
         extensions: Iterable[str] | None = None,
         timeout: float = 5.0,
@@ -416,6 +436,11 @@ class GameJackClient:
         actor = handoff_msg.get("actor")
         if not isinstance(target_uri, str) or not isinstance(actor, str) or not actor:
             raise ValueError("Invalid handoff message fields")
+        if self.actors and actor not in self.tokens:
+            raise ValueError(f"Handoff actor {actor!r} is not bound to this client session")
+
+        if require_allowlist_for_remote and not _is_loopback_uri(self.uri) and allowed_hosts is None:
+            raise ValueError("Remote handoff requires explicit allowed_hosts")
 
         expires_ms = handoff_msg.get("expires_ms")
         if expires_ms is not None:
@@ -466,7 +491,11 @@ class GameJackClient:
 
         self._handoff_timestamps.append(now)
         if self._ws is not None:
-            await self.leave(actor=actor)
+            try:
+                await self.leave(actor=actor)
+            except Exception:
+                await target_client.close()
+                raise
         return target_client, reply
 
     async def close(self) -> None:

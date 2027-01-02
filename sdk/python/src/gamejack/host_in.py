@@ -54,7 +54,13 @@ def _default_clock_ms() -> int:
 
 
 def _is_finite_number(v: Any) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
+    if isinstance(v, bool):
+        return False
+    if isinstance(v, int):
+        return abs(v) <= 10**308
+    if isinstance(v, float):
+        return math.isfinite(v)
+    return False
 
 
 def _validate_signal_value(adef: ActionDef, val: Any) -> tuple[Any, str | None]:
@@ -272,6 +278,8 @@ class GameJackInHost:
         self._omniscient_thought_queue: deque[tuple[int, dict[str, Any]]] = deque(maxlen=max_omniscient_queue)
         self._post_match_omniscient_frame: dict[str, Any] | None = None
         self._post_match_thoughts: deque[dict[str, Any]] = deque(maxlen=max_post_match_thoughts)
+        self._dropped_omniscient_thoughts: int = 0
+        self._dropped_post_match_thoughts: int = 0
         self._lock = threading.RLock()
 
     # ── Read-only inspection helpers ──────────────────────────────────────
@@ -1174,9 +1182,31 @@ class GameJackInHost:
             if self._post_match_thoughts:
                 buffered = list(self._post_match_thoughts)
                 self._post_match_thoughts.clear()
+                if self._dropped_post_match_thoughts > 0:
+                    dropped = self._dropped_post_match_thoughts
+                    self._dropped_post_match_thoughts = 0
+                    for cid in list(self._omniscient_conns):
+                        self._out.enqueue_thought_event(
+                            cid,
+                            {
+                                "type": "thought_event",
+                                "actor": "$system",
+                                "text": f"[buffer_overflow] {dropped} buffered thought_event(s) dropped before unlock",
+                                "emitted_ms": self._clock_ms(),
+                            },
+                        )
                 for ev in buffered:
                     for cid in list(self._omniscient_conns):
                         self._out.enqueue_thought_event(cid, copy.deepcopy(ev))
+
+    def relock_omniscient(self) -> None:
+        """Re-arm `post_match` lock between matches so subsequent games do not leak live."""
+        with self._lock:
+            if self._omniscient_release_policy == "post_match":
+                self._omniscient_unlocked = False
+                self._post_match_omniscient_frame = None
+                self._post_match_thoughts.clear()
+                self._dropped_post_match_thoughts = 0
 
     def _enqueue_omniscient_thought(self, thought: ThoughtMessage, now: int) -> None:
         ev = thought.to_wire()
@@ -1184,13 +1214,19 @@ class GameJackInHost:
             for cid in list(self._omniscient_conns):
                 self._out.enqueue_thought_event(cid, copy.deepcopy(ev))
         elif self._omniscient_release_policy == "delayed":
-            self._omniscient_thought_queue.append((now + self._omniscient_delay_ms, ev))
+            q = self._omniscient_thought_queue
+            if q.maxlen is not None and len(q) >= q.maxlen:
+                self._dropped_omniscient_thoughts += 1
+            q.append((now + self._omniscient_delay_ms, ev))
         else:  # post_match
             if self._omniscient_unlocked:
                 for cid in list(self._omniscient_conns):
                     self._out.enqueue_thought_event(cid, copy.deepcopy(ev))
             else:
-                self._post_match_thoughts.append(ev)
+                q = self._post_match_thoughts
+                if q.maxlen is not None and len(q) >= q.maxlen:
+                    self._dropped_post_match_thoughts += 1
+                q.append(ev)
 
     def _flush_omniscient_delay_queue(self, now: int) -> None:
         # Flush matured frames before thoughts so thoughts cannot evict or overtake frames.
