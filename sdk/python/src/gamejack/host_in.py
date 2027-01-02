@@ -1,4 +1,4 @@
-"""GameJack v2 In kernel (`GameJackInHost`).
+"""GameJack In kernel (`GameJackInHost`).
 
 Implements:
 - GJ API (In + shared seam): register_actions, declare_actors, set_exposed, tick,
@@ -8,7 +8,7 @@ Implements:
 - Backend API (Input + Actor lifecycle): network (Agent Backend) and local device
   (Gamepad Backend) unified FIFO inbox, exposure gating, restricted JSON Schema
   parameter validation, per-actor current_seq, dedup/idempotency, boolean hold
-  zeroing, and error recovery payloads per GameJack Protocol v2.
+  zeroing, and error recovery payloads per GameJack Protocol.
 """
 
 from __future__ import annotations
@@ -192,7 +192,7 @@ class _ActorSlot:
 
 
 class GameJackInHost:
-    """GameJack v2 In/Out host unifying GJ API, Agent Backend, and Local Device Backend."""
+    """GameJack In/Out host unifying GJ API, Agent Backend, and Local Device Backend."""
 
     def __init__(
         self,
@@ -426,7 +426,7 @@ class GameJackInHost:
     # ── Backend API: Input Submission (Unified FIFO) ──────────────────────
 
     def submit_network_message(self, conn_id: str, msg: dict[str, Any]) -> None:
-        """Enqueue a raw v2 network input message from Agent Backend."""
+        """Enqueue a raw network input message from Agent Backend."""
         with self._lock:
             self._inbox.append(("net_msg", (conn_id, copy.deepcopy(msg))))
 

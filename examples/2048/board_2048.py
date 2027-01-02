@@ -1,4 +1,4 @@
-"""2048 game engine with GameJack v2 AX-compliant GJ API (In + Out + haptics)."""
+"""2048 game engine with GameJack AX-compliant GJ API (In + Out + haptics)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import random
 from typing import Any, Literal
 
-from gamejack.v2 import ActorSpec, GJHostProtocol
+from gamejack import ActorSpec, GJHostProtocol
 
 DIRECTIONS: tuple[str, ...] = ("up", "down", "left", "right")
 
@@ -268,7 +268,7 @@ class Board2048:
 
         return StepResult(True, "ok", self.phase, self.game_over, self.won, self.snapshot())
 
-    # ── GameJack v2 GJ API integration (AX-compliant gate & state) ────────
+    # ── GameJack GJ API integration (AX-compliant gate & state) ────────
 
     def gj_exposed(self) -> tuple[str, list[str]]:
         """Return (exposed_name, allowed_actions) for the current phase."""
@@ -368,7 +368,7 @@ class Board2048:
         dt_ms: int = 16,
         actor: str = "player_1",
     ) -> bool:
-        """Run one logical game tick against a GameJack v2 Host.
+        """Run one logical game tick against a GameJack Host.
 
         Emits `ack` before updating `exposed` / advancing `seq`, and emits a
         single coalesced `frame` at the end of the tick.
@@ -423,7 +423,7 @@ class Board2048:
 
 
 if __name__ == "__main__":
-    from gamejack.v2 import GameJackInHost
+    from gamejack import GameJackInHost
 
     class _DemoGamepadBackend:
         def __init__(self) -> None:

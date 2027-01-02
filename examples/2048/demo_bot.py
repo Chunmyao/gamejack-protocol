@@ -1,11 +1,11 @@
-"""Minimal GameJack Protocol v2 demo bot for 2048 (`examples/2048_v2/demo_bot.py`)."""
+"""Minimal GameJack Protocol demo bot for 2048 (`examples/2048/demo_bot.py`)."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
 
-from gamejack.v2 import GameJackV2Client
+from gamejack import GameJackClient
 
 _PREFER_ORDER: tuple[str, ...] = ("left", "down", "right", "up")
 
@@ -17,9 +17,9 @@ async def run_bot(
     delay: float = 0.25,
     restart_on_over: bool = False,
 ) -> int:
-    """Connect to a v2 2048 server, play up to `max_steps` legal moves, and leave cleanly."""
+    """Connect to a 2048 server, play up to `max_steps` legal moves, and leave cleanly."""
     steps_done = 0
-    async with GameJackV2Client(uri) as client:
+    async with GameJackClient(uri) as client:
         joined = await client.connect(client_info={"name": "demo-bot-2048", "version": "0.1.0"})
         if joined.get("type") != "joined":
             print(f"Join rejected: {joined}")
@@ -77,8 +77,8 @@ async def run_bot(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Play GameJack v2 2048 over WebSocket")
-    parser.add_argument("--uri", default="ws://127.0.0.1:8765", help="GameJack v2 WebSocket URI")
+    parser = argparse.ArgumentParser(description="Play GameJack 2048 over WebSocket")
+    parser.add_argument("--uri", default="ws://127.0.0.1:8765", help="GameJack WebSocket URI")
     parser.add_argument("--steps", type=int, default=30, help="Maximum steps to play")
     parser.add_argument("--delay", type=float, default=0.25, help="Delay between steps (seconds)")
     parser.add_argument("--restart-on-over", action="store_true", help="Restart automatically on game over")

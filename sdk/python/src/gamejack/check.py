@@ -1,4 +1,4 @@
-"""GameJack Protocol v2 Black-Box Conformance Checker."""
+"""GameJack Protocol Black-Box Conformance Checker."""
 
 from __future__ import annotations
 
@@ -14,8 +14,8 @@ from urllib.parse import urlparse
 import websockets
 from websockets.exceptions import ConnectionClosed
 
-from .agent_backend import PROTOCOL_MAJOR_V2
-from .client import GameJackV2Client
+from .agent_backend import PROTOCOL_VERSION
+from .client import GameJackClient
 
 _TOKEN_RE = re.compile(r"^tok_[0-9a-fA-F]{32,}$")
 _FORBIDDEN_STATE_PREFIXES = ("_internal_", "debug_", "omniscient_")
@@ -39,8 +39,8 @@ def _is_strict_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _load_v2_schema_validator() -> Any:
-    """Load bundled v2 Draft 2020-12 validator when `jsonschema` is installed."""
+def _load_schema_validator() -> Any:
+    """Load bundled Draft 2020-12 validator when `jsonschema` is installed."""
     try:
         from jsonschema import Draft202012Validator
     except ImportError:
@@ -55,7 +55,7 @@ def _load_v2_schema_validator() -> Any:
         raw = None
 
     if raw is None:
-        fallback = Path(__file__).resolve().parents[5] / "v2" / "schema" / "protocol.schema.json"
+        fallback = Path(__file__).resolve().parents[4] / "spec" / "schema" / "protocol.schema.json"
         if fallback.is_file():
             raw = fallback.read_text(encoding="utf-8")
 
@@ -64,13 +64,13 @@ def _load_v2_schema_validator() -> Any:
     return Draft202012Validator(json.loads(raw))
 
 
-_V2_SCHEMA_VALIDATOR = _load_v2_schema_validator()
+_SCHEMA_VALIDATOR = _load_schema_validator()
 
 
-def _validate_v2_schema(msg: dict[str, Any], label: str) -> None:
-    if _V2_SCHEMA_VALIDATOR is None:
+def _validate_schema(msg: dict[str, Any], label: str) -> None:
+    if _SCHEMA_VALIDATOR is None:
         return
-    errors = list(_V2_SCHEMA_VALIDATOR.iter_errors(msg))
+    errors = list(_SCHEMA_VALIDATOR.iter_errors(msg))
     assert not errors, f"{label}: schema violation: {errors[0].message} | payload={msg}"
 
 
@@ -89,15 +89,15 @@ def _find_forbidden_keys(obj: Any, path: str = "state") -> list[str]:
     return bad
 
 
-def validate_v2_frame(
+def validate_frame(
     frame: dict[str, Any],
     *,
     action_defs: dict[str, Any] | None = None,
     expected_actor: str | None = None,
     label: str = "frame",
 ) -> None:
-    """Validate structural, schema, exposure, and anti-leak invariants on a v2 `frame`."""
-    _validate_v2_schema(frame, label)
+    """Validate structural, schema, exposure, and anti-leak invariants on a `frame`."""
+    _validate_schema(frame, label)
     for key in ("type", "seq", "exposed", "state"):
         assert key in frame, f"{label}: missing required field {key!r}"
     assert frame["type"] == "frame", f"{label}: unexpected type {frame['type']!r}"
@@ -148,7 +148,7 @@ async def _expect_error_and_close(
         await ws.send(json.dumps(join_payload))
         raw = await asyncio.wait_for(ws.recv(), timeout=timeout)
         reply = json.loads(raw)
-        _validate_v2_schema(reply, label)
+        _validate_schema(reply, label)
         assert reply.get("type") == "error", f"{label}: expected error, got {reply}"
         assert reply.get("code") == expected_code, f"{label}: expected code {expected_code!r}, got {reply}"
         if forbid_extra_keys:
@@ -161,7 +161,7 @@ async def _expect_error_and_close(
 
 
 async def _recv_matching(
-    client: GameJackV2Client,
+    client: GameJackClient,
     target_type: str,
     *,
     req_id: str | None = None,
@@ -179,17 +179,17 @@ async def _recv_matching(
         msg = await client.recv(timeout=remaining)
         mtype = msg.get("type")
         if mtype == "frame":
-            validate_v2_frame(msg, action_defs=action_defs, expected_actor=expected_actor, label="pushed frame")
+            validate_frame(msg, action_defs=action_defs, expected_actor=expected_actor, label="pushed frame")
             last_frame = msg
         elif mtype in ("ack", "error", "warn", "goal_event"):
-            _validate_v2_schema(msg, f"msg:{mtype}")
+            _validate_schema(msg, f"msg:{mtype}")
 
         if mtype == target_type:
             if req_id is None or msg.get("id") == req_id:
                 return msg, last_frame
 
 
-async def run_v2_conformance(
+async def run_conformance(
     uri: str,
     *,
     actors: int = 1,
@@ -198,7 +198,7 @@ async def run_v2_conformance(
     check_leave: bool = False,
     timeout: float = 5.0,
 ) -> dict[str, Any]:
-    """Run black-box GameJack Protocol v2 conformance checks against a live WebSocket server."""
+    """Run black-box GameJack Protocol conformance checks against a live WebSocket server."""
     if not _is_strict_int(actors) or actors < 1:
         raise ValueError("actors must be a positive integer")
 
@@ -209,7 +209,7 @@ async def run_v2_conformance(
         rejected = False
         try:
             async with websockets.connect(uri, **_ws_connect_kwargs(uri, origin="https://evil.example")) as ws:
-                await ws.send(json.dumps({"type": "join", "v": PROTOCOL_MAJOR_V2}))
+                await ws.send(json.dumps({"type": "join", "v": PROTOCOL_VERSION}))
                 try:
                     raw = await asyncio.wait_for(ws.recv(), timeout=1.5)
                     msg = json.loads(raw)
@@ -231,14 +231,14 @@ async def run_v2_conformance(
     )
     await _expect_error_and_close(
         uri,
-        {"type": "join", "v": PROTOCOL_MAJOR_V2, "count": 1, "token": "tok_" + ("a" * 32)},
+        {"type": "join", "v": PROTOCOL_VERSION, "count": 1, "token": "tok_" + ("a" * 32)},
         "malformed",
         "handshake:mutual_exclusion",
         timeout=timeout,
     )
     await _expect_error_and_close(
         uri,
-        {"type": "join", "v": PROTOCOL_MAJOR_V2, "token": "tok_" + ("0" * 32)},
+        {"type": "join", "v": PROTOCOL_VERSION, "token": "tok_" + ("0" * 32)},
         "actor_unauthorized",
         "handshake:invalid_token",
         timeout=timeout,
@@ -247,14 +247,14 @@ async def run_v2_conformance(
     passed.append("Handshake rejections (version_mismatch, mutual_exclusion, actor_unauthorized)")
 
     # 3. Fresh join & initial frame
-    client = GameJackV2Client(uri)
+    client = GameJackClient(uri)
     try:
         joined = await client.connect(
-            client_info={"name": "gj-check-v2", "version": "0.1.0"},
+            client_info={"name": "gj-check", "version": "0.1.0"},
             count=actors if actors > 1 else None,
             timeout=timeout,
         )
-        _validate_v2_schema(joined, "joined")
+        _validate_schema(joined, "joined")
         assert joined.get("type") == "joined", f"Expected joined, got {joined}"
         assert len(joined["actors"]) == actors, f"Expected {actors} actors, got {len(joined['actors'])}"
         action_defs = joined["action_defs"]
@@ -283,7 +283,7 @@ async def run_v2_conformance(
                 expected_actor=primary_actor,
                 timeout=timeout,
             )
-        validate_v2_frame(init_frame, action_defs=action_defs, expected_actor=primary_actor, label="initial frame")
+        validate_frame(init_frame, action_defs=action_defs, expected_actor=primary_actor, label="initial frame")
         passed.append(f"Join handshake & initial frame ({game_info.get('name')} v{game_info.get('version')})")
 
         # 4. Runtime sync & duplicate join guard
@@ -297,7 +297,7 @@ async def run_v2_conformance(
         )
         assert synced_frame["seq"] >= init_frame["seq"], "sync frame seq regressed"
 
-        await client.send_raw({"type": "join", "v": PROTOCOL_MAJOR_V2})
+        await client.send_raw({"type": "join", "v": PROTOCOL_VERSION})
         dup_err, _ = await _recv_matching(client, "error", timeout=timeout)
         assert dup_err.get("code") == "malformed", f"duplicate join expected malformed, got {dup_err}"
         await client.sync(actor=primary_actor)
@@ -395,11 +395,11 @@ async def run_v2_conformance(
         # 6. Reconnect takeover & token preservation
         await client.close()
         rejoined = await client.connect(
-            client_info={"name": "gj-check-v2", "version": "0.1.0"},
+            client_info={"name": "gj-check", "version": "0.1.0"},
             token=saved_token,
             timeout=timeout,
         )
-        _validate_v2_schema(rejoined, "rejoined")
+        _validate_schema(rejoined, "rejoined")
         assert rejoined.get("type") == "joined", f"Reconnect failed: {rejoined}"
         re_actor = rejoined["actors"][0]
         assert re_actor["actor"] == primary_actor, "Reconnect changed actor slot"
@@ -465,7 +465,7 @@ async def run_v2_conformance(
             await client.close()
             await _expect_error_and_close(
                 uri,
-                {"type": "join", "v": PROTOCOL_MAJOR_V2, "token": saved_token},
+                {"type": "join", "v": PROTOCOL_VERSION, "token": saved_token},
                 "actor_unauthorized",
                 "leave:revoked_token",
                 timeout=timeout,
@@ -477,7 +477,7 @@ async def run_v2_conformance(
 
     return {
         "uri": uri,
-        "protocol": PROTOCOL_MAJOR_V2,
+        "protocol": PROTOCOL_VERSION,
         "passed": passed,
         "game": game_info,
         "actors": [a["actor"] for a in joined["actors"]],

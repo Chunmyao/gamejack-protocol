@@ -1,4 +1,4 @@
-"""GameJack v2 restricted JSON Schema parameter validator (Spec section 6.3).
+"""GameJack restricted JSON Schema parameter validator (Spec section 6.3).
 
 Enforces:
 - Top-level params schema must be {"type": "object", ...}
@@ -104,7 +104,7 @@ def validate_params_value(
     value: Any,
     path: str = "params",
 ) -> tuple[bool, str | None, str | None]:
-    """Validate `value` against a restricted v2 params schema.
+    """Validate `value` against a restricted params schema.
 
     Returns (ok, param_path, message).
     """

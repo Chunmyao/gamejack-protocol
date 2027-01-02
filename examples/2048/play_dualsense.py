@@ -1,4 +1,4 @@
-"""GameJack v2 2048 runner supporting 4 modes: `gui`, `headless`, `watch`, `assist`.
+"""GameJack 2048 runner supporting 4 modes: `gui`, `headless`, `watch`, `assist`.
 
 Modes:
 - `gui` (default): Local DualSense + pygame window (zero network, allow_settings=False)
@@ -21,7 +21,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 from board_2048 import Board2048, GameSettings  # noqa: E402
-from gamejack.v2 import AgentBackend, GameJackInHost, ThreadedAgentBackend  # noqa: E402
+from gamejack import AgentBackend, GameJackInHost, ThreadedAgentBackend  # noqa: E402
 
 WINDOW_W = 480
 WINDOW_H = 580
@@ -520,7 +520,7 @@ async def _run_headless(
     origins: list[str],
     seed: int | None,
 ) -> int:
-    """Run pure asyncio headless 2048 v2 server with zero pygame/display dependency."""
+    """Run pure asyncio headless 2048 server with zero pygame/display dependency."""
     settings = GameSettings()
     game = Board2048(seed=seed, settings=settings, allow_settings=False)
     host = GameJackInHost()
@@ -566,7 +566,7 @@ def _run_windowed(
 
     pygame.init()
     screen = pygame.display.set_mode((WINDOW_W, WINDOW_H))
-    pygame.display.set_caption(f"GameJack v2 — 2048 ({mode})")
+    pygame.display.set_caption(f"GameJack — 2048 ({mode})")
     clock = pygame.time.Clock()
     fonts = _build_fonts(pygame)
     board_rect = pygame.Rect(32, 128, 416, 416)
@@ -601,7 +601,7 @@ def _run_windowed(
     )
 
     def _on_mode_changed(new_mode: str) -> None:
-        pygame.display.set_caption(f"GameJack v2 — 2048 ({new_mode})")
+        pygame.display.set_caption(f"GameJack — 2048 ({new_mode})")
         if mgr.ws_uri is not None:
             print(f"Listening on {mgr.ws_uri} (mode={new_mode})", flush=True)
         else:
@@ -1048,7 +1048,7 @@ def main() -> int:
             default_port = int(env_port)
         except ValueError:
             pass
-    parser = argparse.ArgumentParser(description="GameJack v2 2048 (gui / headless / watch / assist)")
+    parser = argparse.ArgumentParser(description="GameJack 2048 (gui / headless / watch / assist)")
     parser.add_argument(
         "--mode",
         choices=("gui", "headless", "watch", "assist"),

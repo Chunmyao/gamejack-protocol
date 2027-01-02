@@ -1,4 +1,4 @@
-"""Conformance and behavior tests for GameJack v2 In kernel (`gamejack.v2`)."""
+"""Conformance and behavior tests for GameJack In kernel (`gamejack`)."""
 
 from __future__ import annotations
 
@@ -11,15 +11,15 @@ from typing import Any
 import jsonschema
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-EXAMPLES_2048 = REPO_ROOT / "examples" / "2048_v2"
+EXAMPLES_2048 = REPO_ROOT / "examples" / "2048"
 if str(EXAMPLES_2048) not in sys.path:
     sys.path.insert(0, str(EXAMPLES_2048))
 
 from board_2048 import Board2048  # noqa: E402
-from gamejack.v2 import ActorSpec, GameJackInHost  # noqa: E402
+from gamejack import ActorSpec, GameJackInHost  # noqa: E402
 
-SCHEMA_PATH = REPO_ROOT / "v2" / "schema" / "protocol.schema.json"
-V2_SCHEMA = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+SCHEMA_PATH = REPO_ROOT / "spec" / "schema" / "protocol.schema.json"
+SCHEMA = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
 
 
 class _FakeClock:
@@ -108,11 +108,11 @@ def _assert_wire_valid(host: GameJackInHost, *, force_warns: bool = False) -> li
     records = host.drain_outbound(force_warns=force_warns)
     msgs = [r.message for r in records]
     for msg in msgs:
-        jsonschema.validate(msg, V2_SCHEMA)
+        jsonschema.validate(msg, SCHEMA)
     return msgs
 
 
-class TestV2InKernel(unittest.TestCase):
+class TestInKernel(unittest.TestCase):
     def test_action_def_validation(self) -> None:
         host = GameJackInHost()
         # Missing description
@@ -415,7 +415,7 @@ class TestV2InKernel(unittest.TestCase):
         self.assertEqual(msgs[0]["code"], "noop")
         self.assertNotIn("goal_status", msgs[0])
 
-    def test_2048_integration_with_v2_in_host(self) -> None:
+    def test_2048_integration_with_in_host(self) -> None:
         game = Board2048(seed=2048)
         game.board = [
             [0, 2, 0, 0],

@@ -1,4 +1,4 @@
-"""DualSense UX Backend for GameJack v2 using SDL2 GameController API (`pygame-ce`).
+"""DualSense UX Backend for GameJack using SDL2 GameController API (`pygame-ce`).
 
 Bindings (minimal UX layer):
 - D-pad (Up / Down / Left / Right) -> `up` / `down` / `left` / `right` act (or menu nav)
@@ -15,7 +15,7 @@ from typing import Any
 import pygame
 import pygame._sdl2.controller as sdl_controller
 
-from gamejack.v2 import GameJackInHost
+from gamejack import GameJackInHost
 
 _DPAD_DIRS: dict[int, str] = {
     pygame.CONTROLLER_BUTTON_DPAD_UP: "up",

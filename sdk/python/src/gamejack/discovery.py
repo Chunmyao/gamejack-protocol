@@ -1,6 +1,6 @@
-"""Lightweight local runtime instance discovery for GameJack Protocol v2.
+"""Lightweight local runtime instance discovery for GameJack Protocol.
 
-Allows natively launched GameJack v2 games (e.g., double-clicked desktop `.exe`
+Allows natively launched GameJack games (e.g., double-clicked desktop `.exe`
 switching to `watch` or `assist` mode) to advertise their loopback WebSocket
 endpoint so `gamejack-hub` or external AX tools can discover them automatically.
 
@@ -175,7 +175,7 @@ def list_live_instances(
     registry_dir: Path | str | None = None,
     prune_stale: bool = True,
 ) -> list[dict[str, Any]]:
-    """Return live discovered GameJack v2 instances sorted deterministically."""
+    """Return live discovered GameJack instances sorted deterministically."""
     reg_dir = _resolve_registry_dir(registry_dir)
     if not reg_dir.is_dir():
         return []

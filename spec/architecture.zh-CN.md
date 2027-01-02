@@ -1,4 +1,4 @@
-# GameJack v2 架构总览
+# GameJack 架构总览
 
 > 本文档为非规范性架构说明，定义 **UX / Host / AX 三层分离**、核心命名边界、单帧数据流与 v1 落地范围。网络线格式与协议一致性以 [主规范](protocol.zh-CN.md) 为准。
 
@@ -43,7 +43,7 @@ GameJack 的核心形态是**“嵌入式 Host（插座）+ 可插拔 Backend（
 
 v1 聚焦**最小可运行闭环**，不追求一次性包办重型外设生态：
 
-- **必做核心**：`GameJack Host` + `GJ API` + `Agent Backend`（完整支持 `GameJack Protocol` v2 与 `gj-mcp`）。
+- **必做核心**：`GameJack Host` + `GJ API` + `Agent Backend`（完整支持 `GameJack Protocol` 与 `gj-mcp`）。
 - **可选轻量手柄**：通用双摇杆/线性扳机/基础双马达震动（如基于 SDL3 / gilrs 的 `Gamepad Backend`）。
 - **延后预留**：`SIAPI Backend`、DualSense 自适应扳机曲线、复杂手势等作为独立 `Backend` 插件在后续演进，不在 v1 阻塞核心交付。
 

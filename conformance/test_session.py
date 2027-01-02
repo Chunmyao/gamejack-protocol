@@ -1,4 +1,4 @@
-"""End-to-end WebSocket Session conformance tests for GameJack Protocol v2."""
+"""End-to-end WebSocket Session conformance tests for GameJack Protocol."""
 
 from __future__ import annotations
 
@@ -14,26 +14,26 @@ import websockets
 from websockets.exceptions import InvalidStatus
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-EXAMPLES_2048_V2 = REPO_ROOT / "examples" / "2048_v2"
-if str(EXAMPLES_2048_V2) not in sys.path:
-    sys.path.insert(0, str(EXAMPLES_2048_V2))
+EXAMPLES_2048 = REPO_ROOT / "examples" / "2048"
+if str(EXAMPLES_2048) not in sys.path:
+    sys.path.insert(0, str(EXAMPLES_2048))
 
 from board_2048 import Board2048  # noqa: E402
 from demo_bot import run_bot  # noqa: E402
-from gamejack.v2 import (  # noqa: E402
+from gamejack import (  # noqa: E402
     ActorSpec,
     AgentBackend,
     GameJackInHost,
-    GameJackV2Client,
+    GameJackClient,
     ThreadedAgentBackend,
 )
 
-SCHEMA_PATH = REPO_ROOT / "v2" / "schema" / "protocol.schema.json"
-V2_SCHEMA = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+SCHEMA_PATH = REPO_ROOT / "spec" / "schema" / "protocol.schema.json"
+SCHEMA = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
 
 
 def _validate(msg: dict[str, Any]) -> dict[str, Any]:
-    jsonschema.validate(msg, V2_SCHEMA)
+    jsonschema.validate(msg, SCHEMA)
     return msg
 
 
@@ -56,7 +56,7 @@ def _basic_action_defs() -> dict[str, dict[str, Any]]:
     }
 
 
-class TestV2Session(unittest.IsolatedAsyncioTestCase):
+class TestSession(unittest.IsolatedAsyncioTestCase):
     async def _pump_host(
         self,
         host: GameJackInHost,
@@ -87,7 +87,7 @@ class TestV2Session(unittest.IsolatedAsyncioTestCase):
         port = await backend.start()
         try:
             uri = f"ws://127.0.0.1:{port}"
-            async with GameJackV2Client(uri) as client:
+            async with GameJackClient(uri) as client:
                 joined = _validate(await client.connect(client_info={"name": "bot", "version": "1.0"}))
                 self.assertEqual(joined["type"], "joined")
                 self.assertEqual(joined["v"], "2")
@@ -125,7 +125,7 @@ class TestV2Session(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ctx.exception.response.status_code, 403)
 
             # Allowed origin -> succeeds
-            async with GameJackV2Client(uri) as ok_client:
+            async with GameJackClient(uri) as ok_client:
                 reply = _validate(await ok_client.connect(origin="http://allowed.local"))
                 self.assertEqual(reply["type"], "joined")
                 await ok_client.leave()
@@ -133,7 +133,7 @@ class TestV2Session(unittest.IsolatedAsyncioTestCase):
             # Absent Origin (non-browser client) -> succeeds on a fresh actor
             host.declare_actors([ActorSpec("p2")])
             host.set_exposed("p2", "lobby", ["ping"])
-            async with GameJackV2Client(uri) as nobrowser_client:
+            async with GameJackClient(uri) as nobrowser_client:
                 reply = _validate(await nobrowser_client.connect())
                 self.assertEqual(reply["type"], "joined")
         finally:
@@ -180,8 +180,8 @@ class TestV2Session(unittest.IsolatedAsyncioTestCase):
         port = await backend.start()
         uri = f"ws://127.0.0.1:{port}"
         try:
-            old_client = GameJackV2Client(uri)
-            new_client = GameJackV2Client(uri)
+            old_client = GameJackClient(uri)
+            new_client = GameJackClient(uri)
             try:
                 j1 = _validate(await old_client.connect())
                 token = j1["actors"][0]["token"]
@@ -230,7 +230,7 @@ class TestV2Session(unittest.IsolatedAsyncioTestCase):
         port = await backend.start()
         uri = f"ws://127.0.0.1:{port}"
         try:
-            async with GameJackV2Client(uri) as c1:
+            async with GameJackClient(uri) as c1:
                 j1 = _validate(await c1.connect())
                 valid_tok = j1["actors"][0]["token"]
                 async with websockets.connect(uri, proxy=None) as ws:
@@ -255,7 +255,7 @@ class TestV2Session(unittest.IsolatedAsyncioTestCase):
         port = await backend.start()
         uri = f"ws://127.0.0.1:{port}"
         try:
-            async with GameJackV2Client(uri) as client:
+            async with GameJackClient(uri) as client:
                 joined = _validate(await client.connect(count=2))
                 tok1 = client.tokens["p1"]
                 tok2 = client.tokens["p2"]
@@ -304,19 +304,19 @@ class TestV2Session(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(client._ws.wait_closed(), timeout=2.0)
 
             # Old tokens are revoked and no slots can be reused -> room_full on new join
-            async with GameJackV2Client(uri) as c2:
+            async with GameJackClient(uri) as c2:
                 e_tok1 = _validate(await c2.connect(token=tok1))
                 self.assertEqual(e_tok1["code"], "actor_unauthorized")
-            async with GameJackV2Client(uri) as c3:
+            async with GameJackClient(uri) as c3:
                 e_tok2 = _validate(await c3.connect(token=tok2))
                 self.assertEqual(e_tok2["code"], "actor_unauthorized")
-            async with GameJackV2Client(uri) as c4:
+            async with GameJackClient(uri) as c4:
                 e_full = _validate(await c4.connect())
                 self.assertEqual(e_full["code"], "room_full")
         finally:
             await backend.stop()
 
-    async def test_2048_v2_end_to_end_over_websocket(self) -> None:
+    async def test_2048_end_to_end_over_websocket(self) -> None:
         game = Board2048(seed=2048)
         game.board = [
             [2, 2, 0, 0],
@@ -329,7 +329,7 @@ class TestV2Session(unittest.IsolatedAsyncioTestCase):
         backend = AgentBackend(host, game_name="2048", game_version="0.2.0", port=0)
         port = await backend.start()
         try:
-            async with GameJackV2Client(f"ws://127.0.0.1:{port}") as client:
+            async with GameJackClient(f"ws://127.0.0.1:{port}") as client:
                 joined = _validate(await client.connect(client_info={"name": "agent-2048", "version": "1.0"}))
                 self.assertEqual(joined["type"], "joined")
                 self.assertIn("left", joined["action_defs"])
@@ -399,7 +399,7 @@ class TestV2Session(unittest.IsolatedAsyncioTestCase):
         )
         port = bridge.start()
         try:
-            async with GameJackV2Client(f"ws://127.0.0.1:{port}") as client:
+            async with GameJackClient(f"ws://127.0.0.1:{port}") as client:
                 joined = _validate(await client.connect())
                 self.assertEqual(joined["type"], "joined")
 

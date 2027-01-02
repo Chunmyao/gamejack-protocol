@@ -1,4 +1,4 @@
-"""Core data types for GameJack v2 (GJ API & Backend API)."""
+"""Core data types for GameJack (GJ API & Backend API)."""
 
 from __future__ import annotations
 
@@ -158,7 +158,7 @@ class LocalBackendCallback(Protocol):
 
 
 class GJHostProtocol(Protocol):
-    """Minimal GameJack v2 GJ API surface for game code."""
+    """Minimal GameJack GJ API surface for game code."""
 
     def register_actions(self, action_defs: dict[str, dict[str, Any]]) -> None: ...
 

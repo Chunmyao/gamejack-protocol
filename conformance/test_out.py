@@ -1,4 +1,4 @@
-"""Conformance and behavior tests for GameJack v2 Out pipeline & haptic bypass."""
+"""Conformance and behavior tests for GameJack Out pipeline & haptic bypass."""
 
 from __future__ import annotations
 
@@ -11,15 +11,15 @@ from typing import Any
 import jsonschema
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-EXAMPLES_2048_V2 = REPO_ROOT / "examples" / "2048_v2"
-if str(EXAMPLES_2048_V2) not in sys.path:
-    sys.path.insert(0, str(EXAMPLES_2048_V2))
+EXAMPLES_2048 = REPO_ROOT / "examples" / "2048"
+if str(EXAMPLES_2048) not in sys.path:
+    sys.path.insert(0, str(EXAMPLES_2048))
 
 from board_2048 import Board2048  # noqa: E402
-from gamejack.v2 import ActorSpec, GameJackInHost, OutPipeline  # noqa: E402
+from gamejack import ActorSpec, GameJackInHost, OutPipeline  # noqa: E402
 
-SCHEMA_PATH = REPO_ROOT / "v2" / "schema" / "protocol.schema.json"
-V2_SCHEMA = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+SCHEMA_PATH = REPO_ROOT / "spec" / "schema" / "protocol.schema.json"
+SCHEMA = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
 
 
 class _FakeClock:
@@ -58,11 +58,11 @@ class _FakeGamepadBackend:
 def _assert_wire_valid(records: list[Any]) -> list[dict[str, Any]]:
     msgs = [r.message for r in records]
     for msg in msgs:
-        jsonschema.validate(msg, V2_SCHEMA)
+        jsonschema.validate(msg, SCHEMA)
     return msgs
 
 
-class TestV2OutPipeline(unittest.TestCase):
+class TestOutPipeline(unittest.TestCase):
     def test_frame_coalescing_preserves_non_frames(self) -> None:
         out = OutPipeline()
         # Multiple unsent frames -> only the latest is emitted
@@ -292,7 +292,7 @@ class TestV2OutPipeline(unittest.TestCase):
         self.assertEqual(pad.cleared, ["p1"])
         self.assertEqual(host.drain_outbound(), [])
 
-    def test_2048_v2_full_in_out_integration(self) -> None:
+    def test_2048_full_in_out_integration(self) -> None:
         game = Board2048(seed=2048)
         host = GameJackInHost()
         pad = _FakeGamepadBackend()
@@ -365,7 +365,7 @@ class TestV2OutPipeline(unittest.TestCase):
         self.assertEqual(msgs[-1]["exposed"]["name"], "game_over")
         self.assertEqual(msgs[-1]["exposed"]["actions"], ["restart"])
 
-    def test_2048_v2_assist_mode_set_rumble(self) -> None:
+    def test_2048_assist_mode_set_rumble(self) -> None:
         game = Board2048(seed=2048, allow_settings=True)
         host = GameJackInHost()
         pad = _FakeGamepadBackend()

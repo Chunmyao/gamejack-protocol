@@ -15,11 +15,11 @@ jobs:
           python-version: "3.12"
       - name: Install Python SDK and dev dependencies
         run: python -m pip install -e "./sdk/python[dev]"
-      - name: Run v2 schema, In/Out, session, discovery, and checker conformance tests
-        run: python -m unittest conformance/test_v2_schema.py conformance/test_v2_in.py conformance/test_v2_out.py conformance/test_v2_session.py conformance/test_v2_discovery.py conformance/test_v2_check.py -v
-      - name: Run v2 2048 engine and AI console self-tests
+      - name: Run schema, In/Out, session, discovery, and checker conformance tests
+        run: python -m unittest conformance/test_schema.py conformance/test_in.py conformance/test_out.py conformance/test_session.py conformance/test_discovery.py conformance/test_check.py -v
+      - name: Run 2048 engine and AI console self-tests
         run: |
-          python examples/2048_v2/board_2048.py
-          python examples/2048_v2/ai_console.py --self-test
+          python examples/2048/board_2048.py
+          python examples/2048/ai_console.py --self-test
       - name: Syntax-check examples
-        run: python -m py_compile examples/2048_v2/board_2048.py examples/2048_v2/demo_bot.py examples/2048_v2/ai_console.py examples/2048_v2/dualsense_backend.py examples/2048_v2/play_dualsense.py
+        run: python -m py_compile examples/2048/board_2048.py examples/2048/demo_bot.py examples/2048/ai_console.py examples/2048/dualsense_backend.py examples/2048/play_dualsense.py

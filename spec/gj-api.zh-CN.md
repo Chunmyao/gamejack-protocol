@@ -1,4 +1,4 @@
-# GameJack v2 GJ API（游戏侧 In / Out 接口）
+# GameJack GJ API（游戏侧 In / Out 接口）
 
 > 本文档为非规范性接口契约，合并原 `In API` 与 `Out API`，定义游戏代码直接调用的 **`GJ API`（插座正面）**。整体分层见 [架构总览](architecture.zh-CN.md)，线格式与协议一致性以 [主规范](protocol.zh-CN.md) 为准。
 

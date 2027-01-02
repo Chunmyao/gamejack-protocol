@@ -1,4 +1,4 @@
-"""Async client for GameJack Protocol v2 (`GameJackV2Client`)."""
+"""Async client for GameJack Protocol (`GameJackClient`)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 
 import websockets
 
-from .agent_backend import PROTOCOL_MAJOR_V2
+from .agent_backend import PROTOCOL_VERSION
 
 _UNSET: Any = object()
 
@@ -21,8 +21,8 @@ def _is_loopback_uri(uri: str) -> bool:
     return host in ("127.0.0.1", "localhost", "::1")
 
 
-class GameJackV2Client:
-    """Async WebSocket client speaking GameJack Protocol v2."""
+class GameJackClient:
+    """Async WebSocket client speaking GameJack Protocol."""
 
     def __init__(self, uri: str) -> None:
         self.uri = uri
@@ -37,7 +37,7 @@ class GameJackV2Client:
         self.current_seq: dict[str, int] = {}
         self.last_frame: dict[str, dict[str, Any]] = {}
 
-    async def __aenter__(self) -> GameJackV2Client:
+    async def __aenter__(self) -> GameJackClient:
         return self
 
     async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
@@ -78,7 +78,7 @@ class GameJackV2Client:
             ws_kwargs["additional_headers"] = additional_headers
 
         self._ws = await asyncio.wait_for(websockets.connect(self.uri, **ws_kwargs), timeout=timeout)
-        join_msg: dict[str, Any] = {"type": "join", "v": PROTOCOL_MAJOR_V2}
+        join_msg: dict[str, Any] = {"type": "join", "v": PROTOCOL_VERSION}
         if client_info is not None:
             join_msg["client_info"] = client_info
         if token is not None:

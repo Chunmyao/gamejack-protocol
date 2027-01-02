@@ -1,7 +1,7 @@
-"""Standalone GameJack Protocol v2 AI Console (external AX semantic viewer + LLM driver).
+"""Standalone GameJack Protocol AI Console (external AX semantic viewer + LLM driver).
 
 Runs independently from any game executable. Connects over WebSocket using
-`GameJackV2Client`, serves a local browser UI (`ai_console.html`) displaying the
+`GameJackClient`, serves a local browser UI (`ai_console.html`) displaying the
 pure semantic view received by AI/accessibility clients, and supports rule-based
 demo play as well as OpenAI-compatible and Anthropic Messages LLM APIs.
 
@@ -36,7 +36,7 @@ for _p in (str(_HERE), str(_SDK_SRC)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from gamejack.v2 import GameJackV2Client  # noqa: E402
+from gamejack import GameJackClient  # noqa: E402
 
 PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
     "rule_2048": {
@@ -110,7 +110,7 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
 }
 
 DEFAULT_SYSTEM_PROMPT = (
-    "你正在通过 GameJack Protocol v2 纯语义协议操作游戏。\n"
+    "你正在通过 GameJack 纯语义协议操作游戏。\n"
     "原则：\n"
     "1. 只能从当前帧 exposed.actions 提供的合法动作中选择一个执行。\n"
     "2. 若当前是 2048，保持最大方块稳定在左下角并维持单调梯度，优先合并并留出空格。\n"
@@ -200,7 +200,7 @@ def _http_post_json(
         raise RuntimeError(f"LLM HTTP {exc.code}: {body}") from exc
 
 
-def _build_v2_tools(act_actions: list[str], action_defs: dict[str, Any]) -> list[dict[str, Any]]:
+def _build_tools(act_actions: list[str], action_defs: dict[str, Any]) -> list[dict[str, Any]]:
     action_hints = []
     for name in act_actions:
         adef = action_defs.get(name) or {}
@@ -212,7 +212,7 @@ def _build_v2_tools(act_actions: list[str], action_defs: dict[str, Any]) -> list
             "type": "function",
             "function": {
                 "name": "gamejack_act",
-                "description": "向 GameJack v2 游戏提交一步语义动作。",
+                "description": "向 GameJack 游戏提交一步语义动作。",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -253,7 +253,7 @@ def _is_2d_matrix(value: Any) -> bool:
     )
 
 
-def _format_v2_frame_prompt(
+def _format_frame_prompt(
     frame: dict[str, Any],
     action_defs: dict[str, Any],
     game_info: dict[str, Any] | None,
@@ -296,7 +296,7 @@ def _format_v2_frame_prompt(
     if "menu" in state:
         lines.append(f"menu: {json.dumps(state['menu'], ensure_ascii=False)}")
 
-    # Include any other non-scalar state fields for generic v2 games
+    # Include any other non-scalar state fields for generic games
     for k, v in state.items():
         if k in ("board", "settings", "menu"):
             continue
@@ -401,8 +401,8 @@ def _call_anthropic(
     return None, pt, ct
 
 
-class V2AIConsoleController:
-    """Single-owner asyncio controller managing a GameJack v2 WebSocket session and AI loop."""
+class AIConsoleController:
+    """Single-owner asyncio controller managing a GameJack WebSocket session and AI loop."""
 
     def __init__(self, default_ws_uri: str = "ws://127.0.0.1:8765") -> None:
         self._lock = threading.Lock()
@@ -429,7 +429,7 @@ class V2AIConsoleController:
         self._events: deque[dict[str, Any]] = deque(maxlen=120)
 
         # Asyncio loop internals (owned exclusively by background thread)
-        self._client: GameJackV2Client | None = None
+        self._client: GameJackClient | None = None
         self._reader_task: asyncio.Task[None] | None = None
         self._ai_task: asyncio.Task[None] | None = None
         self._pending_acks: dict[str, asyncio.Future[dict[str, Any]]] = {}
@@ -438,7 +438,7 @@ class V2AIConsoleController:
 
         self._loop_ready = threading.Event()
         self._loop: asyncio.AbstractEventLoop | None = None
-        self._thread = threading.Thread(target=self._run_loop_thread, name="gj-v2-ai-console", daemon=True)
+        self._thread = threading.Thread(target=self._run_loop_thread, name="gj-ai-console", daemon=True)
         self._thread.start()
         self._loop_ready.wait(timeout=5.0)
 
@@ -530,7 +530,7 @@ class V2AIConsoleController:
                 return False
         return True
 
-    async def _reader_loop(self, client: GameJackV2Client) -> None:
+    async def _reader_loop(self, client: GameJackClient) -> None:
         try:
             while self._client is client:
                 msg = await client.recv(timeout=60.0)
@@ -614,8 +614,8 @@ class V2AIConsoleController:
             self._last_ack = None
             self._last_error = ""
 
-        client = GameJackV2Client(ws_uri)
-        client_info = {"name": "gj-v2-ai-console", "version": "0.1.0"}
+        client = GameJackClient(ws_uri)
+        client_info = {"name": "gj-ai-console", "version": "0.1.0"}
         reconnected_flag = False
         try:
             reply = await client.connect(client_info=client_info, token=saved_token, timeout=5.0)
@@ -822,8 +822,8 @@ class V2AIConsoleController:
                         intent = f"规则策略：{action}"
                         thought = f"从合法动作 {act_actions} 中按优先序选择 {action}"
                     else:
-                        user_msg = _format_v2_frame_prompt(frame, action_defs, game_info)
-                        tools = _build_v2_tools(act_actions, action_defs)
+                        user_msg = _format_frame_prompt(frame, action_defs, game_info)
+                        tools = _build_tools(act_actions, action_defs)
                         call_msgs = [*history, {"role": "user", "content": user_msg}]
                         if api_type == "anthropic":
                             decision, pt, ct = await asyncio.to_thread(
@@ -1110,7 +1110,7 @@ class V2AIConsoleController:
 
 
 class _ConsoleHTTPHandler(SimpleHTTPRequestHandler):
-    controller: V2AIConsoleController | None = None
+    controller: AIConsoleController | None = None
     shutdown_event: threading.Event | None = None
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -1219,7 +1219,7 @@ class _ConsoleHTTPHandler(SimpleHTTPRequestHandler):
 def _start_http_server(
     host: str,
     port: int,
-    controller: V2AIConsoleController,
+    controller: AIConsoleController,
     shutdown_event: threading.Event,
 ) -> ThreadingHTTPServer:
     class _BoundHandler(_ConsoleHTTPHandler):
@@ -1230,7 +1230,7 @@ def _start_http_server(
     handler = functools.partial(_BoundHandler, directory=str(_HERE))
     httpd = ThreadingHTTPServer((host, port), handler)
     httpd.daemon_threads = True
-    thread = threading.Thread(target=httpd.serve_forever, name="gj-v2-console-http", daemon=True)
+    thread = threading.Thread(target=httpd.serve_forever, name="gj-console-http", daemon=True)
     thread.start()
     return httpd
 
@@ -1252,7 +1252,7 @@ def _http_json(
 
 def _run_self_test() -> int:
     from board_2048 import Board2048, GameSettings
-    from gamejack.v2 import AgentBackend, GameJackInHost, ThreadedAgentBackend
+    from gamejack import AgentBackend, GameJackInHost, ThreadedAgentBackend
 
     def _spawn_game(seed: int = 2048) -> tuple[Board2048, GameJackInHost, ThreadedAgentBackend, threading.Event, threading.Thread]:
         settings = GameSettings()
@@ -1277,7 +1277,7 @@ def _run_self_test() -> int:
 
     game, host, bridge, stop_ev, ticker = _spawn_game()
     ws_uri = f"ws://127.0.0.1:{bridge.bound_port}"
-    ctrl = V2AIConsoleController(ws_uri)
+    ctrl = AIConsoleController(ws_uri)
     sd_ev = threading.Event()
     httpd = _start_http_server("127.0.0.1", 0, ctrl, sd_ev)
     base_url = f"http://127.0.0.1:{httpd.server_address[1]}"
@@ -1386,8 +1386,8 @@ def _run_self_test() -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="GameJack Protocol v2 standalone AI Console")
-    parser.add_argument("--ws-uri", default="ws://127.0.0.1:8765", help="GameJack v2 WebSocket URI")
+    parser = argparse.ArgumentParser(description="GameJack Protocol standalone AI Console")
+    parser.add_argument("--ws-uri", default="ws://127.0.0.1:8765", help="GameJack WebSocket URI")
     parser.add_argument("--host", default="127.0.0.1", help="Console HTTP bind host (default: 127.0.0.1)")
     parser.add_argument("--ui-port", type=int, default=8770, help="Console HTTP bind port (default: 8770)")
     parser.add_argument("--no-open", action="store_true", help="Do not open browser automatically")
@@ -1397,12 +1397,12 @@ def main() -> int:
     if args.self_test:
         return _run_self_test()
 
-    ctrl = V2AIConsoleController(args.ws_uri)
+    ctrl = AIConsoleController(args.ws_uri)
     shutdown_event = threading.Event()
     httpd = _start_http_server(args.host, args.ui_port, ctrl, shutdown_event)
     bound_port = httpd.server_address[1]
     ui_url = f"http://{args.host}:{bound_port}/ai_console.html"
-    print(f"GameJack v2 AI Console listening on {ui_url}", flush=True)
+    print(f"GameJack AI Console listening on {ui_url}", flush=True)
     print(f"Target game WS: {args.ws_uri}", flush=True)
     if not args.no_open:
         webbrowser.open(ui_url)

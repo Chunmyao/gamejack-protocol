@@ -1,7 +1,7 @@
 """Unified GameJack CLI (`gj`).
 
 Subcommands:
-- `gj check <uri> [--protocol auto|2] [--actors N] [--read-only] [--check-leave] [--skip-origin-check]`
+- `gj check <uri> [--actors N] [--read-only] [--check-leave] [--skip-origin-check]`
 - `gj list [--registry-dir PATH] [--json]`
 """
 
@@ -12,8 +12,8 @@ import asyncio
 import json
 import sys
 
-from gamejack.v2.check import probe_protocol_version, run_v2_conformance
-from gamejack.v2.discovery import list_live_instances
+from gamejack.check import probe_protocol_version, run_conformance
+from gamejack.discovery import list_live_instances
 
 
 def _cmd_check(argv: list[str]) -> int:
@@ -22,12 +22,6 @@ def _cmd_check(argv: list[str]) -> int:
         description="Run black-box GameJack conformance checks against a live server.",
     )
     parser.add_argument("uri", help="WebSocket server URI, e.g. ws://127.0.0.1:8765")
-    parser.add_argument(
-        "--protocol",
-        choices=("auto", "2"),
-        default="auto",
-        help="Target wire protocol version (default: auto)",
-    )
     parser.add_argument(
         "--actors",
         "--players",
@@ -54,20 +48,17 @@ def _cmd_check(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     try:
-        proto = args.protocol
-        if proto == "auto":
-            proto = asyncio.run(probe_protocol_version(args.uri))
-
+        proto = asyncio.run(probe_protocol_version(args.uri))
         if proto != "2":
             print(
-                f"[FAIL] Detected legacy protocol v{proto}; main only supports wire protocol v2. "
+                f"[FAIL] Detected unsupported legacy protocol v{proto}. "
                 "Use the archived 'v1' branch for legacy v1.0 servers.",
                 file=sys.stderr,
             )
             return 1
 
         result = asyncio.run(
-            run_v2_conformance(
+            run_conformance(
                 args.uri,
                 actors=args.actors,
                 skip_origin_check=args.skip_origin_check,
@@ -81,7 +72,7 @@ def _cmd_check(argv: list[str]) -> int:
 
     for item in result["passed"]:
         print(f"[PASS] {item}")
-    print(f"ALL CHECKS PASSED ({len(result['passed'])}/{len(result['passed'])}) [protocol v{proto}]")
+    print(f"ALL CHECKS PASSED ({len(result['passed'])}/{len(result['passed'])})")
     return 0
 
 

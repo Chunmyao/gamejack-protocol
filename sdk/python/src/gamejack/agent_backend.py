@@ -1,10 +1,10 @@
-"""GameJack Protocol v2 WebSocket Agent Backend (`AgentBackend`).
+"""GameJack Protocol WebSocket Agent Backend (`AgentBackend`).
 
 Implements the network plug attached to `GameJackInHost`:
 - Default loopback-only listener (`127.0.0.1` / `::1`) with fail-closed `Origin` whitelist
 - Strict JSON decoding rejecting `NaN` / `Infinity` / `-Infinity`
 - WebSocket heartbeat (`ping_interval=15`, `ping_timeout=10`) & `max_message_size` enforcement
-- Full v2 Session state machine (`join`, `joined`, `sync`, `leave`, `error`)
+- Full Session state machine (`join`, `joined`, `sync`, `leave`, `error`)
 - Single-token & batch-tokens reconnect takeover with monotonic per-actor generation
 - Constant-time token verification (`secrets.compare_digest`), 128-bit tokens (`tok_<32 hex>`)
 - Voluntary `leave` token revocation and non-reusable actor slots within a Session
@@ -34,7 +34,7 @@ from .discovery import unregister_instance as _unregister_instance
 from .host_in import GameJackInHost
 from .out_pipeline import OutboundRecord
 
-PROTOCOL_MAJOR_V2 = "2"
+PROTOCOL_VERSION = "2"
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 _FORWARDED_TYPES = frozenset({"act", "signal", "goal.start", "goal.cancel", "sync"})
 
@@ -68,7 +68,7 @@ class _ConnState:
 
 
 class AgentBackend:
-    """GameJack Protocol v2 WebSocket server backend attached to a `GameJackInHost`."""
+    """GameJack Protocol WebSocket server backend attached to a `GameJackInHost`."""
 
     def __init__(
         self,
@@ -341,7 +341,7 @@ class AgentBackend:
             await self._send_error_and_close(ws, "malformed")
             return False
 
-        if msg.get("v") != PROTOCOL_MAJOR_V2:
+        if msg.get("v") != PROTOCOL_VERSION:
             await self._send_error_and_close(ws, "version_mismatch")
             return False
 
@@ -443,7 +443,7 @@ class AgentBackend:
         ]
         joined_msg: dict[str, Any] = {
             "type": "joined",
-            "v": PROTOCOL_MAJOR_V2,
+            "v": PROTOCOL_VERSION,
             "session_id": self.session_id,
             "game": {"name": self.game_name, "version": self.game_version},
             "actors": joined_actors,
@@ -527,7 +527,7 @@ class AgentBackend:
 class ThreadedAgentBackend:
     """Thread-safe wrapper running `AgentBackend` on a dedicated daemon asyncio thread.
 
-    Lets a synchronous game loop (e.g. 60 FPS pygame window) expose a live v2 WebSocket
+    Lets a synchronous game loop (e.g. 60 FPS pygame window) expose a live WebSocket
     port without blocking rendering or risking out-of-order concurrent sends.
     """
 

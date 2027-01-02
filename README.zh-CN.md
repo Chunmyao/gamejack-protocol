@@ -6,7 +6,7 @@
 > **命名与免责声明**：本项目（开源仓库 `gamejack-protocol`）为**非视觉、语义原生游戏外设协议**，与德国 Engelmann Software 旗下的 GameJack 光驱/镜像软件**无任何关联**。
 
 > [!NOTE]
-> **当前分支状态**：`main` 为当前主干的 **GameJack** 协议（线版本 `"2"`、UX / Host / AX 三层拆分架构、Python 参考 SDK `2.0.0a1`、本机自动发现、黑盒一致性检查器 `gj check` / `gj list` 与 `examples/2048_v2/` 完整样板）。既有 v1.0 已从 `main` 完整移除，归档于 `v1` 分支。
+> **当前分支状态**：`main` 为当前主干的 **GameJack** 协议（线版本 `"2"`、UX / Host / AX 三层拆分架构、Python 参考 SDK `2.0.0a1`、本机自动发现、黑盒一致性检查器 `gj check` / `gj list` 与 `examples/2048/` 完整样板）。既有 v1.0 已从 `main` 完整移除，归档于 `v1` 分支。
 
 **GameJack（GJ）** 是一个面向 **AI Agent、无障碍读屏软件与自动化终端** 的**非视觉、语义原生（Semantic-Native）游戏外设协议**，采用清晰的 **UX / Host / AX** 三层解耦架构：
 
@@ -20,7 +20,7 @@
 
 ```text
 gamejack-protocol/
-├── v2/                             # GameJack 文档、Schema 与一致性样本
+├── spec/                           # GameJack 文档、Schema 与一致性样本
 │   ├── README.md                   # 分角色阅读指南（UX / Host / AX）
 │   ├── architecture.zh-CN.md       # 三层架构总览
 │   ├── gj-api.zh-CN.md             # 游戏侧 GJ API 指南（In / Out）
@@ -29,27 +29,27 @@ gamejack-protocol/
 │   ├── integration.zh-CN.md        # 引擎接入与打包指南
 │   ├── schema/protocol.schema.json # 机器可读 JSON Schema
 │   └── conformance/                # 语言无关的 valid/ & invalid/ 样本集
-├── sdk/python/src/gamejack/
-│   ├── v2/                         # 参考 Python SDK
-│   │   ├── host_in.py              # 统一 In/Out Host 内核与震动旁路
-│   │   ├── out_pipeline.py         # 顺序屏障、frame 合帧与 warn 聚合
-│   │   ├── params.py               # 受限 JSON Schema 参数校验器
-│   │   ├── agent_backend.py        # 默认回环 WS AgentBackend 与 ThreadedAgentBackend
-│   │   ├── client.py               # 异步 GameJackV2Client（act/signal/goal）
-│   │   ├── discovery.py            # 零密钥本机运行态实例自动发现
-│   │   └── check.py                # 黑盒协议一致性检查器
-│   ├── __init__.py                 # 顶层导出（`gamejack` 与 `gamejack.v2`）
+├── sdk/python/src/gamejack/        # 参考 Python SDK
+│   ├── __init__.py                 # 顶层导出（`gamejack`）
+│   ├── host_in.py                  # 统一 In/Out Host 内核与震动旁路
+│   ├── out_pipeline.py             # 顺序屏障、frame 合帧与 warn 聚合
+│   ├── params.py                   # 受限 JSON Schema 参数校验器
+│   ├── types.py                    # 核心数据结构与 GJHostProtocol
+│   ├── agent_backend.py            # 默认回环 WS AgentBackend 与 ThreadedAgentBackend
+│   ├── client.py                   # 异步 GameJackClient（act/signal/goal）
+│   ├── discovery.py                # 零密钥本机运行态实例自动发现
+│   ├── check.py                    # 黑盒协议一致性检查器
 │   ├── cli.py                      # `gj check` / `gj list` 命令行入口
 │   └── schemas/protocol.schema.json # 内置 JSON Schema
 ├── conformance/
-│   ├── test_v2_schema.py           # 官方 JSON Schema 样本校验
-│   ├── test_v2_in.py               # In 内核测试
-│   ├── test_v2_out.py              # Out 管线与震动旁路测试
-│   ├── test_v2_session.py          # 真实 WS 握手、重连、Origin 与模式测试
-│   ├── test_v2_discovery.py        # 自动发现与客户端 goal 线格式测试
-│   └── test_v2_check.py            # 黑盒检查器与 `gj` CLI 测试
+│   ├── test_schema.py              # 官方 JSON Schema 样本校验
+│   ├── test_in.py                  # In 内核测试
+│   ├── test_out.py                 # Out 管线与震动旁路测试
+│   ├── test_session.py             # 真实 WS 握手、重连、Origin 与模式测试
+│   ├── test_discovery.py           # 自动发现与客户端 goal 线格式测试
+│   └── test_check.py               # 黑盒检查器与 `gj` CLI 测试
 ├── examples/
-│   └── 2048_v2/                    # 完整样板（gui / headless / watch / assist）
+│   └── 2048/                       # 完整样板（gui / headless / watch / assist）
 │       ├── board_2048.py           # 符合 AX 规范的 2048 引擎与 GameSettings
 │       ├── dualsense_backend.py    # SDL2 手柄 UX 后端与震动反馈
 │       ├── play_dualsense.py       # 支持游戏内实时切换模式的单 exe 入口
@@ -68,15 +68,15 @@ gamejack-protocol/
 python -m pip install -e "./sdk/python[dev]"
 
 # 运行全套一致性测试
-python -m unittest conformance/test_v2_schema.py conformance/test_v2_in.py conformance/test_v2_out.py conformance/test_v2_session.py conformance/test_v2_discovery.py conformance/test_v2_check.py -v
+python -m unittest conformance/test_schema.py conformance/test_in.py conformance/test_out.py conformance/test_session.py conformance/test_discovery.py conformance/test_check.py -v
 
 # 运行 2048 引擎与独立 AI 控制台自检
-python examples/2048_v2/board_2048.py
-python examples/2048_v2/ai_console.py --self-test
+python examples/2048/board_2048.py
+python examples/2048/ai_console.py --self-test
 
 # 启动无头 2048 服务与示例 bot（两个终端）
-python examples/2048_v2/play_dualsense.py --mode headless --port 8765
-python examples/2048_v2/demo_bot.py --uri ws://127.0.0.1:8765 --steps 30 --restart-on-over
+python examples/2048/play_dualsense.py --mode headless --port 8765
+python examples/2048/demo_bot.py --uri ws://127.0.0.1:8765 --steps 30 --restart-on-over
 
 # 发现本机运行中的实例并运行黑盒一致性检查
 gj list
@@ -84,14 +84,14 @@ gj check ws://127.0.0.1:8765
 
 # （可选）安装 pygame-ce 体验窗口 / DualSense 手柄 / 观战与无障碍模式
 python -m pip install pygame-ce
-python examples/2048_v2/play_dualsense.py --mode gui
+python examples/2048/play_dualsense.py --mode gui
 ```
 
 ---
 
 ## 规范要点
 
-- **主规范**：见 [v2/protocol.zh-CN.md](v2/protocol.zh-CN.md) 与 [v2/schema/protocol.schema.json](v2/schema/protocol.schema.json)。
+- **主规范**：见 [spec/protocol.zh-CN.md](spec/protocol.zh-CN.md) 与 [spec/schema/protocol.schema.json](spec/schema/protocol.schema.json)。
 - **三类输入原语**：`act`（离散动作 + `ack`）、`signal`（持续/增量输入 + 租约 `ttl_ms` 自动归零）、`goal`（`goal.start` / `goal.cancel` + `goal_event`）。
 - **暴露门控与恢复**：每帧明确 `exposed.name` 与严格合法的 `exposed.actions`；`strict_seq` 拒收时附带 `current_seq` 恢复提示。
 - **安全不变量**：默认仅回环监听、Fail-Closed `Origin` 白名单、128 位 `tok_<32 hex>` 常量时间校验重连令牌，以及零密钥本机实例发现文件。

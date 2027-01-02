@@ -1,4 +1,4 @@
-"""GameJack v2 Out pipeline (Spec sections 8.1, 8.4, 8.6, 10.1).
+"""GameJack Out pipeline (Spec sections 8.1, 8.4, 8.6, 10.1).
 
 Handles:
 - Player state isolation guard (forbids seed, god_view, debug_*, _internal_*)

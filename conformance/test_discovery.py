@@ -1,4 +1,4 @@
-"""Conformance tests for GameJack v2 local discovery & client goal helpers."""
+"""Conformance tests for GameJack local discovery & client goal helpers."""
 
 from __future__ import annotations
 
@@ -15,17 +15,17 @@ _SDK_SRC = str(_REPO_ROOT / "sdk" / "python" / "src")
 if _SDK_SRC not in sys.path:
     sys.path.insert(0, _SDK_SRC)
 
-from gamejack.v2 import (  # noqa: E402
+from gamejack import (  # noqa: E402
     ActorSpec,
     AgentBackend,
     GameJackInHost,
-    GameJackV2Client,
+    GameJackClient,
     list_live_instances,
     register_instance,
 )
 
 
-class TestV2DiscoveryAndGoals(unittest.IsolatedAsyncioTestCase):
+class TestDiscoveryAndGoals(unittest.IsolatedAsyncioTestCase):
     async def test_agent_backend_registers_updates_and_unregisters_cleanly(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             reg_dir = Path(tmp) / "instances"
@@ -111,7 +111,7 @@ class TestV2DiscoveryAndGoals(unittest.IsolatedAsyncioTestCase):
 
     async def test_client_goal_start_and_cancel_wire_shapes(self) -> None:
         sent_messages: list[dict[str, object]] = []
-        client = GameJackV2Client("ws://127.0.0.1:8765")
+        client = GameJackClient("ws://127.0.0.1:8765")
 
         async def _capture(payload: dict[str, object] | str) -> None:
             sent_messages.append(json.loads(payload) if isinstance(payload, str) else payload)

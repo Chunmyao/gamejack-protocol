@@ -2,47 +2,35 @@
 
 from __future__ import annotations
 
-from gamejack.v2 import (
-    ALLOWED_SCHEMA_KEYWORDS,
-    PROTOCOL_MAJOR_V2,
+from .agent_backend import PROTOCOL_VERSION, AgentBackend, ThreadedAgentBackend, loads_strict
+from .check import probe_protocol_version, run_conformance, validate_frame
+from .client import GameJackClient
+from .discovery import (
+    default_registry_dir,
+    is_pid_alive,
+    list_live_instances,
+    register_instance,
+    unregister_instance,
+)
+from .host_in import GameJackInHost
+from .out_pipeline import OutPipeline, OutboundRecord, validate_exposed_name, validate_player_state
+from .params import ALLOWED_SCHEMA_KEYWORDS, validate_params_schema_def, validate_params_value
+from .types import (
     TERMINAL_GOAL_STATUSES,
     ActCommand,
     ActionDef,
     ActorEvent,
     ActorSpec,
-    AgentBackend,
     ExposedState,
     GJHostProtocol,
-    GameJackInHost,
-    GameJackV2Client,
     GoalCancelCommand,
     GoalInstance,
     GoalStartCommand,
     LocalBackendCallback,
-    OutPipeline,
-    OutboundRecord,
-    ThreadedAgentBackend,
-    default_registry_dir,
-    is_pid_alive,
-    list_live_instances,
-    loads_strict,
-    probe_protocol_version,
-    register_instance,
-    run_v2_conformance,
-    unregister_instance,
-    validate_exposed_name,
-    validate_params_schema_def,
-    validate_params_value,
-    validate_player_state,
-    validate_v2_frame,
 )
-
-PROTOCOL_VERSION = PROTOCOL_MAJOR_V2
-GameJackClient = GameJackV2Client
 
 __all__ = [
     "ALLOWED_SCHEMA_KEYWORDS",
-    "PROTOCOL_MAJOR_V2",
     "PROTOCOL_VERSION",
     "TERMINAL_GOAL_STATUSES",
     "ActCommand",
@@ -54,7 +42,6 @@ __all__ = [
     "GJHostProtocol",
     "GameJackClient",
     "GameJackInHost",
-    "GameJackV2Client",
     "GoalCancelCommand",
     "GoalInstance",
     "GoalStartCommand",
@@ -68,11 +55,11 @@ __all__ = [
     "loads_strict",
     "probe_protocol_version",
     "register_instance",
-    "run_v2_conformance",
+    "run_conformance",
     "unregister_instance",
     "validate_exposed_name",
+    "validate_frame",
     "validate_params_schema_def",
     "validate_params_value",
     "validate_player_state",
-    "validate_v2_frame",
 ]
