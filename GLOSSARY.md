@@ -13,7 +13,7 @@ A device or network endpoint (agent client, physical gamepad, keyboard, or acces
 _Avoid_: Controller, bot, peripheral
 
 **Actor**:
-A game-side control slot bound to a **Terminal**, owning an independent **Exposed Controls** gate, **Current Sequence (`current_seq`)**, deduplication window, and active **Goal** set; not a human, device, or **Driver**. The identifiers `spectator` and `spectator_omniscient` are protocol-reserved and cannot be declared as ordinary **Actor** slots.
+A game-side control slot bound to a **Terminal**, owning an independent **Exposed Controls** gate, **Current Sequence (`current_seq`)**, deduplication window, and active **Goal** set; not a human, device, or **Driver**. The identifiers `spectator`, `spectator_omniscient`, and `$system` are protocol-reserved and cannot be declared as ordinary **Actor** slots.
 _Avoid_: Seat (legacy `RFC-1.0` term), client, player, operator identity
 
 **Host**:

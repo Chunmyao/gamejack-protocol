@@ -1143,7 +1143,10 @@ class ProtocolUpgradeAuditRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(flushed[0]["actor"], "spectator_omniscient")
         self.assertEqual(flushed[0]["state"], {"hand": "ace_spades"})
         thoughts = [m for m in flushed if m["type"] == "thought_event"]
-        self.assertEqual(len(thoughts), 10)
+        self.assertEqual(len(thoughts), 11)
+        self.assertEqual(thoughts[0]["actor"], "$system")
+        self.assertIn("50", thoughts[0]["text"])
+        self.assertEqual(thoughts[1]["actor"], "p1")
         self.assertEqual(thoughts[-1]["text"], "t59")
 
     async def test_client_reconnect_syncs_action_defs_params_big_int_and_bool_default(self) -> None:
@@ -1342,6 +1345,136 @@ class ProtocolUpgradeAuditRegressionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(warn["code"], "extension_disabled")
         finally:
             await backend.stop()
+
+    async def test_handoff_source_closed_preserves_target_and_client_guards(self) -> None:
+        host_a = GameJackInHost(allow_handoff=True)
+        host_a.register_actions(_street_actions())
+        host_a.declare_actors([ActorSpec("p1")])
+        host_a.set_exposed("p1", "lobby", ["street.chat"])
+
+        host_b = GameJackInHost()
+        host_b.register_actions(_street_actions())
+        host_b.declare_actors([ActorSpec("p1")])
+        host_b.set_exposed("p1", "lobby", ["street.chat"])
+
+        backend_a = AgentBackend(host_a, game_name="src", port=0, loopback_auth_delay_ms=0, register_instance=False)
+        backend_b = AgentBackend(host_b, game_name="dst", port=0, loopback_auth_delay_ms=0, register_instance=False)
+        port_a = await backend_a.start()
+        port_b = await backend_b.start()
+        uri_a = f"ws://127.0.0.1:{port_a}"
+        uri_b = f"ws://127.0.0.1:{port_b}"
+        try:
+            async with GameJackClient(uri_a) as c_a:
+                await c_a.connect(extensions=["handoff"])
+                # send_raw rejects non-finite NaN
+                with self.assertRaises(ValueError):
+                    await c_a.send_raw({"type": "signal", "action": "move", "value": float("nan")})
+
+                # Drop source server before follow_handoff sends leave(); target MUST stay alive
+                await backend_a.stop()
+                target_client, joined_b = await c_a.follow_handoff(
+                    {"type": "handoff", "actor": "p1", "target_uri": uri_b}
+                )
+                try:
+                    self.assertEqual(joined_b["type"], "joined")
+                    self.assertIsNotNone(target_client._ws)
+                    await target_client.sync()
+                    await asyncio.sleep(0.03)
+                    host_b.tick(16)
+                    host_b.emit_frame("p1", {"ready": True})
+                    await backend_b.flush_outbound()
+                    frame_b = _validate(await target_client.recv())
+                    self.assertEqual(frame_b["type"], "frame")
+                    self.assertEqual(frame_b["state"], {"ready": True})
+                finally:
+                    await target_client.close()
+        finally:
+            await backend_a.stop()
+            await backend_b.stop()
+
+        # Non-object JSON reply on join closes socket cleanly instead of raising AttributeError
+        async def _send_array(ws: Any) -> None:
+            await ws.recv()
+            await ws.send("[]")
+
+        async with websockets.asyncio.server.serve(_send_array, "127.0.0.1", 0) as srv:
+            bad_port = int(srv.sockets[0].getsockname()[1])
+            c_bad = GameJackClient(f"ws://127.0.0.1:{bad_port}")
+            with self.assertRaises(ValueError):
+                await c_bad.connect()
+            self.assertIsNone(c_bad._ws)
+
+    async def test_send_records_isolation_unauth_warn_cap_and_system_actor_reserved(self) -> None:
+        from gamejack import OutboundRecord
+        from gamejack.agent_backend import _ConnState
+
+        # 1. Host & schema reserve "$system"
+        host = GameJackInHost()
+        with self.assertRaises(ValueError):
+            host.declare_actors([ActorSpec("$system")])
+        bad_joined = {
+            "type": "joined",
+            "v": "1",
+            "session_id": "ses_sys",
+            "game": {"name": "demo", "version": "1.0.0"},
+            "actors": [
+                {
+                    "actor": "$system",
+                    "current_seq": 0,
+                    "token": "tok_00112233445566778899aabbccddeeff",
+                    "exposed": {"name": "waiting", "actions": []},
+                    "goals": [],
+                    "finished_goals": [],
+                }
+            ],
+            "action_defs": {},
+            "capabilities": {"copilot": False},
+            "limits": {"max_message_size": 1048576, "max_actors_per_join": 8},
+        }
+        with self.assertRaises(jsonschema.ValidationError):
+            jsonschema.validate(bad_joined, SCHEMA)
+
+        # 2. OutPipeline._unauth_flushed_warns stays bounded under flood before flush()
+        out = OutPipeline(warn_window_ms=1000, max_warn_windows=5)
+        for i in range(100):
+            out.record_warn("evil", f"fake_{i}", f"act_{i}", "actor_unauthorized", 1000)
+        self.assertLessEqual(len(out._unauth_flushed_warns), 5)
+        flushed = out.flush(now_ms=2500)
+        self.assertLessEqual(len(flushed), 10)
+
+        # 3. send_records isolates NaN error and closes timed-out socket without blocking peers
+        class _FakeWs:
+            def __init__(self, *, timeout: bool = False) -> None:
+                self.sent: list[str] = []
+                self.closed = False
+                self._timeout = timeout
+
+            async def send(self, payload: str) -> None:
+                if self._timeout:
+                    raise asyncio.TimeoutError("stalled")
+                self.sent.append(payload)
+
+            async def close(self, code: int = 1000, reason: str = "") -> None:
+                _ = (code, reason)
+                self.closed = True
+
+        backend = AgentBackend(host, game_name="send-iso", port=0, register_instance=False)
+        ws_ok = _FakeWs()
+        ws_slow = _FakeWs(timeout=True)
+        backend._conns["ok"] = _ConnState(conn_id="ok", ws=ws_ok)  # type: ignore[arg-type]
+        backend._conns["slow"] = _ConnState(conn_id="slow", ws=ws_slow)  # type: ignore[arg-type]
+
+        sent = await backend.send_records(
+            [
+                OutboundRecord(conn_id="ok", message={"type": "frame", "bad": float("nan")}),
+                OutboundRecord(conn_id="slow", message={"type": "error", "code": "malformed"}),
+                OutboundRecord(conn_id="ok", message={"type": "error", "code": "malformed"}),
+            ]
+        )
+        self.assertEqual(sent, 1)
+        self.assertEqual(len(ws_ok.sent), 1)
+        self.assertTrue(ws_slow.closed)
+        self.assertNotIn("slow", backend._conns)
 
 
 if __name__ == "__main__":

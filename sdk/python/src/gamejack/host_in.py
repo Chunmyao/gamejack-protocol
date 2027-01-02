@@ -1235,6 +1235,19 @@ class GameJackInHost:
             self._last_released_omniscient_frame = msg
             for cid in list(self._omniscient_conns):
                 self._out.enqueue_omniscient_frame(cid, copy.deepcopy(msg))
+        if self._omniscient_thought_queue and self._omniscient_thought_queue[0][0] <= now and self._dropped_omniscient_thoughts > 0:
+            dropped = self._dropped_omniscient_thoughts
+            self._dropped_omniscient_thoughts = 0
+            for cid in list(self._omniscient_conns):
+                self._out.enqueue_thought_event(
+                    cid,
+                    {
+                        "type": "thought_event",
+                        "actor": "$system",
+                        "text": f"[buffer_overflow] {dropped} buffered thought_event(s) dropped before release",
+                        "emitted_ms": now,
+                    },
+                )
         while self._omniscient_thought_queue and self._omniscient_thought_queue[0][0] <= now:
             _, msg = self._omniscient_thought_queue.popleft()
             for cid in list(self._omniscient_conns):

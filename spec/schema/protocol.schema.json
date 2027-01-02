@@ -554,7 +554,8 @@
                 "not": {
                   "enum": [
                     "spectator",
-                    "spectator_omniscient"
+                    "spectator_omniscient",
+                    "$system"
                   ]
                 }
               },

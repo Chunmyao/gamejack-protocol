@@ -191,6 +191,8 @@ class GameJackClient:
         try:
             await self._ws.send(json.dumps(join_msg, ensure_ascii=False, allow_nan=False))
             reply = loads_strict(await asyncio.wait_for(self._ws.recv(), timeout=timeout))
+            if not isinstance(reply, dict):
+                raise ValueError("Expected JSON object in join reply")
         except Exception:
             await self.close()
             raise
@@ -275,6 +277,8 @@ class GameJackClient:
                 raise asyncio.TimeoutError("Timed out waiting for message")
             raw = await asyncio.wait_for(self._ws.recv(), timeout=remaining)
             msg = loads_strict(raw)
+            if not isinstance(msg, dict):
+                raise ValueError("Expected JSON object message from server")
             mtype = msg.get("type")
             if mtype == "frame":
                 actor = msg.get("actor")
@@ -296,7 +300,7 @@ class GameJackClient:
 
     async def send_raw(self, payload: dict[str, Any] | str) -> None:
         assert self._ws is not None, "Client is not connected"
-        data = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
+        data = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False, allow_nan=False)
         await self._ws.send(data)
 
     async def act(
@@ -493,9 +497,10 @@ class GameJackClient:
         if self._ws is not None:
             try:
                 await self.leave(actor=actor)
+            except (websockets.exceptions.ConnectionClosed, OSError):
+                await self.close()
             except Exception:
-                await target_client.close()
-                raise
+                await self.close()
         return target_client, reply
 
     async def close(self) -> None:

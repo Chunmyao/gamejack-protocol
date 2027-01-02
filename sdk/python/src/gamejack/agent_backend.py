@@ -291,11 +291,17 @@ class AgentBackend:
             conn = self._conns.get(rec.conn_id)
             if conn is None:
                 continue
-            payload = json.dumps(rec.message, ensure_ascii=False, allow_nan=False)
             try:
+                payload = json.dumps(rec.message, ensure_ascii=False, allow_nan=False)
                 await asyncio.wait_for(conn.ws.send(payload), timeout=5.0)
                 sent += 1
-            except (ConnectionClosed, asyncio.TimeoutError, OSError, TypeError, ValueError):
+            except asyncio.TimeoutError:
+                self._conns.pop(rec.conn_id, None)
+                try:
+                    await asyncio.wait_for(conn.ws.close(code=1011, reason="send timeout"), timeout=1.0)
+                except Exception:
+                    pass
+            except (ConnectionClosed, OSError, TypeError, ValueError):
                 pass
         return sent
 
@@ -305,7 +311,7 @@ class AgentBackend:
 
     async def _send_json(self, ws: ServerConnection, msg: dict[str, Any]) -> None:
         try:
-            await ws.send(json.dumps(msg, ensure_ascii=False))
+            await ws.send(json.dumps(msg, ensure_ascii=False, allow_nan=False))
         except ConnectionClosed:
             pass
 

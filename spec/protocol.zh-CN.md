@@ -805,7 +805,7 @@ Host 必须对本地设备与网络终端的输入执行同一暴露门控、动
 
 ### 10.1 Actor 隔离
 
-- 每个 Actor 必须拥有独立的暴露清单、去重窗口与任务集合。`"spectator"` 与 `"spectator_omniscient"` 为协议保留标识，普通 Actor 槽位严禁声明使用这两个名称。
+- 每个 Actor 必须拥有独立的暴露清单、去重窗口与任务集合。`"spectator"`、`"spectator_omniscient"` 与 `"$system"` 为协议保留标识，普通 Actor 槽位严禁声明使用这三个名称。
 - 帧与事件必须按 Actor 发送。服务端不得把某 Actor 的 `token` 发送给其他 Actor。
 - 客户端仅可操作其连接绑定的 Actor。越权操作必须返回 `actor_unauthorized`，且该错误不得携带额外恢复信息。
 - 每个 Actor 拥有独立的 `current_seq`。某 Actor 的决策局面变化不得使其他 Actor 的 `strict_seq` 指令过期。
@@ -898,7 +898,7 @@ Co-Pilot 是多台终端抢控同一 Actor 槽位的可选扩展，当前状态�
   - `live`（`delay_ms: 0`）：实时推送全知 `frame`（`actor: "spectator_omniscient"`）与 `thought_event`。
   - `delayed`（`delay_ms > 0`）：服务端缓冲全知帧与思考事件，直至单调时钟跨越 `delay_ms` 后释放；在尚未释放任何全知帧的等待期，服务端可同步转发公开观战帧避免观战席空白。观战端调用 `sync` **只得返回最新已释放的帧**（尚未释放任何全知帧时回退为公开观战帧），严禁通过 `sync` 旁路提前读取未到期底牌。
   - `post_match`：对局锁定期间仅向全知观战端推送公开观战帧；对局结束并由游戏侧显式解锁后，服务端释放最终全知帧并按时间顺序流式下发缓冲的 `thought_event`。
-- **下行消息 `thought_event`**：`{ "type": "thought_event", "actor": string, "text": string, "emitted_ms": integer, "seq"?: integer, "ref_id"?: string }`，永不合并丢弃，且同批刷新时不得抢跑于对应全知 `frame`。
+- **下行消息 `thought_event`**：`{ "type": "thought_event", "actor": string, "text": string, "emitted_ms": integer, "seq"?: integer, "ref_id"?: string }`，永不合并丢弃，且同批刷新时不得抢跑于对应全知 `frame`。当缓冲发生溢出时，服务端可以额外下发 `"actor": "$system"` 的 `thought_event` 指示丢弃条数。
 - **全知帧隔离底线**：全知帧允许包含玩法隐藏信息（如底牌、阵营），但仍严禁包含 `seed`、`debug_*`、`_internal_*`、`device_id` 或 `device_instance_id`。
 
 ### 11.8 Dynamic Actions 动态动作集扩展（`dynamic_actions`）
@@ -967,7 +967,7 @@ Co-Pilot 是多台终端抢控同一 Actor 槽位的可选扩展，当前状态�
 
 ### 12.4 当前实现状态
 
-截至 `2027-01-03`（Python 参考 SDK `1.0.0a2`），本规范的 Core 全部要求与 6 项可选扩展均已完成参考实现、JSON Schema 校验与一致性测试（63 份官方单消息样本 + 56 项单元与端到端行为测试全量通过）。参考 SDK 中所有可选扩展默认关闭（`False`），需由宿主按需显式开启（opt-in）：
+截至 `2027-01-03`（Python 参考 SDK `1.0.0a2`），本规范的 Core 全部要求与 6 项可选扩展均已完成参考实现、JSON Schema 校验与一致性测试（63 份官方单消息样本 + 58 项单元与端到端行为测试全量通过）。参考 SDK 中所有可选扩展默认关闭（`False`），需由宿主按需显式开启（opt-in）：
 
 - **Core（`v="1"` 冻结基线）**：按 Actor 独立维护 `current_seq` / 暴露门控 / 去重窗口 / 任务集合；`goal.cancel` 免门控；`leave` / 断线 / 踢除与 `actor` 同 Session 不复用；`action_defs` 参数模式校验与破坏性动作默认不暴露；`OutPipeline` 排序屏障与 `warn` 窗口聚合；`state` 信息对等与 `state.untrusted` 隔离；本地设备与网络终端共用 FIFO 门控；boolean 按住归零；回环 1s 鉴权延迟与非回环 5 次/60s 限频。
 - **已实现扩展**：`spectator`（§11.5）、`auth`（§11.6）、`thought` 与 `spectator_omniscient`（§11.7）、`dynamic_actions`（§11.8）、`handoff`（§11.9）。

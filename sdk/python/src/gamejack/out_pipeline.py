@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import copy
 import re
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -25,7 +25,7 @@ FORBIDDEN_STATE_PREFIXES: tuple[str, ...] = ("debug_", "_internal_", "omniscient
 FORBIDDEN_STATE_KEYS: frozenset[str] = frozenset({"seed", "god_view", "device_id", "device_instance_id"})
 OMNISCIENT_FORBIDDEN_STATE_PREFIXES: tuple[str, ...] = ("debug_", "_internal_")
 OMNISCIENT_FORBIDDEN_STATE_KEYS: frozenset[str] = frozenset({"seed", "device_id", "device_instance_id"})
-RESERVED_ACTOR_NAMES: frozenset[str] = frozenset({"spectator", "spectator_omniscient"})
+RESERVED_ACTOR_NAMES: frozenset[str] = frozenset({"spectator", "spectator_omniscient", "$system"})
 _SNAKE_CASE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
@@ -157,7 +157,7 @@ class OutPipeline:
         # Isolated unauthorized warns keyed by (conn_id, actor, action, code) so spoofed keys cannot evict player warns
         self._max_unauth_warn_windows = max_warn_windows
         self._unauth_warn_windows: OrderedDict[tuple[str | None, str, str, str], _WarnWindow] = OrderedDict()
-        self._unauth_flushed_warns: list[OutboundRecord] = []
+        self._unauth_flushed_warns: deque[OutboundRecord] = deque(maxlen=max_warn_windows)
 
     def _bucket(self, actor: str | None) -> _ActorOutBucket:
         bucket = self._buckets.get(actor)
