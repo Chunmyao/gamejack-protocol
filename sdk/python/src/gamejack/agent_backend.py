@@ -18,6 +18,7 @@ import json
 import secrets
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -106,6 +107,7 @@ class AgentBackend:
         loopback_auth_delay_ms: int = 1000,
         auth_clock_ms: Callable[[], int] = _default_monotonic_ms,
         force_non_loopback_rate_limit: bool = False,
+        max_tracked_peers: int = 4096,
         on_message_enqueued: Callable[[], None] | None = None,
         register_instance: bool = True,
         game_id: str | None = None,
@@ -132,6 +134,8 @@ class AgentBackend:
             raise ValueError("retry_after_ms must be a non-negative integer")
         if not _is_strict_int(loopback_auth_delay_ms) or loopback_auth_delay_ms < 0:
             raise ValueError("loopback_auth_delay_ms must be a non-negative integer")
+        if not _is_strict_int(max_tracked_peers) or max_tracked_peers <= 0:
+            raise ValueError("max_tracked_peers must be a positive integer")
 
         self.host = host
         self.game_name = game_name
@@ -170,8 +174,9 @@ class AgentBackend:
         self._allocated_actors: set[str] = set()
         self._actor_gen: dict[str, int] = {}
         self._spectator_conns: set[str] = set()
-        self._auth_failures: dict[str, list[int]] = {}
-        self._auth_blocked_until: dict[str, int] = {}
+        self._max_tracked_peers = max_tracked_peers
+        self._auth_failures: OrderedDict[str, list[int]] = OrderedDict()
+        self._auth_blocked_until: OrderedDict[str, int] = OrderedDict()
 
     # ── Lifecycle ─────────────────────────────────────────────────────────
 
@@ -210,6 +215,9 @@ class AgentBackend:
                 port=self.bound_port,
                 game_id=self._game_id,
                 mode=self._runtime_mode,
+                capabilities=self._build_capabilities(),
+                requires_auth=self._require_auth,
+                auth_schemes=list(self._auth_schemes) if self._auth_schemes else None,
                 started_at_ms=self._started_at_ms,
                 registry_dir=self._registry_dir,
             )
@@ -386,6 +394,18 @@ class AgentBackend:
         is_loopback = (host in _LOOPBACK_HOSTS) and (not self._force_non_loopback_rate_limit)
         return host, is_loopback
 
+    def _prune_auth_tracking(self, now: int) -> None:
+        cutoff = now - _AUTH_RATE_WINDOW_MS
+        for peer, ts_list in list(self._auth_failures.items()):
+            fresh = [ts for ts in ts_list if ts >= cutoff]
+            if fresh:
+                self._auth_failures[peer] = fresh
+            else:
+                self._auth_failures.pop(peer, None)
+        for peer, until in list(self._auth_blocked_until.items()):
+            if now >= until:
+                self._auth_blocked_until.pop(peer, None)
+
     def _check_auth_rate_block(self, peer_host: str, is_loopback: bool) -> int | None:
         if is_loopback:
             return None
@@ -412,13 +432,21 @@ class AgentBackend:
         if exempt_rate_limit:
             return None
         now = self._auth_clock_ms()
+        if len(self._auth_failures) >= self._max_tracked_peers or len(self._auth_blocked_until) >= self._max_tracked_peers:
+            self._prune_auth_tracking(now)
         cutoff = now - _AUTH_RATE_WINDOW_MS
         recent = [ts for ts in self._auth_failures.get(peer_host, ()) if ts >= cutoff]
         recent.append(now)
+        if peer_host not in self._auth_failures and len(self._auth_failures) >= self._max_tracked_peers:
+            self._auth_failures.popitem(last=False)
         self._auth_failures[peer_host] = recent
+        self._auth_failures.move_to_end(peer_host)
         if len(recent) >= _AUTH_RATE_MAX_FAILURES:
+            if peer_host not in self._auth_blocked_until and len(self._auth_blocked_until) >= self._max_tracked_peers:
+                self._auth_blocked_until.popitem(last=False)
             self._auth_blocked_until[peer_host] = now + _AUTH_RATE_BLOCK_MS
-            self._auth_failures[peer_host] = []
+            self._auth_blocked_until.move_to_end(peer_host)
+            self._auth_failures.pop(peer_host, None)
             return _AUTH_RATE_BLOCK_MS
         return None
 
@@ -751,6 +779,82 @@ class AgentBackend:
             return True
 
         if mtype in _FORWARDED_TYPES:
+            # K5: Immediately verify active ownership generation before forwarding so a superseded
+            # connection can never inject commands during the window before host.tick() drains attach_conn.
+            raw_actor = msg.get("actor")
+            unauthorized_actor: str | None = None
+            is_authorized = False
+            if raw_actor is not None:
+                if not isinstance(raw_actor, str) or not raw_actor:
+                    await self._send_json(conn.ws, {"type": "error", "code": "malformed"})
+                    return True
+                if (
+                    raw_actor in conn.actors
+                    and conn.actor_gens.get(raw_actor) == self._actor_gen.get(raw_actor)
+                ):
+                    is_authorized = True
+                else:
+                    unauthorized_actor = raw_actor
+            elif len(conn.actors) == 1:
+                only = conn.actors[0]
+                if conn.actor_gens.get(only) == self._actor_gen.get(only):
+                    is_authorized = True
+                else:
+                    unauthorized_actor = only
+            elif mtype == "sync" and len(conn.actors) > 1:
+                is_authorized = any(
+                    conn.actor_gens.get(a) == self._actor_gen.get(a) for a in conn.actors
+                )
+            elif len(conn.actors) == 0:
+                is_authorized = False
+            else:
+                await self._send_json(conn.ws, {"type": "error", "code": "malformed"})
+                return True
+
+            if not is_authorized:
+                req_id = msg.get("id")
+                if (
+                    mtype in ("act", "goal.start", "goal.cancel")
+                    and unauthorized_actor is not None
+                    and isinstance(req_id, str)
+                    and req_id
+                ):
+                    await self._send_json(
+                        conn.ws,
+                        {
+                            "type": "ack",
+                            "actor": unauthorized_actor,
+                            "id": req_id,
+                            "ok": False,
+                            "code": "actor_unauthorized",
+                        },
+                    )
+                elif mtype == "signal" and unauthorized_actor is not None and isinstance(msg.get("action"), str) and msg["action"]:
+                    await self._send_json(
+                        conn.ws,
+                        {
+                            "type": "warn",
+                            "actor": unauthorized_actor,
+                            "action": msg["action"],
+                            "code": "actor_unauthorized",
+                            "count": 1,
+                        },
+                    )
+                elif mtype == "thought" and unauthorized_actor is not None:
+                    await self._send_json(
+                        conn.ws,
+                        {
+                            "type": "warn",
+                            "actor": unauthorized_actor,
+                            "action": "$thought",
+                            "code": "actor_unauthorized",
+                            "count": 1,
+                        },
+                    )
+                else:
+                    await self._send_json(conn.ws, {"type": "error", "code": "actor_unauthorized"})
+                return True
+
             self.host.submit_network_message(conn.conn_id, msg)
             if self._on_message_enqueued is not None:
                 self._on_message_enqueued()

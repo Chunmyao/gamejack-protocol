@@ -385,7 +385,7 @@ class ThoughtAndOmniscientTests(unittest.IsolatedAsyncioTestCase):
                 # Player receives warn for oversized thought (connection stays alive)
                 p_warn = _validate(await player.recv())
                 self.assertEqual(p_warn["type"], "warn")
-                self.assertEqual(p_warn["action"], "thought")
+                self.assertEqual(p_warn["action"], "$thought")
                 self.assertEqual(p_warn["code"], "invalid_params")
 
                 # Game can poll recorded valid thought
@@ -567,16 +567,18 @@ class DynamicActionsAndHandoffTests(unittest.IsolatedAsyncioTestCase):
             validate_handoff_target("wss://island-a.example/gj", "wss://192.168.1.10:8765")
         with self.assertRaises(ValueError):
             validate_handoff_target("wss://island-a.example/gj", "ws://island-b.example/gj")
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "allowed_hosts"):
             validate_handoff_target(
                 "wss://island-a.example/gj",
                 "wss://evil.example/gj",
                 allowed_hosts=("island-b.example",),
+                resolve_dns=False,
             )
         validate_handoff_target(
             "wss://island-a.example/gj",
             "wss://island-b.example/gj",
             allowed_hosts=("island-b.example",),
+            resolve_dns=False,
         )
 
         # Two live servers: Island A hands off to Island B with ticket auth
@@ -672,6 +674,311 @@ class DynamicActionsAndHandoffTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await backend_a.stop()
             await backend_b.stop()
+
+
+class KernelAxAuditRegressionTests(unittest.IsolatedAsyncioTestCase):
+    def test_k1_reserved_actors_and_out_pipeline_isolation(self) -> None:
+        from gamejack import OutPipeline
+
+        host = GameJackInHost()
+        for reserved in ("spectator", "spectator_omniscient"):
+            with self.assertRaises(ValueError):
+                host.declare_actors([ActorSpec(reserved)])
+
+        out = OutPipeline()
+        with self.assertRaises(ValueError):
+            out.enqueue_frame(
+                "c1",
+                {
+                    "type": "frame",
+                    "actor": "spectator_omniscient",
+                    "seq": 1,
+                    "exposed": {"name": "spectating", "actions": []},
+                    "state": {"hands": ["AS"]},
+                },
+            )
+        # Dedicated omniscient enqueue still enforces debug/seed/device bans
+        out.enqueue_omniscient_frame(
+            "c1",
+            {
+                "type": "frame",
+                "actor": "spectator_omniscient",
+                "seq": 1,
+                "exposed": {"name": "spectating", "actions": []},
+                "state": {"hands": ["AS"]},
+            },
+        )
+        self.assertEqual(len(out.flush(now_ms=1000)), 1)
+
+    def test_k2_k3_k4_k7_k8_k9_k10_k11_k12_k13_and_p2_bounds(self) -> None:
+        from gamejack import OutPipeline
+        from gamejack.params import validate_params_schema_def, validate_params_value
+
+        clock = _FakeClock(1000)
+
+        class _RejectRecorder:
+            def __init__(self) -> None:
+                self.resets: list[tuple[str, str]] = []
+                self.rejected: list[tuple[str, str, str]] = []
+
+            def on_reset_signal(self, actor: str, action: str) -> None:
+                self.resets.append((actor, action))
+
+            def on_local_rejected(self, actor: str, action: str, code: str) -> None:
+                self.rejected.append((actor, action, code))
+
+        # K2 + K7 + K9 + K13
+        host = GameJackInHost(clock_ms=clock, allow_thoughts=False, max_warn_windows=2)
+        host.register_actions(
+            {
+                "safe": {
+                    "kind": "act",
+                    "description": "safe act",
+                    "params": {"type": "object", "properties": {}},
+                },
+                "charge": {
+                    "kind": "signal",
+                    "mode": "state",
+                    "value_type": "bool",
+                    "default": False,
+                    "description": "hold charge",
+                },
+                "dig": {
+                    "kind": "goal",
+                    "description": "dig goal",
+                    "params": {"type": "object", "properties": {}},
+                },
+            }
+        )
+        host.declare_actors([ActorSpec("p1")])
+        rec = _RejectRecorder()
+        host.bind_local_device("p1", rec)
+        seq_init = host.set_exposed("p1", "play", ["safe", "charge", "dig"])
+        # K13: pure action reordering with no deadline does NOT advance seq
+        self.assertEqual(host.set_exposed("p1", "play", ["dig", "charge", "safe"]), seq_init)
+
+        # K13: local signal rejection invokes on_local_rejected
+        host.tick(16)
+        host.submit_local_signal("p1", "nonexistent", True)
+        host.submit_local_signal("p1", "charge", "not_bool")
+        host.tick(16)
+        self.assertEqual(rec.rejected, [("p1", "nonexistent", "unknown_action"), ("p1", "charge", "invalid_params")])
+
+        # K7 (Q1): reset_signal suppresses is_just_released
+        host.submit_local_signal("p1", "charge", True)
+        host.tick(16)
+        host.submit_local_signal("p1", "charge", True)
+        host.tick(16)
+        host.reset_signal("p1", "charge")
+        self.assertFalse(host.is_just_released("p1", "charge"))
+        self.assertIs(host.get_signal_state("p1", "charge"), False)
+
+        # K2 + K9: upserting exposed action to destructive=True strips it and includes current_seq
+        host.attach_connection("c1", ["p1"])
+        host.tick(16)
+        seq_upd = host.update_actor_actions(
+            "p1",
+            upsert={
+                "safe": {
+                    "kind": "act",
+                    "destructive": True,
+                    "description": "now destructive",
+                    "params": {"type": "object", "properties": {}},
+                }
+            },
+        )
+        self.assertNotIn("safe", host.get_exposed("p1").actions)
+        upd_msgs = [r.message for r in host.drain_outbound() if r.message["type"] == "actions_updated"]
+        _validate(upd_msgs[0])
+        self.assertEqual(upd_msgs[0]["current_seq"], seq_upd)
+
+        # K3: goal.start resend while pending emits NO fake ok=True running ack, and pending goal hidden from frame
+        host.submit_network_message(
+            "c1", {"type": "goal.start", "id": "rg1", "goal_id": "g1", "action": "dig", "params": {}}
+        )
+        host.tick(16)
+        host.emit_frame("p1", {"tick": 1})
+        frame_pending = [r.message for r in host.drain_outbound() if r.message["type"] == "frame"][0]
+        self.assertNotIn("goals", frame_pending)
+        host.submit_network_message(
+            "c1", {"type": "goal.start", "id": "rg1", "goal_id": "g1", "action": "dig", "params": {}}
+        )
+        host.tick(16)
+        self.assertEqual(host.drain_outbound(), [])
+        # K4: cannot inject goal_status on failed ack or omit invalid_params param_path
+        with self.assertRaises(ValueError):
+            host.emit_ack("p1", "rg1", ok=False, code="no_mana", payload={"goal_status": "failed"})
+        with self.assertRaises(ValueError):
+            host.emit_ack("p1", "rg1", ok=False, code="invalid_params")
+        host.emit_ack("p1", "rg1", ok=False, code="no_mana")
+        real_ack = _validate(host.drain_outbound()[0].message)
+        self.assertFalse(real_ack["ok"])
+        self.assertEqual(real_ack["code"], "no_mana")
+        self.assertNotIn("goal_status", real_ack)
+        self.assertIsNone(host.get_goal("p1", "g1"))
+
+        # K10 (Q3): disabled thought returns warn with action="$thought" and code="extension_disabled"
+        host.submit_network_message("c1", {"type": "thought", "text": "hello"})
+        host.tick(16)
+        t_warns = [r.message for r in host.drain_outbound(force_warns=True) if r.message["type"] == "warn"]
+        _validate(t_warns[0])
+        self.assertEqual(t_warns[0]["action"], "$thought")
+        self.assertEqual(t_warns[0]["code"], "extension_disabled")
+
+        # K8: warn window refreshes recovery fields and retargets connection after reconnect
+        out = OutPipeline(warn_window_ms=1000, max_warn_windows=2)
+        out.record_warn("old_c", "p1", "move", "not_controllable", 1000, {"exposed_name": "lobby", "actions": []})
+        out.rebind_actor_conn("p1", "new_c")
+        out.record_warn(
+            "new_c", "p1", "move", "not_controllable", 1200, {"exposed_name": "combat", "actions": ["fight"]}
+        )
+        # P2: exceeding max_warn_windows=2 flushes oldest window
+        out.record_warn("new_c", "p1", "a2", "unknown_action", 1300)
+        out.record_warn("new_c", "p1", "a3", "unknown_action", 1400)
+        flushed = out.flush(now_ms=1500)
+        self.assertEqual(len(flushed), 1)
+        self.assertEqual(flushed[0].conn_id, "new_c")
+        self.assertEqual(flushed[0].message["exposed_name"], "combat")
+        self.assertEqual(flushed[0].message["actions"], ["fight"])
+        self.assertEqual(flushed[0].message["count"], 2)
+
+        # K11: params schema keyword validation & const/enum JSON numeric equality
+        with self.assertRaises(ValueError):
+            validate_params_schema_def({"type": "object", "required": 123})
+        with self.assertRaises(ValueError):
+            validate_params_schema_def({"type": "object", "enum": []})
+        self.assertEqual(validate_params_value({"type": "number", "const": 1.0}, 1)[0], True)
+        self.assertEqual(validate_params_value({"type": "number", "enum": [1.0]}, 1)[0], True)
+        self.assertEqual(validate_params_value({"const": 1}, True)[0], False)
+
+        # K12: explicit regressive spectator / omniscient seq raises ValueError
+        host.emit_spectator_frame({"r": 1}, seq=5)
+        with self.assertRaises(ValueError):
+            host.emit_spectator_frame({"r": 2}, seq=3)
+        host.emit_omniscient_frame({"r": 1}, seq=5)
+        with self.assertRaises(ValueError):
+            host.emit_omniscient_frame({"r": 2}, seq=3)
+
+        # register_actions pruning strips removed/destructive actions safely
+        host.register_actions(
+            {
+                "dig": {
+                    "kind": "goal",
+                    "description": "dig goal",
+                    "params": {"type": "object", "properties": {}},
+                }
+            }
+        )
+        host.declare_actors([ActorSpec("p_base")])
+        host.set_exposed("p_base", "play", ["dig"])
+        host.register_actions(
+            {
+                "dig": {
+                    "kind": "goal",
+                    "destructive": True,
+                    "description": "now destructive",
+                    "params": {"type": "object", "properties": {}},
+                }
+            }
+        )
+        self.assertEqual(host.get_exposed("p_base").actions, ())
+
+    def test_k6_dns_cgnat_ssrf_and_handoff_expiry(self) -> None:
+        import socket
+        from unittest.mock import patch
+
+        # CGNAT 100.64.0.1 is non-global and MUST be blocked
+        with self.assertRaises(ValueError):
+            validate_handoff_target("wss://island-a.example/gj", "wss://100.64.0.1:8765/gj")
+
+        # DNS resolving to 127.0.0.1 (e.g. localtest.me) MUST be blocked
+        with patch.object(
+            socket,
+            "getaddrinfo",
+            return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 8765))],
+        ):
+            with self.assertRaises(ValueError):
+                validate_handoff_target("wss://island-a.example/gj", "wss://localtest.me:8765/gj")
+
+        # DNS resolution failure MUST fail closed
+        with patch.object(socket, "getaddrinfo", side_effect=socket.gaierror("boom")):
+            with self.assertRaises(ValueError):
+                validate_handoff_target("wss://island-a.example/gj", "wss://nonexistent.invalid/gj")
+
+        # Public global IP DNS result passes
+        with patch.object(
+            socket,
+            "getaddrinfo",
+            return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
+        ):
+            validate_handoff_target("wss://island-a.example/gj", "wss://island-b.example/gj")
+
+    async def test_k5_takeover_race_blocked_q4_delayed_public_and_discovery_meta(self) -> None:
+        import tempfile
+        import time as _time
+
+        clock = _FakeClock(1000)
+        host = GameJackInHost(
+            clock_ms=clock,
+            omniscient_release_policy="delayed",
+            omniscient_delay_ms=5000,
+        )
+        host.register_actions(_street_actions())
+        host.declare_actors([ActorSpec("p1")])
+        host.set_exposed("p1", "lobby", ["street.chat"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            reg_dir = Path(tmp) / "instances"
+            backend = AgentBackend(
+                host,
+                game_name="race-demo",
+                port=0,
+                allow_omniscient_spectators=True,
+                loopback_auth_delay_ms=0,
+                register_instance=True,
+                registry_dir=reg_dir,
+            )
+            port = await backend.start()
+            uri = f"ws://127.0.0.1:{port}"
+            try:
+                # Discovery record includes non-secret capabilities & auth metadata
+                rec_files = list(reg_dir.glob("*.json"))
+                self.assertEqual(len(rec_files), 1)
+                rec = json.loads(rec_files[0].read_text(encoding="utf-8"))
+                self.assertIn("dynamic_actions", rec["capabilities"])
+                self.assertFalse(rec["requires_auth"])
+
+                # Q4: delayed omniscient spectator receives public frames during waiting period
+                async with GameJackClient(uri) as god:
+                    await god.connect(role="spectator", extensions=["spectator", "spectator_omniscient"])
+                    _ = _validate(await god.recv())  # initial waiting frame
+                    host.emit_spectator_frame({"public_round": 1}, exposed_name="lobby")
+                    await backend.flush_outbound()
+                    pub_during_wait = _validate(await god.recv())
+                    self.assertEqual(pub_during_wait["actor"], "spectator")
+                    self.assertEqual(pub_during_wait["state"], {"public_round": 1})
+
+                # K5: superseded conn1 rejected immediately before host.tick() drains attach_conn
+                async with GameJackClient(uri) as c1, GameJackClient(uri) as c2:
+                    j1 = _validate(await c1.connect())
+                    tok = j1["actors"][0]["token"]
+                    await c2.connect(token=tok)
+                    # Do NOT call host.tick() yet -> c1 tries sending act immediately!
+                    await c1.act("street.chat", {"text": "ghost"}, req_id="r_ghost", actor="p1")
+                    stale_ack = _validate(await c1.recv())
+                    self.assertEqual(stale_ack["type"], "ack")
+                    self.assertFalse(stale_ack["ok"])
+                    self.assertEqual(stale_ack["code"], "actor_unauthorized")
+                    self.assertNotIn("actions", stale_ack)
+
+                    # Expired handoff rejected cleanly before dialing
+                    with self.assertRaises(TimeoutError):
+                        await c2.follow_handoff(
+                            {"type": "handoff", "actor": "p1", "target_uri": uri, "expires_ms": 100},
+                            received_at_monotonic=_time.monotonic() - 1.0,
+                        )
+            finally:
+                await backend.stop()
 
 
 if __name__ == "__main__":

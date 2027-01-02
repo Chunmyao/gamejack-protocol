@@ -113,6 +113,9 @@ def register_instance(
     port: int,
     game_id: str | None = None,
     mode: str | None = None,
+    capabilities: dict[str, bool] | None = None,
+    requires_auth: bool | None = None,
+    auth_schemes: list[str] | None = None,
     pid: int | None = None,
     started_at_ms: int | None = None,
     registry_dir: Path | str | None = None,
@@ -148,6 +151,12 @@ def register_instance(
         "mode": mode,
         "started_at_ms": resolved_started,
     }
+    if capabilities is not None:
+        record["capabilities"] = {str(k): bool(v) for k, v in capabilities.items()}
+    if requires_auth is not None:
+        record["requires_auth"] = bool(requires_auth)
+    if auth_schemes:
+        record["auth_schemes"] = [str(s) for s in auth_schemes if isinstance(s, str) and s]
 
     target = reg_dir / _safe_record_filename(session_id)
     tmp = reg_dir / f"{target.name}.{os.getpid()}.tmp"

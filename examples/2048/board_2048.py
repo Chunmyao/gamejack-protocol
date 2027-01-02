@@ -394,7 +394,13 @@ class Board2048:
             if act.action == "set_rumble":
                 enabled = act.params.get("enabled")
                 if not isinstance(enabled, bool):
-                    host.emit_ack(actor, act.req_id, ok=False, code="invalid_params")  # type: ignore[arg-type]
+                    host.emit_ack(
+                        actor,
+                        act.req_id,  # type: ignore[arg-type]
+                        ok=False,
+                        code="invalid_params",
+                        payload={"param_path": "params.enabled", "message": "enabled must be a boolean"},
+                    )
                     continue
                 self.settings.rumble_enabled = enabled
                 if not enabled:

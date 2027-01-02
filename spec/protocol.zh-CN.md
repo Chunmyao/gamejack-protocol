@@ -497,7 +497,7 @@ Host 必须对本地设备与网络终端的输入执行同一暴露门控、动
 - `ttl_ms` 超过动作 `max_ttl_ms` 时，服务端必须静默截断至 `max_ttl_ms`：不拒绝该消息，不发送 `warn` 或其他告警。
 - `ttl_ms <= 0` 表示显式撤销。此时 `value` 可以省略；出现时必须忽略，并按 `default` 归零。
 - 持续按住状态必须使用 `state` 型、`value_type: "bool"` 的 boolean `signal`：`value: true` 表示按住或启用，`value: false` 或 `ttl_ms <= 0` 撤销表示松开或停用；其 `default` 必须为 `false`。可变跳高、防御、瞄准、蓄力等依赖持续状态的动作均按此表达，游戏逻辑读取当前 boolean 状态决定效果。
-- 网络终端发送 `value: true` 时，`ttl_ms` 是防止卡键的安全上限与租约。需要持续按住时，客户端必须在到期前刷新；未刷新而到期时，服务端必须归零为 `false`。网络断开、`leave`、踢除、动作移出暴露清单或租约到期时，服务端都必须把该按住状态归零为 `false`。
+- 网络终端发送 `value: true` 时，`ttl_ms` 是防止卡键的安全上限与租约。需要持续按住时，客户端必须在到期前刷新；未刷新而到期时，服务端必须归零为 `false`。网络断开、`leave`、踢除、动作移出暴露清单、游戏规则调用强制重置或租约到期时，服务端都必须把该按住状态归零为 `false`，并压制“主动松开”边沿（仅显式 `value: false` 或 `ttl_ms <= 0` 撤销触发松开边沿）。
 - 本地设备驱动必须在物理按下时把同一 boolean 状态置为 `true`，在松开时置为 `false`；设备拔出、解绑或动作移出暴露清单时，Host 必须归零为 `false`。本地路径不使用 `ttl_ms` 租约。
 
 #### 7.3.2 `delta` 型
@@ -579,7 +579,7 @@ Host 必须对本地设备与网络终端的输入执行同一暴露门控、动
 - 协议层拒绝（包括 `not_controllable`、`seq_stale`）与 `noop` 不得记入去重缓存。
 - 已交付游戏执行的请求，即使业务判定失败，也必须记入去重缓存。
 - 同一 `id` 重发时，服务端必须返回上次结果，不得重复执行。`goal.start` 重发为例外，见下条。
-- 同一 `id` 且同一 `goal_id` 的 `goal.start` 重发时，服务端必须返回任务最新状态：运行中返回 `running`；去重窗口内已终态时返回终态与 `reason`。即使任务运行时间超过去重窗口，也必须返回 `running`，不得返回 `id_conflict`。
+- 同一 `id` 且同一 `goal_id` 的 `goal.start` 重发时：若该任务尚未被游戏逻辑受理（仍在 `in_flight` 队列等待回执），服务端不得伪造 `ok: true` 或 `goal_status: "running"`，而应静默等待游戏侧发出最终 `ack`；若已受理运行中则返回 `running`；去重窗口内已终态时返回终态与 `reason`。即使任务运行时间超过去重窗口，也必须返回 `running`，不得返回 `id_conflict`。
 - `id` 与 `goal_id` 在同一 `session_id` 内对同一 Actor 不得重复用于不同请求或任务。客户端应当为编号添加随机前缀，或使用跨进程重启延续的持久化计数器。
 - 每个任务实例必须使用新的 `goal_id`。在去重窗口内，以新 `id` 对运行中或刚结束的 `goal_id` 再次发送 `goal.start` 时，必须拒绝并返回 `id_conflict`。
 
@@ -716,7 +716,7 @@ Host 必须对本地设备与网络终端的输入执行同一暴露门控、动
 | `param_path` | string | 条件必填 | `code` 为 `invalid_params` 时必须出现，指出不合规参数位置。见第 9.4 节 |
 | `message` | string | 否 | 人类可读诊断说明。客户端不得依赖其文本判定错误类型 |
 
-同一 `(actor, action, code)` 在 1000 毫秒窗口内必须合并计数，窗口结束时发送一条汇总。`warn` 是诊断信号，用于汇总被丢弃的 `signal` 及未通过校验的 `thought`（此时 `action` 为 `"thought"`）。服务端不得因 `warn` 断开连接或降低服务等级。客户端收到 `warn` 后应当修正发送内容。
+同一 `(actor, action, code)` 在 1000 毫秒窗口内必须合并计数，窗口结束时发送一条汇总；合并期间必须刷新为最新的恢复字段与活跃连接目标，避免重连或切局面后发出陈旧载荷。`warn` 是诊断信号，用于汇总被丢弃的 `signal` 及未通过校验的 `thought`（此时 `action` 固定为保留名 `"$thought"`）。服务端不得因 `warn` 断开连接或降低服务等级。客户端收到 `warn` 后应当修正发送内容。
 
 ### 8.5 `slot`
 
@@ -779,6 +779,7 @@ Host 必须对本地设备与网络终端的输入执行同一暴露门控、动
 | `internal_error` | Session | 服务端内部异常 | `error.code` | 按握手期或运行期规则 |
 | `id_conflict` | 输入 | 去重窗口内以新 `id` 复用 `goal_id` | `ack.code` | 否 |
 | `unknown_action` | 输入 | 动作未在 `action_defs` 中注册 | `ack.code`、`warn.code` | 否 |
+| `extension_disabled` | 输入 / 扩展 | 目标扩展未启用（如未开启 `thought` 时上行思考消息） | `warn.code` | 否 |
 | `invalid_params` | 输入 | 参数或数值非法、`delta` 型 `signal` 携带 `ttl_ms` | `ack.code`、`warn.code` | 否 |
 | `not_controllable` | 输入 | 动作不在 Actor 当前暴露清单中 | `ack.code`、`warn.code` | 否 |
 | `seq_stale` | 输入 | `strict_seq` 动作的 `state_seq` 缺失或不等于该 Actor 的 `current_seq` | `ack.code` | 否 |
@@ -804,7 +805,7 @@ Host 必须对本地设备与网络终端的输入执行同一暴露门控、动
 
 ### 10.1 Actor 隔离
 
-- 每个 Actor 必须拥有独立的暴露清单、去重窗口与任务集合。
+- 每个 Actor 必须拥有独立的暴露清单、去重窗口与任务集合。`"spectator"` 与 `"spectator_omniscient"` 为协议保留标识，普通 Actor 槽位严禁声明使用这两个名称。
 - 帧与事件必须按 Actor 发送。服务端不得把某 Actor 的 `token` 发送给其他 Actor。
 - 客户端仅可操作其连接绑定的 Actor。越权操作必须返回 `actor_unauthorized`，且该错误不得携带额外恢复信息。
 - 每个 Actor 拥有独立的 `current_seq`。某 Actor 的决策局面变化不得使其他 Actor 的 `strict_seq` 指令过期。
@@ -887,7 +888,7 @@ Co-Pilot 是多台终端抢控同一 Actor 槽位的可选扩展，当前状态�
 #### 11.7.1 `thought`（Actor 上行思考）
 
 - **消息格式（客户端 → 服务端，无 `ack`）**：`{ "type": "thought", "actor"?: string, "text": string, "ref_id"?: string, "seq"?: integer }`。`text` 必须为非空字符串且长度不超过 `joined.limits.max_thought_length`。
-- **隔离与降级**：服务端严禁将任何 `thought` 内容写入玩家 `frame.state` 或公开观战帧。文本为空、超长、字段类型非法或扩展未启用时，服务端必须丢弃并通过 `warn`（`action: "thought"`）汇总报告，不得断开连接。观战连接发送 `thought` 必须返回运行期 `error`（`code: "actor_unauthorized"`）。
+- **隔离与降级**：服务端严禁将任何 `thought` 内容写入玩家 `frame.state` 或公开观战帧。文本为空、超长或字段类型非法时，服务端必须丢弃并通过 `warn`（`action: "$thought"`，`code: "invalid_params"`）汇总报告；扩展未启用时必须返回 `code: "extension_disabled"`，均不得断开连接。观战连接发送 `thought` 必须返回运行期 `error`（`code: "actor_unauthorized"`）。
 
 #### 11.7.2 `spectator_omniscient`（分级全知观战）
 
@@ -895,7 +896,7 @@ Co-Pilot 是多台终端抢控同一 Actor 槽位的可选扩展，当前状态�
 - **视图声明（`joined.spectator_view`）**：观战握手 `joined` 携带 `spectator_view: { "mode": "public" | "omniscient", "release_policy": "live" | "delayed" | "post_match", "delay_ms": integer }`。
 - **服务端强制反作弊水位线**：
   - `live`（`delay_ms: 0`）：实时推送全知 `frame`（`actor: "spectator_omniscient"`）与 `thought_event`。
-  - `delayed`（`delay_ms > 0`）：服务端缓冲全知帧与思考事件，直至单调时钟跨越 `delay_ms` 后释放；观战端调用 `sync` **只得返回最新已释放的帧**（尚未释放任何全知帧时回退为公开观战帧），严禁通过 `sync` 旁路提前读取未到期底牌。
+  - `delayed`（`delay_ms > 0`）：服务端缓冲全知帧与思考事件，直至单调时钟跨越 `delay_ms` 后释放；在尚未释放任何全知帧的等待期，服务端可同步转发公开观战帧避免观战席空白。观战端调用 `sync` **只得返回最新已释放的帧**（尚未释放任何全知帧时回退为公开观战帧），严禁通过 `sync` 旁路提前读取未到期底牌。
   - `post_match`：对局锁定期间仅向全知观战端推送公开观战帧；对局结束并由游戏侧显式解锁后，服务端释放最终全知帧并按时间顺序流式下发缓冲的 `thought_event`。
 - **下行消息 `thought_event`**：`{ "type": "thought_event", "actor": string, "text": string, "emitted_ms": integer, "seq"?: integer, "ref_id"?: string }`，永不合并丢弃，且同批刷新时不得抢跑于对应全知 `frame`。
 - **全知帧隔离底线**：全知帧允许包含玩法隐藏信息（如底牌、阵营），但仍严禁包含 `seed`、`debug_*`、`_internal_*`、`device_id` 或 `device_instance_id`。
@@ -904,12 +905,13 @@ Co-Pilot 是多台终端抢控同一 Actor 槽位的可选扩展，当前状态�
 
 `dynamic_actions` 扩展允许服务端在单条 WebSocket 会话内，按 **Actor 作用域**动态新增、更新或卸载动作定义（适用于 UGC 卡带切桌、大厅与子玩法叠加等低频上下文切换）。
 
-- **消息格式（服务端 → 客户端）**：`{ "type": "actions_updated", "actor": string, "upsert"?: object, "remove"?: string[], "replace"?: boolean }`。
+- **消息格式（服务端 → 客户端）**：`{ "type": "actions_updated", "actor": string, "current_seq"?: integer, "upsert"?: object, "remove"?: string[], "replace"?: boolean }`。
   - 至少包含 `upsert`、`remove` 或 `replace: true` 之一；`replace: true` 与 `remove` 互斥。
   - `upsert` 中每条定义必须符合第 6 章动作定义与受限 JSON Schema 校验规则。
+  - 建议携带 `current_seq`（变更推进后的最新帧号），以便客户端在紧随新 `frame` 抵达前即保持帧号同步，避免无谓 `seq_stale`。
 - **AX 护栏与不变量**：
   - **禁止替代 `exposed`**：本消息仅用于载入/卸载子玩法或上下文，回合合法性切换仍必须走 `exposed.actions`，避免高频变更破坏客户端/大模型缓存。
-  - **卸载必归零**：被移除（或类型不兼容重定义）的动作若位于该 Actor 的 `exposed.actions` 中，服务端必须同步移出；若为 `state` 型 `signal`，必须立即归零并通知本地后端清除 Toggle。
+  - **卸载与破坏性降级必归零**：被移除、类型不兼容重定义，或在未显式允许破坏性暴露时被原地 `upsert` 为 `destructive: true` 的动作若位于该 Actor 的 `exposed.actions` 中，服务端必须同步移出；若为 `state` 型 `signal`，必须立即归零（压制松开边沿）并通知本地后端清除 Toggle。
   - **排序屏障与帧推进**：`actions_updated` 必须作为第 8.6 节排序屏障丢弃更早未发旧帧，并推进该 Actor 的 `current_seq` 后紧随发送最新 `frame`。
   - **重连同步**：若某 Actor 存在偏离会话基础 `action_defs` 的动态动作集，重连时的 `joined.actors[].action_defs` 必须返回该 Actor 当前生效的完整动作表。
 
@@ -919,8 +921,9 @@ Co-Pilot 是多台终端抢控同一 Actor 槽位的可选扩展，当前状态�
 
 - **消息格式（服务端 → 客户端）**：`{ "type": "handoff", "actor": string, "target_uri": string, "auth"?: { "scheme": string, "credential": string }, "expires_ms"?: integer, "reason"?: string }`。`target_uri` 必须为 `ws://` 或 `wss://` 地址。
 - **先建后断语义**：源服务端发送 `handoff` 后不得立即释放或踢除原 Actor 槽位。客户端应当先向 `target_uri` 建立连接并完成 `join` 握手，确认收到目标端 `joined` 后，再向源服务端发送 `leave`；若目标端连接失败或被拒，源槽位保持完好可用。
-- **防 SSRF 与防死循环安全红线**：
-  - 来自非回环远程服务端的 `handoff`，客户端**必须拒绝**指向回环地址（`127.0.0.1`、`::1`、`localhost`）、私有/链路本地内网 IP 或明文 `ws://` 的 `target_uri`。
+- **防 SSRF、过期与防死循环安全红线**：
+  - 来自非回环远程服务端的 `handoff`，客户端**必须拒绝**指向明文 `ws://`、回环地址（`127.0.0.1`、`::1`、`localhost`）或任意非公网全局可路由 IP（`not ip.is_global`，含私有内网、链路本地、CGNAT `100.64.0.0/10` 与未指定地址）的 `target_uri`；对域名目标必须在连接前进行 DNS 解析并校验全部解析 IP，解析失败按 fail-closed 拒绝。
+  - 携带 `expires_ms` 时，客户端应在发起目标连接前校验相对接收时刻是否已超时；超时则留在原连接不得断开。
   - 跨主机名跳转应当经客户端白名单或授权人确认；客户端必须限制连续移交频率（建议 60 秒内不超过 3 次），防止恶意互相重定向死循环。
   - `handoff` 属于客户端/网关层连接编排消息，不应当直接作为工具参数暴露给驱动者模型。
 

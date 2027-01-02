@@ -6,6 +6,7 @@ import asyncio
 import copy
 import ipaddress
 import json
+import socket
 import time
 import uuid
 from collections.abc import Iterable
@@ -25,17 +26,34 @@ def _is_loopback_uri(uri: str) -> bool:
     return host in _LOOPBACK_HOSTS
 
 
+def _assert_public_global_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, target_uri: str) -> None:
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if (
+        not ip.is_global
+        or ip.is_loopback
+        or ip.is_private
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_unspecified
+        or ip.is_multicast
+    ):
+        raise ValueError(f"Remote handoff to non-public IP {ip} refused: {target_uri!r}")
+
+
 def validate_handoff_target(
     source_uri: str,
     target_uri: str,
     *,
     allowed_hosts: Iterable[str] | None = None,
+    resolve_dns: bool = True,
 ) -> None:
     """Validate a `handoff` target URI against anti-SSRF and transport redlines (Spec 11.9).
 
     - Rejects non-WebSocket schemes or missing hostnames.
-    - Forbids remote (non-loopback) servers from redirecting to loopback, private/link-local IPs,
-      or cleartext `ws://` targets.
+    - Forbids remote (non-loopback) servers from redirecting to cleartext `ws://`, loopback,
+      private/link-local/CGNAT/unspecified/non-global IPs (including after DNS resolution).
+    - Fails closed if DNS resolution fails for a remote target when `resolve_dns=True`.
     - Enforces optional `allowed_hosts` whitelist for cross-host jumps.
     """
     parsed_target = urlparse(target_uri)
@@ -54,8 +72,20 @@ def validate_handoff_target(
             ip = ipaddress.ip_address(target_host)
         except ValueError:
             ip = None
-        if ip is not None and (ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved or ip.is_unspecified):
-            raise ValueError(f"Remote handoff to non-public IP refused: {target_uri!r}")
+        if ip is not None:
+            _assert_public_global_ip(ip, target_uri)
+        elif resolve_dns:
+            port = parsed_target.port or 443
+            try:
+                infos = socket.getaddrinfo(target_host, port, type=socket.SOCK_STREAM)
+            except OSError as exc:
+                raise ValueError(f"Failed to resolve remote handoff host {target_host!r}: {exc}") from exc
+            if not infos:
+                raise ValueError(f"Remote handoff host {target_host!r} resolved to no addresses")
+            for info in infos:
+                resolved_ip_str = str(info[4][0]).split("%", 1)[0]
+                resolved_ip = ipaddress.ip_address(resolved_ip_str)
+                _assert_public_global_ip(resolved_ip, target_uri)
 
     if allowed_hosts is not None:
         whitelist = {h.lower() for h in allowed_hosts}
@@ -83,6 +113,7 @@ class GameJackClient:
         self.last_frame: dict[str, dict[str, Any]] = {}
         self._max_handoffs_per_minute = max(1, int(max_handoffs_per_minute))
         self._handoff_timestamps: list[float] = []
+        self._handoff_received_at: dict[tuple[str, str], float] = {}
 
     async def __aenter__(self) -> GameJackClient:
         return self
@@ -104,6 +135,7 @@ class GameJackClient:
         self.tokens = {}
         self.current_seq = {}
         self.last_frame = {}
+        self._handoff_received_at = {}
 
     async def connect(
         self,
@@ -200,6 +232,11 @@ class GameJackClient:
             if isinstance(name, str) and isinstance(definition, dict):
                 current[name] = copy.deepcopy(definition)
         self.actor_action_defs[actor] = current
+        seq = msg.get("current_seq")
+        if isinstance(seq, int) and not isinstance(seq, bool) and seq >= 0:
+            prev = self.current_seq.get(actor)
+            if prev is None or seq >= prev:
+                self.current_seq[actor] = seq
         if len(self.actors) == 1 and self.actors[0].get("actor") == actor:
             self.action_defs = copy.deepcopy(current)
 
@@ -218,7 +255,7 @@ class GameJackClient:
             if mtype == "frame":
                 actor = msg.get("actor")
                 seq = msg.get("seq")
-                if isinstance(actor, str) and isinstance(seq, int):
+                if isinstance(actor, str) and isinstance(seq, int) and not isinstance(seq, bool):
                     prev = self.current_seq.get(actor)
                     if prev is not None and seq < prev:
                         continue  # Discard stale frame
@@ -226,6 +263,11 @@ class GameJackClient:
                     self.last_frame[actor] = msg
             elif mtype == "actions_updated":
                 self._apply_actions_updated(msg)
+            elif mtype == "handoff":
+                actor = msg.get("actor")
+                t_uri = msg.get("target_uri")
+                if isinstance(actor, str) and isinstance(t_uri, str):
+                    self._handoff_received_at[(actor, t_uri)] = time.monotonic()
             return msg
 
     async def send_raw(self, payload: dict[str, Any] | str) -> None:
@@ -355,11 +397,13 @@ class GameJackClient:
         client_info: dict[str, str] | None = None,
         extensions: Iterable[str] | None = None,
         timeout: float = 5.0,
+        resolve_dns: bool = True,
+        received_at_monotonic: float | None = None,
     ) -> tuple[GameJackClient, dict[str, Any]]:
         """Execute a Make-Before-Break `handoff` (Spec 11.9).
 
         Connects to `target_uri` first; only sends `leave` to the current host after the
-        target handshake succeeds with `joined`. On failure, the current connection stays intact.
+        target handshake succeeds with `joined`. On failure or expiry, the current connection stays intact.
         """
         if handoff_msg.get("type") != "handoff":
             raise ValueError("Expected a 'handoff' message")
@@ -368,7 +412,24 @@ class GameJackClient:
         if not isinstance(target_uri, str) or not isinstance(actor, str) or not actor:
             raise ValueError("Invalid handoff message fields")
 
-        validate_handoff_target(self.uri, target_uri, allowed_hosts=allowed_hosts)
+        expires_ms = handoff_msg.get("expires_ms")
+        if expires_ms is not None:
+            if not isinstance(expires_ms, int) or isinstance(expires_ms, bool) or expires_ms <= 0:
+                raise ValueError("Invalid handoff expires_ms")
+            rec_at = (
+                received_at_monotonic
+                if received_at_monotonic is not None
+                else self._handoff_received_at.get((actor, target_uri))
+            )
+            if rec_at is not None and (time.monotonic() - rec_at) * 1000.0 >= expires_ms:
+                raise TimeoutError(f"Handoff ticket expired after {expires_ms} ms")
+
+        validate_handoff_target(
+            self.uri,
+            target_uri,
+            allowed_hosts=allowed_hosts,
+            resolve_dns=resolve_dns,
+        )
 
         now = time.monotonic()
         self._handoff_timestamps = [t for t in self._handoff_timestamps if now - t < 60.0]

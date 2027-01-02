@@ -1,13 +1,14 @@
 """GameJack Out pipeline (Spec sections 8.1, 8.4, 8.6, 10.1, 11.5–11.9).
 
 Handles:
-- Player & public spectator state isolation guard (forbids seed, god_view, debug_*, _internal_*, omniscient_*)
-- Omniscient spectator state isolation guard (forbids seed, device_id, device_instance_id, debug_*, _internal_*)
+- Player & public spectator state isolation guard (forbids seed, god_view, debug_*, _internal_*, omniscient_*, device IDs)
+- Omniscient spectator state isolation guard (via dedicated `enqueue_omniscient_frame`)
 - Exposed phase name validation (lowercase snake_case)
 - Per-actor unsent frame coalescing with monotonic seq guarantee
 - Ordering barriers on `ack`, terminal `goal_event`, and `actions_updated` (drops stale unsent frames)
 - Ordered non-frame delivery for `handoff` and omniscient `thought_event`
-- `warn` aggregation over a configurable sliding window (default 1000 ms)
+- Bounded `warn` aggregation over a configurable sliding window keeping latest recovery fields and connection ID
+- Connection rebinding on actor reconnect takeover
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ FORBIDDEN_STATE_PREFIXES: tuple[str, ...] = ("debug_", "_internal_", "omniscient
 FORBIDDEN_STATE_KEYS: frozenset[str] = frozenset({"seed", "god_view", "device_id", "device_instance_id"})
 OMNISCIENT_FORBIDDEN_STATE_PREFIXES: tuple[str, ...] = ("debug_", "_internal_")
 OMNISCIENT_FORBIDDEN_STATE_KEYS: frozenset[str] = frozenset({"seed", "device_id", "device_instance_id"})
+RESERVED_ACTOR_NAMES: frozenset[str] = frozenset({"spectator", "spectator_omniscient"})
 _SNAKE_CASE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
@@ -127,6 +129,7 @@ class _ActorOutBucket:
 
 @dataclass
 class _WarnWindow:
+    conn_id: str | None
     start_ms: int
     count: int
     extra: dict[str, Any] | None = None
@@ -135,10 +138,13 @@ class _WarnWindow:
 class OutPipeline:
     """Per-actor outbound queue enforcing Spec 8.4 warn aggregation & 8.6 ordering."""
 
-    def __init__(self, warn_window_ms: int = 1000) -> None:
+    def __init__(self, warn_window_ms: int = 1000, *, max_warn_windows: int = 256) -> None:
         if not isinstance(warn_window_ms, int) or isinstance(warn_window_ms, bool) or warn_window_ms <= 0:
             raise ValueError("warn_window_ms must be a positive integer")
+        if not isinstance(max_warn_windows, int) or isinstance(max_warn_windows, bool) or max_warn_windows <= 0:
+            raise ValueError("max_warn_windows must be a positive integer")
         self._warn_window_ms = warn_window_ms
+        self._max_warn_windows = max_warn_windows
         self._buckets: OrderedDict[str | None, _ActorOutBucket] = OrderedDict()
         self._last_sent_seq: dict[str, int] = {}
         self._spectator_pending: OrderedDict[str | None, OutboundRecord] = OrderedDict()
@@ -146,7 +152,8 @@ class OutPipeline:
         self._omniscient_pending: OrderedDict[str | None, OutboundRecord] = OrderedDict()
         self._last_omniscient_seq: int = 0
         self._omniscient_events: list[OutboundRecord] = []
-        self._warn_windows: OrderedDict[tuple[str | None, str, str, str], _WarnWindow] = OrderedDict()
+        # Keyed by (actor, action, code) so reconnect updates conn_id & latest recovery fields
+        self._warn_windows: OrderedDict[tuple[str, str, str], _WarnWindow] = OrderedDict()
 
     def _bucket(self, actor: str | None) -> _ActorOutBucket:
         bucket = self._buckets.get(actor)
@@ -154,6 +161,18 @@ class OutPipeline:
             bucket = _ActorOutBucket()
             self._buckets[actor] = bucket
         return bucket
+
+    def rebind_actor_conn(self, actor: str, conn_id: str) -> None:
+        """Retarget any buffered outbound records and warn windows for `actor` after reconnect takeover."""
+        bucket = self._buckets.get(actor)
+        if bucket is not None:
+            for rec in bucket.non_frames:
+                rec.conn_id = conn_id
+            if bucket.pending_frame is not None:
+                bucket.pending_frame.conn_id = conn_id
+        for key, win in self._warn_windows.items():
+            if key[0] == actor:
+                win.conn_id = conn_id
 
     def enqueue_ack(self, conn_id: str | None, msg: dict[str, Any]) -> None:
         """Enqueue an `ack` and drop any unsent older frame for that actor (Spec 8.6)."""
@@ -207,44 +226,56 @@ class OutPipeline:
         bucket = self._bucket(actor)
         bucket.non_frames.append(OutboundRecord(conn_id=conn_id, message=copy.deepcopy(msg)))
 
+    def enqueue_spectator_frame(self, conn_id: str | None, msg: dict[str, Any]) -> None:
+        """Validate and coalesce a public read-only spectator frame."""
+        state = msg.get("state")
+        validate_player_state(state)  # type: ignore[arg-type]
+        seq = msg.get("seq")
+        if not isinstance(seq, int) or isinstance(seq, bool):
+            raise ValueError("frame.seq must be an integer")
+        min_spec_seq = self._last_spectator_seq
+        existing = self._spectator_pending.get(conn_id)
+        if existing is not None:
+            pending_seq = int(existing.message["seq"])
+            if pending_seq > min_spec_seq:
+                min_spec_seq = pending_seq
+        if seq < min_spec_seq:
+            raise ValueError(f"Non-monotonic frame.seq for actor 'spectator': {seq} < {min_spec_seq}")
+        self._spectator_pending[conn_id] = OutboundRecord(conn_id=conn_id, message=copy.deepcopy(msg))
+
+    def enqueue_omniscient_frame(self, conn_id: str | None, msg: dict[str, Any]) -> None:
+        """Validate and coalesce an authorized omniscient spectator frame."""
+        state = msg.get("state")
+        validate_omniscient_state(state)  # type: ignore[arg-type]
+        seq = msg.get("seq")
+        if not isinstance(seq, int) or isinstance(seq, bool):
+            raise ValueError("frame.seq must be an integer")
+        min_omni_seq = self._last_omniscient_seq
+        existing = self._omniscient_pending.get(conn_id)
+        if existing is not None:
+            pending_seq = int(existing.message["seq"])
+            if pending_seq > min_omni_seq:
+                min_omni_seq = pending_seq
+        if seq < min_omni_seq:
+            raise ValueError(f"Non-monotonic frame.seq for actor 'spectator_omniscient': {seq} < {min_omni_seq}")
+        self._omniscient_pending[conn_id] = OutboundRecord(conn_id=conn_id, message=copy.deepcopy(msg))
+
     def enqueue_frame(self, conn_id: str | None, msg: dict[str, Any]) -> None:
-        """Validate and coalesce an outbound `frame` for its actor (Spec 8.1 & 8.6)."""
+        """Validate and coalesce a player `frame` (ALWAYS enforces player anti-leak guard, Spec 8.1 & 8.6)."""
         actor = msg.get("actor")
         if not isinstance(actor, str) or not actor:
             raise ValueError("frame.actor must be a non-empty string")
-        state = msg.get("state")
+        if actor == "spectator":
+            self.enqueue_spectator_frame(conn_id, msg)
+            return
         if actor == "spectator_omniscient":
-            validate_omniscient_state(state)  # type: ignore[arg-type]
-        else:
-            validate_player_state(state)  # type: ignore[arg-type]
+            raise ValueError("Use enqueue_omniscient_frame() for reserved 'spectator_omniscient' frames")
+
+        validate_player_state(msg.get("state"))  # type: ignore[arg-type]
 
         seq = msg.get("seq")
         if not isinstance(seq, int) or isinstance(seq, bool):
             raise ValueError("frame.seq must be an integer")
-
-        if actor == "spectator":
-            min_spec_seq = self._last_spectator_seq
-            existing = self._spectator_pending.get(conn_id)
-            if existing is not None:
-                pending_seq = int(existing.message["seq"])
-                if pending_seq > min_spec_seq:
-                    min_spec_seq = pending_seq
-            if seq < min_spec_seq:
-                raise ValueError(f"Non-monotonic frame.seq for actor {actor!r}: {seq} < {min_spec_seq}")
-            self._spectator_pending[conn_id] = OutboundRecord(conn_id=conn_id, message=copy.deepcopy(msg))
-            return
-
-        if actor == "spectator_omniscient":
-            min_omni_seq = self._last_omniscient_seq
-            existing = self._omniscient_pending.get(conn_id)
-            if existing is not None:
-                pending_seq = int(existing.message["seq"])
-                if pending_seq > min_omni_seq:
-                    min_omni_seq = pending_seq
-            if seq < min_omni_seq:
-                raise ValueError(f"Non-monotonic frame.seq for actor {actor!r}: {seq} < {min_omni_seq}")
-            self._omniscient_pending[conn_id] = OutboundRecord(conn_id=conn_id, message=copy.deepcopy(msg))
-            return
 
         min_seq = self._last_sent_seq.get(actor, 0)
         bucket = self._bucket(actor)
@@ -266,22 +297,35 @@ class OutPipeline:
         now_ms: int,
         extra: dict[str, Any] | None = None,
     ) -> None:
-        """Aggregate a signal/thought `warn` within the sliding `warn_window_ms` window (Spec 8.4)."""
-        key = (conn_id, actor, action, code)
+        """Aggregate a signal/thought `warn` within the sliding `warn_window_ms` window (Spec 8.4).
+
+        Always refreshes `conn_id` and `extra` so flushed recovery payloads reflect the latest state
+        and reconnect target. Bounded by `max_warn_windows` to prevent memory exhaustion DoS.
+        """
+        key = (actor, action, code)
         win = self._warn_windows.get(key)
         if win is not None:
             if now_ms >= win.start_ms + self._warn_window_ms:
                 self._flush_warn_key(key, win)
                 self._warn_windows.pop(key, None)
                 self._warn_windows[key] = _WarnWindow(
+                    conn_id=conn_id,
                     start_ms=now_ms,
                     count=1,
                     extra=copy.deepcopy(extra) if extra else None,
                 )
             else:
                 win.count += 1
+                win.conn_id = conn_id
+                if extra is not None:
+                    win.extra = copy.deepcopy(extra)
+                self._warn_windows.move_to_end(key)
         else:
+            if len(self._warn_windows) >= self._max_warn_windows:
+                oldest_key, oldest_win = self._warn_windows.popitem(last=False)
+                self._flush_warn_key(oldest_key, oldest_win)
             self._warn_windows[key] = _WarnWindow(
+                conn_id=conn_id,
                 start_ms=now_ms,
                 count=1,
                 extra=copy.deepcopy(extra) if extra else None,
@@ -289,10 +333,10 @@ class OutPipeline:
 
     def _flush_warn_key(
         self,
-        key: tuple[str | None, str, str, str],
+        key: tuple[str, str, str],
         win: _WarnWindow,
     ) -> None:
-        conn_id, actor, action, code = key
+        actor, action, code = key
         warn_msg: dict[str, Any] = {
             "type": "warn",
             "actor": actor,
@@ -302,7 +346,7 @@ class OutPipeline:
         }
         if win.extra:
             warn_msg.update(win.extra)
-        self._bucket(actor).non_frames.append(OutboundRecord(conn_id=conn_id, message=warn_msg))
+        self._bucket(actor).non_frames.append(OutboundRecord(conn_id=win.conn_id, message=warn_msg))
 
     def flush(self, now_ms: int, *, force_warns: bool = False) -> list[OutboundRecord]:
         """Flush expired warns (or all if force_warns), then emit non-frames and latest frames."""

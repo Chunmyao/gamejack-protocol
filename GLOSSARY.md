@@ -13,7 +13,7 @@ A device or network endpoint (agent client, physical gamepad, keyboard, or acces
 _Avoid_: Controller, bot, peripheral
 
 **Actor**:
-A game-side control slot bound to a **Terminal**, owning an independent **Exposed Controls** gate, **Current Sequence (`current_seq`)**, deduplication window, and active **Goal** set; not a human, device, or **Driver**.
+A game-side control slot bound to a **Terminal**, owning an independent **Exposed Controls** gate, **Current Sequence (`current_seq`)**, deduplication window, and active **Goal** set; not a human, device, or **Driver**. The identifiers `spectator` and `spectator_omniscient` are protocol-reserved and cannot be declared as ordinary **Actor** slots.
 _Avoid_: Seat (legacy `RFC-1.0` term), client, player, operator identity
 
 **Host**:
@@ -49,7 +49,7 @@ The **Frame Sequence (`seq`)** that a **Terminal** echoes back on `act` or `goal
 _Avoid_: `seq` (legacy `RFC-1.0` wire name), frame ID
 
 **Lease (`ttl_ms`)**:
-The integer monotonic wall-clock validity window during which a network `state` **Signal** remains active before automatically resetting to its default value.
+The integer monotonic wall-clock validity window during which a network `state` **Signal** remains active before automatically resetting to its default value (forced resets, removals, disconnects, and lease expirations suppress release-edge triggers so only explicit releases fire them).
 _Avoid_: Timeout, expiry, duration
 
 **Real Disconnect**:
@@ -71,7 +71,7 @@ The server-enforced boundary of **Omniscient Spectator** frames and **Thought** 
 _Avoid_: Buffer head, latest cache
 
 **Thought**:
-An optional, unacknowledged monologue sent upstream by an **Actor**'s **Terminal**, strictly isolated from all player frames and public **Spectator** frames and routed only to game recording or authorized **Omniscient Spectators**.
+An optional, unacknowledged monologue sent upstream by an **Actor**'s **Terminal**, strictly isolated from all player frames and public **Spectator** frames and routed only to game recording or authorized **Omniscient Spectators** (diagnostics use the reserved `warn.action` identifier `$thought`).
 _Avoid_: Reasoning field, chat, internal log
 
 ## Auth, Dynamic Actions & Handoff Extensions

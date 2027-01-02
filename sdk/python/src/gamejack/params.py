@@ -3,7 +3,9 @@
 Enforces:
 - Top-level params schema must be {"type": "object", ...}
 - Only spec-allowed keywords are accepted when registering action_defs
+- Validates structural types of schema keywords themselves (`required`, `enum`, bounds, `type`)
 - `additionalProperties` defaults to `false` recursively across all nested object schemas
+- JSON-consistent equality for `const` and `enum` (1 == 1.0, bool distinct from int/float)
 - Returns a precise `param_path` (e.g. "params.direction" or "params") on failure
 """
 
@@ -37,6 +39,10 @@ ALLOWED_SCHEMA_KEYWORDS: frozenset[str] = frozenset(
     }
 )
 
+_VALID_JSON_TYPES: frozenset[str] = frozenset(
+    {"object", "array", "string", "boolean", "integer", "number", "null"}
+)
+
 
 def _is_number(val: Any) -> bool:
     return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
@@ -44,6 +50,21 @@ def _is_number(val: Any) -> bool:
 
 def _is_integer(val: Any) -> bool:
     return isinstance(val, int) and not isinstance(val, bool)
+
+
+def _json_equal(a: Any, b: Any) -> bool:
+    """Compare two decoded JSON values per JSON Schema equality semantics."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return type(a) is type(b) and a == b
+    if _is_number(a) and _is_number(b):
+        return float(a) == float(b)
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, list):
+        return len(a) == len(b) and all(_json_equal(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(_json_equal(a[k], b[k]) for k in a)
+    return a == b
 
 
 def validate_params_schema_def(schema: Any, path: str = "params") -> None:
@@ -55,8 +76,47 @@ def validate_params_schema_def(schema: Any, path: str = "params") -> None:
     if unknown:
         raise ValueError(f"{path} uses disallowed schema keywords: {sorted(unknown)}")
 
+    if "type" in schema:
+        stype = schema["type"]
+        if isinstance(stype, str):
+            if stype not in _VALID_JSON_TYPES:
+                raise ValueError(f"{path}.type invalid JSON type: {stype!r}")
+        elif isinstance(stype, list):
+            if not stype or not all(isinstance(t, str) and t in _VALID_JSON_TYPES for t in stype):
+                raise ValueError(f"{path}.type list must be non-empty array of valid JSON type strings")
+        else:
+            raise ValueError(f"{path}.type must be a string or list of strings")
+
     if path == "params" and schema.get("type") != "object":
         raise ValueError("Top-level params schema must have type='object'")
+
+    if "required" in schema:
+        req = schema["required"]
+        if not isinstance(req, list) or not all(isinstance(item, str) and item for item in req):
+            raise ValueError(f"{path}.required must be an array of non-empty strings")
+        if len(set(req)) != len(req):
+            raise ValueError(f"{path}.required must not contain duplicate property names")
+
+    if "enum" in schema:
+        enum_vals = schema["enum"]
+        if not isinstance(enum_vals, list) or len(enum_vals) == 0:
+            raise ValueError(f"{path}.enum must be a non-empty array")
+
+    for int_bound in ("minLength", "maxLength", "minItems", "maxItems"):
+        if int_bound in schema:
+            val = schema[int_bound]
+            if not _is_integer(val) or val < 0:
+                raise ValueError(f"{path}.{int_bound} must be a non-negative integer")
+
+    for num_bound in ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"):
+        if num_bound in schema and not _is_number(schema[num_bound]):
+            raise ValueError(f"{path}.{num_bound} must be a finite number")
+
+    if "description" in schema and not isinstance(schema["description"], str):
+        raise ValueError(f"{path}.description must be a string")
+
+    if "examples" in schema and not isinstance(schema["examples"], list):
+        raise ValueError(f"{path}.examples must be an array")
 
     if "properties" in schema:
         props = schema["properties"]
@@ -117,12 +177,11 @@ def validate_params_value(
             return False, path, f"expected one of {expected_type}"
 
     if "const" in schema:
-        if value != schema["const"] or type(value) is not type(schema["const"]):
+        if not _json_equal(value, schema["const"]):
             return False, path, f"must equal {schema['const']!r}"
 
     if "enum" in schema:
-        matched = any(value == item and (type(value) is bool) == (type(item) is bool) for item in schema["enum"])
-        if not matched:
+        if not any(_json_equal(value, item) for item in schema["enum"]):
             return False, path, f"must be one of {schema['enum']!r}"
 
     if isinstance(value, str):

@@ -298,12 +298,21 @@ class TestInKernel(unittest.TestCase):
         self.assertFalse(host.is_just_released("p1", "combat.aim"))
         self.assertEqual(host.consume_deltas("p1", "camera.look"), [[1.0, 2.0], [3.0, -1.0]])
 
-        # Advance past truncated max_ttl_ms (200ms) -> zeroes to False & fires is_just_released
+        # Advance past truncated max_ttl_ms (200ms) -> zeroes to False & SUPPRESSES is_just_released (Q1)
         clock.advance(250)
         host.tick(16)
         self.assertIs(host.get_signal_state("p1", "combat.aim"), False)
-        self.assertTrue(host.is_just_released("p1", "combat.aim"))
+        self.assertFalse(host.is_just_released("p1", "combat.aim"))
         self.assertIn(("p1", "combat.aim"), local_cb.resets)
+
+        # Explicit release (value=False / ttl_ms<=0) STILL fires is_just_released
+        host.submit_network_message("c1", {"type": "signal", "action": "combat.aim", "value": True, "ttl_ms": 200})
+        host.tick(16)
+        self.assertTrue(host.is_just_pressed("p1", "combat.aim"))
+        host.submit_network_message("c1", {"type": "signal", "action": "combat.aim", "ttl_ms": 0})
+        host.tick(16)
+        self.assertIs(host.get_signal_state("p1", "combat.aim"), False)
+        self.assertTrue(host.is_just_released("p1", "combat.aim"))
 
         # Local physical device hold does NOT expire by lease
         local_cb.resets.clear()

@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
 
 from .out_pipeline import (
+    RESERVED_ACTOR_NAMES,
     OutboundRecord,
     OutPipeline,
     validate_exposed_name,
@@ -197,6 +198,7 @@ class _ActorSlot:
     pending_goal_cancels: list[GoalCancelCommand] = field(default_factory=list)
     dedup: OrderedDict[str, tuple[int, dict[str, Any]]] = field(default_factory=OrderedDict)
     in_flight: dict[str, _InFlightRequest] = field(default_factory=dict)
+    pending_goals: dict[str, GoalInstance] = field(default_factory=dict)
     active_goals: dict[str, GoalInstance] = field(default_factory=dict)
     finished_goals: OrderedDict[str, GoalInstance] = field(default_factory=OrderedDict)
 
@@ -211,9 +213,13 @@ class GameJackInHost:
         dedup_window_ms: int = 60_000,
         dedup_max_entries: int = 1000,
         warn_window_ms: int = 1000,
+        max_warn_windows: int = 256,
         on_outbound: Callable[[str | None, dict[str, Any]], None] | None = None,
         allow_thoughts: bool = True,
         max_thought_length: int = 4096,
+        max_thoughts_buffer: int = 1000,
+        max_omniscient_queue: int = 4096,
+        max_post_match_thoughts: int = 4096,
         allow_dynamic_actions: bool = True,
         allow_handoff: bool = True,
         omniscient_release_policy: ReleasePolicy = "live",
@@ -221,6 +227,13 @@ class GameJackInHost:
     ) -> None:
         if not isinstance(max_thought_length, int) or isinstance(max_thought_length, bool) or max_thought_length <= 0:
             raise ValueError("max_thought_length must be a positive integer")
+        for label, val in (
+            ("max_thoughts_buffer", max_thoughts_buffer),
+            ("max_omniscient_queue", max_omniscient_queue),
+            ("max_post_match_thoughts", max_post_match_thoughts),
+        ):
+            if not isinstance(val, int) or isinstance(val, bool) or val <= 0:
+                raise ValueError(f"{label} must be a positive integer")
         if omniscient_release_policy not in ("live", "delayed", "post_match"):
             raise ValueError(
                 f"omniscient_release_policy must be 'live', 'delayed', or 'post_match', got {omniscient_release_policy!r}"
@@ -246,8 +259,8 @@ class GameJackInHost:
         self._conn_actors: dict[str, list[str]] = {}
         self._inbox: deque[tuple[str, tuple[Any, ...]]] = deque()
         self._actor_events: list[ActorEvent] = []
-        self._thoughts: list[ThoughtMessage] = []
-        self._out = OutPipeline(warn_window_ms=warn_window_ms)
+        self._thoughts: deque[ThoughtMessage] = deque(maxlen=max_thoughts_buffer)
+        self._out = OutPipeline(warn_window_ms=warn_window_ms, max_warn_windows=max_warn_windows)
         self._spectator_conns: set[str] = set()
         self._spectator_seq: int = 0
         self._last_spectator_frame: dict[str, Any] | None = None
@@ -255,9 +268,9 @@ class GameJackInHost:
         self._omniscient_seq: int = 0
         self._last_released_omniscient_frame: dict[str, Any] | None = None
         self._omniscient_unlocked: bool = omniscient_release_policy != "post_match"
-        self._omniscient_queue: deque[tuple[int, str, dict[str, Any]]] = deque()
+        self._omniscient_queue: deque[tuple[int, str, dict[str, Any]]] = deque(maxlen=max_omniscient_queue)
         self._post_match_omniscient_frame: dict[str, Any] | None = None
-        self._post_match_thoughts: list[dict[str, Any]] = []
+        self._post_match_thoughts: deque[dict[str, Any]] = deque(maxlen=max_post_match_thoughts)
         self._lock = threading.RLock()
 
     # ── Read-only inspection helpers ──────────────────────────────────────
@@ -321,7 +334,11 @@ class GameJackInHost:
     def get_goal(self, actor: str, goal_id: str) -> GoalInstance | None:
         with self._lock:
             slot = self._require_slot(actor)
-            return slot.active_goals.get(goal_id) or slot.finished_goals.get(goal_id)
+            return (
+                slot.active_goals.get(goal_id)
+                or slot.pending_goals.get(goal_id)
+                or slot.finished_goals.get(goal_id)
+            )
 
     def get_actor_snapshot(self, actor: str) -> dict[str, Any]:
         """Return actor snapshot suitable for `joined.actors[]` (without `token`)."""
@@ -367,9 +384,42 @@ class GameJackInHost:
             parsed: dict[str, ActionDef] = {}
             for name, raw in action_defs.items():
                 parsed[name] = _parse_action_def(name, raw)
+            prev_defs = self._action_defs
             self._action_defs = parsed
-            # Initialize bool edge tracking for existing slots
+            # Sync slots that inherit base action_defs (prune removed/redefined/destructive actions)
             for slot in self._slots.values():
+                if slot.action_defs_override is not None:
+                    continue
+                removed_or_invalid = {
+                    name
+                    for name, old_def in prev_defs.items()
+                    if name not in parsed
+                    or parsed[name].destructive
+                    or (
+                        old_def.kind == "signal"
+                        and (
+                            parsed[name].kind != "signal"
+                            or parsed[name].mode != old_def.mode
+                            or parsed[name].value_type != old_def.value_type
+                        )
+                    )
+                }
+                if removed_or_invalid:
+                    for act_name in removed_or_invalid:
+                        old_def = prev_defs.get(act_name)
+                        if old_def is not None and old_def.kind == "signal" and old_def.mode == "state":
+                            self._zero_signal(slot, act_name, suppress_release_edge=True)
+                        if act_name not in parsed or parsed[act_name].kind != "signal" or parsed[act_name].value_type != "bool":
+                            slot.prev_bool_signals.pop(act_name, None)
+                            slot.cur_bool_signals.pop(act_name, None)
+                    filtered = tuple(a for a in slot.exposed.actions if a not in removed_or_invalid)
+                    if filtered != slot.exposed.actions:
+                        slot.exposed = ExposedState(
+                            name=slot.exposed.name,
+                            actions=filtered,
+                            deadline_ms=slot.exposed.deadline_ms,
+                        )
+                        slot.current_seq += 1
                 for name, adef in self._action_defs.items():
                     if adef.kind == "signal" and adef.mode == "state" and adef.value_type == "bool":
                         slot.prev_bool_signals.setdefault(name, False)
@@ -378,6 +428,10 @@ class GameJackInHost:
     def declare_actors(self, actor_specs: Sequence[ActorSpec]) -> None:
         with self._lock:
             for spec in actor_specs:
+                if not isinstance(spec.actor, str) or not spec.actor:
+                    raise ValueError("Actor name must be a non-empty string")
+                if spec.actor in RESERVED_ACTOR_NAMES:
+                    raise ValueError(f"Actor name {spec.actor!r} is reserved by protocol")
                 if spec.actor in self._slots:
                     raise ValueError(f"Actor {spec.actor!r} already declared")
                 slot = _ActorSlot(spec=spec)
@@ -424,8 +478,14 @@ class GameJackInHost:
 
             prev = slot.exposed
             new_exposed = ExposedState(name=name, actions=ordered_actions, deadline_ms=deadline_ms)
-            # Spec 7.8 / 8.1: setting or resetting deadline_ms MUST always refresh deadline_at_ms and advance seq
-            if new_exposed == prev and deadline_ms is None:
+            # Spec 7.8 / 8.1: setting or resetting deadline_ms MUST always refresh deadline_at_ms and advance seq.
+            # Pure reordering of identical action sets with no deadline change does NOT advance seq.
+            if (
+                name == prev.name
+                and set(ordered_actions) == set(prev.actions)
+                and deadline_ms is None
+                and prev.deadline_ms is None
+            ):
                 return slot.current_seq
 
             removed = set(prev.actions) - set(ordered_actions)
@@ -433,11 +493,11 @@ class GameJackInHost:
             slot.deadline_at_ms = (self._clock_ms() + deadline_ms) if deadline_ms is not None else None
             slot.current_seq += 1
 
-            # Zero any removed state signals immediately and notify local backend
+            # Zero any removed state signals immediately (suppress release edge) and notify local backend
             for act_name in removed:
                 adef = adefs.get(act_name)
                 if adef is not None and adef.kind == "signal" and adef.mode == "state":
-                    self._zero_signal(slot, act_name)
+                    self._zero_signal(slot, act_name, suppress_release_edge=True)
 
             return slot.current_seq
 
@@ -448,12 +508,14 @@ class GameJackInHost:
         upsert: dict[str, dict[str, Any]] | None = None,
         remove: Sequence[str] | None = None,
         replace: bool = False,
+        allow_destructive: bool = False,
     ) -> int:
         """Dynamically update an actor's action definitions (`dynamic_actions` extension).
 
         - Validates `upsert` definitions with the same strict schema checks as `register_actions`.
-        - Removes deleted actions from `exposed.actions` and zeroes removed `state` signals immediately.
-        - Emits `actions_updated` as an OutPipeline ordering barrier and advances `current_seq`.
+        - Strips deleted or newly-destructive actions (unless `allow_destructive=True`) from `exposed.actions`
+          and zeroes affected `state` signals immediately with release-edge suppression.
+        - Emits `actions_updated` (with `current_seq`) as an OutPipeline ordering barrier and advances `current_seq`.
         """
         if not self._allow_dynamic_actions:
             raise RuntimeError("dynamic_actions extension is disabled on this host")
@@ -485,7 +547,7 @@ class GameJackInHost:
                 new_defs.update(parsed_upserts)
                 removed_names = set(unique_removes) - set(parsed_upserts.keys())
 
-            # Also zero signals whose definition changed incompatibly
+            # Zero signals whose definition changed incompatibly
             redefined_signals = {
                 name
                 for name, new_def in parsed_upserts.items()
@@ -497,23 +559,35 @@ class GameJackInHost:
                     or new_def.value_type != prev_defs[name].value_type
                 )
             }
+            # Enforce destructive gate on upserted actions currently in exposed.actions (K2)
+            demoted_destructive = (
+                set()
+                if allow_destructive
+                else {
+                    name
+                    for name, new_def in parsed_upserts.items()
+                    if new_def.destructive and name in slot.exposed.actions
+                }
+            )
 
             slot.action_defs_override = new_defs
 
-            for act_name in removed_names | redefined_signals:
+            for act_name in removed_names | redefined_signals | demoted_destructive:
                 old_def = prev_defs.get(act_name)
                 if old_def is not None and old_def.kind == "signal" and old_def.mode == "state":
-                    self._zero_signal(slot, act_name)
-                slot.prev_bool_signals.pop(act_name, None)
-                slot.cur_bool_signals.pop(act_name, None)
+                    self._zero_signal(slot, act_name, suppress_release_edge=True)
+                if act_name in removed_names | redefined_signals:
+                    slot.prev_bool_signals.pop(act_name, None)
+                    slot.cur_bool_signals.pop(act_name, None)
 
             for name, adef in parsed_upserts.items():
                 if adef.kind == "signal" and adef.mode == "state" and adef.value_type == "bool":
                     slot.prev_bool_signals.setdefault(name, False)
                     slot.cur_bool_signals.setdefault(name, False)
 
-            if removed_names:
-                filtered = tuple(a for a in slot.exposed.actions if a not in removed_names)
+            strip_from_exposed = removed_names | demoted_destructive
+            if strip_from_exposed:
+                filtered = tuple(a for a in slot.exposed.actions if a not in strip_from_exposed)
                 if filtered != slot.exposed.actions:
                     slot.exposed = ExposedState(
                         name=slot.exposed.name,
@@ -523,7 +597,11 @@ class GameJackInHost:
 
             slot.current_seq += 1
 
-            wire_msg: dict[str, Any] = {"type": "actions_updated", "actor": actor}
+            wire_msg: dict[str, Any] = {
+                "type": "actions_updated",
+                "actor": actor,
+                "current_seq": slot.current_seq,
+            }
             if parsed_upserts:
                 wire_msg["upsert"] = {name: adef.to_wire() for name, adef in parsed_upserts.items()}
             if unique_removes:
@@ -668,7 +746,7 @@ class GameJackInHost:
                     if sig.expires_at_ms is not None and now >= sig.expires_at_ms
                 ]
                 for act_name in expired_actions:
-                    self._zero_signal(slot, act_name)
+                    self._zero_signal(slot, act_name, suppress_release_edge=True)
 
                 self._evict_dedup(slot, now)
                 self._evict_finished_goals(slot, now)
@@ -750,9 +828,7 @@ class GameJackInHost:
             adef = self._actor_action_defs(slot).get(action)
             if adef is None or adef.kind != "signal" or adef.mode != "state":
                 raise KeyError(f"{action!r} is not a registered state signal")
-            self._zero_signal(slot, action)
-            if adef.value_type == "bool":
-                slot.cur_bool_signals[action] = False
+            self._zero_signal(slot, action, suppress_release_edge=True)
 
     # ── GJ API: Minimal Out hooks (ack / goal completion / frame) ─────────
 
@@ -791,14 +867,21 @@ class GameJackInHost:
 
             if inflight is not None and inflight.kind == "goal.start":
                 if ok and inflight.goal_id is not None:
-                    goal = slot.active_goals.get(inflight.goal_id) or slot.finished_goals.get(inflight.goal_id)
+                    pending = slot.pending_goals.pop(inflight.goal_id, None)
+                    if pending is not None:
+                        pending.status = "running"
+                        slot.active_goals[pending.goal_id] = pending
+                        goal: GoalInstance | None = pending
+                    else:
+                        goal = slot.active_goals.get(inflight.goal_id) or slot.finished_goals.get(inflight.goal_id)
                     if goal is not None:
                         ack["goal_id"] = goal.goal_id
                         ack["goal_status"] = goal.status
                         if goal.status != "running" and goal.reason is not None:
                             ack["reason"] = goal.reason
                 elif not ok and inflight.goal_id is not None:
-                    # Rejected goal.start must NOT carry goal_status and must remove active entry
+                    # Rejected goal.start must NOT carry goal_status and never enters active_goals/finished_goals
+                    slot.pending_goals.pop(inflight.goal_id, None)
                     slot.active_goals.pop(inflight.goal_id, None)
             elif inflight is not None and inflight.kind == "goal.cancel":
                 if ok and inflight.goal_id is not None:
@@ -813,6 +896,26 @@ class GameJackInHost:
                 for k, v in payload.items():
                     if k not in ack:
                         ack[k] = v
+
+            # K4: enforce wire schema invariants on game-supplied ack payloads
+            if (not ok or ack.get("code") == "noop") and "goal_status" in ack:
+                raise ValueError("ack.goal_status MUST NOT be present when ok=False or code='noop' (Spec 8.2)")
+            ack_code = ack.get("code")
+            if ack_code == "seq_stale":
+                cseq = ack.get("current_seq")
+                if not isinstance(cseq, int) or isinstance(cseq, bool) or cseq < 0:
+                    raise ValueError("ack with code='seq_stale' requires non-negative integer 'current_seq'")
+            elif ack_code == "not_controllable":
+                if (
+                    not isinstance(ack.get("exposed_name"), str)
+                    or not ack["exposed_name"]
+                    or not isinstance(ack.get("actions"), list)
+                ):
+                    raise ValueError("ack with code='not_controllable' requires 'exposed_name' and 'actions'")
+            elif ack_code == "invalid_params":
+                pp = ack.get("param_path")
+                if not isinstance(pp, str) or not pp:
+                    raise ValueError("ack with code='invalid_params' requires non-empty string 'param_path'")
 
             # Spec 7.7: executed requests (including business failures) are cached in dedup
             now = self._clock_ms()
@@ -944,7 +1047,11 @@ class GameJackInHost:
             validate_exposed_name(exposed_name)
             # Validate BEFORE caching so forbidden keys can never poison _last_spectator_frame (B3)
             validate_player_state(state)
-            if seq is not None and isinstance(seq, int) and not isinstance(seq, bool) and seq >= self._spectator_seq:
+            if seq is not None:
+                if not isinstance(seq, int) or isinstance(seq, bool) or seq < self._spectator_seq:
+                    raise ValueError(
+                        f"spectator frame seq must be an integer >= {self._spectator_seq}, got {seq!r}"
+                    )
                 self._spectator_seq = seq
             else:
                 self._spectator_seq += 1
@@ -957,11 +1064,14 @@ class GameJackInHost:
             }
             self._last_spectator_frame = frame
             for cid in list(self._spectator_conns):
-                self._emit(cid, copy.deepcopy(frame))
-            # While post_match omniscient view is locked, omniscient spectators still receive public frames
-            if self._omniscient_release_policy == "post_match" and not self._omniscient_unlocked:
+                self._out.enqueue_spectator_frame(cid, copy.deepcopy(frame))
+            # While post_match is locked OR delayed has not yet released any omniscient frame,
+            # forward public frames to omniscient spectators so they never sit on a blank view (Q4).
+            if (self._omniscient_release_policy == "post_match" and not self._omniscient_unlocked) or (
+                self._omniscient_release_policy == "delayed" and self._last_released_omniscient_frame is None
+            ):
                 for cid in list(self._omniscient_conns):
-                    self._emit(cid, copy.deepcopy(frame))
+                    self._out.enqueue_spectator_frame(cid, copy.deepcopy(frame))
 
     # ── Omniscient Spectator extension (`spectator_omniscient`) ───────────
 
@@ -993,7 +1103,11 @@ class GameJackInHost:
         with self._lock:
             validate_exposed_name(exposed_name)
             validate_omniscient_state(state)
-            if seq is not None and isinstance(seq, int) and not isinstance(seq, bool) and seq >= self._omniscient_seq:
+            if seq is not None:
+                if not isinstance(seq, int) or isinstance(seq, bool) or seq < self._omniscient_seq:
+                    raise ValueError(
+                        f"omniscient frame seq must be an integer >= {self._omniscient_seq}, got {seq!r}"
+                    )
                 self._omniscient_seq = seq
             else:
                 self._omniscient_seq += 1
@@ -1007,7 +1121,7 @@ class GameJackInHost:
             if self._omniscient_release_policy == "live":
                 self._last_released_omniscient_frame = frame
                 for cid in list(self._omniscient_conns):
-                    self._emit(cid, copy.deepcopy(frame))
+                    self._out.enqueue_omniscient_frame(cid, copy.deepcopy(frame))
             elif self._omniscient_release_policy == "delayed":
                 release_at = self._clock_ms() + self._omniscient_delay_ms
                 self._omniscient_queue.append((release_at, "frame", frame))
@@ -1015,7 +1129,7 @@ class GameJackInHost:
                 if self._omniscient_unlocked:
                     self._last_released_omniscient_frame = frame
                     for cid in list(self._omniscient_conns):
-                        self._emit(cid, copy.deepcopy(frame))
+                        self._out.enqueue_omniscient_frame(cid, copy.deepcopy(frame))
                 else:
                     self._post_match_omniscient_frame = frame
 
@@ -1028,7 +1142,7 @@ class GameJackInHost:
                 self._post_match_omniscient_frame = None
                 self._last_released_omniscient_frame = frame
                 for cid in list(self._omniscient_conns):
-                    self._emit(cid, copy.deepcopy(frame))
+                    self._out.enqueue_omniscient_frame(cid, copy.deepcopy(frame))
             if self._post_match_thoughts:
                 buffered = list(self._post_match_thoughts)
                 self._post_match_thoughts.clear()
@@ -1056,7 +1170,7 @@ class GameJackInHost:
             if kind == "frame":
                 self._last_released_omniscient_frame = msg
                 for cid in list(self._omniscient_conns):
-                    self._emit(cid, copy.deepcopy(msg))
+                    self._out.enqueue_omniscient_frame(cid, copy.deepcopy(msg))
             elif kind == "thought":
                 for cid in list(self._omniscient_conns):
                     self._out.enqueue_thought_event(cid, copy.deepcopy(msg))
@@ -1161,14 +1275,25 @@ class GameJackInHost:
         else:
             raise ValueError(f"Unsupported outbound message type: {mtype!r}")
 
-    def _zero_signal(self, slot: _ActorSlot, action: str) -> None:
+    def _zero_signal(
+        self,
+        slot: _ActorSlot,
+        action: str,
+        *,
+        suppress_release_edge: bool = False,
+    ) -> None:
         slot.signals.pop(action, None)
+        if suppress_release_edge and (
+            action in slot.prev_bool_signals or action in slot.cur_bool_signals
+        ):
+            slot.prev_bool_signals[action] = False
+            slot.cur_bool_signals[action] = False
         if slot.local_backend is not None:
             slot.local_backend.on_reset_signal(slot.spec.actor, action)
 
     def _zero_all_signals(self, slot: _ActorSlot) -> None:
         for act_name in list(slot.signals.keys()):
-            self._zero_signal(slot, act_name)
+            self._zero_signal(slot, act_name, suppress_release_edge=True)
 
     def _apply_attach_conn(self, conn_id: str, actors: tuple[str, ...], reconnected: bool) -> None:
         self._conn_actors[conn_id] = list(actors)
@@ -1181,6 +1306,7 @@ class GameJackInHost:
                 if old_list and actor in old_list:
                     old_list.remove(actor)
             slot.network_conn_id = conn_id
+            self._out.rebind_actor_conn(actor, conn_id)
             self._actor_events.append(ActorEvent(type=ev_type, actor=actor))
 
     def _apply_detach_conn(self, conn_id: str, reason: str) -> None:
@@ -1222,6 +1348,7 @@ class GameJackInHost:
         slot.network_conn_id = None
         slot.retired = True
         self._zero_all_signals(slot)
+        slot.pending_goals.clear()
         now = self._clock_ms()
         for gid in list(slot.active_goals.keys()):
             goal = slot.active_goals.pop(gid)
@@ -1567,6 +1694,14 @@ class GameJackInHost:
             self._emit_reject_ack(conn_id, actor_name, req_id, "malformed")
             return
 
+        # K3: unapproved in-flight goal.start waits for game emit_ack; NEVER fabricate ok=True running ack!
+        existing_pending = slot.pending_goals.get(goal_id)
+        if existing_pending is not None:
+            if existing_pending.start_req_id == req_id:
+                return
+            self._emit_reject_ack(conn_id, actor_name, req_id, "id_conflict")
+            return
+
         # Spec 7.7: resend of same (id, goal_id) returns latest goal status (even past dedup window while running)
         existing_active = slot.active_goals.get(goal_id)
         if existing_active is not None:
@@ -1665,7 +1800,7 @@ class GameJackInHost:
                 return
 
         params_copy = copy.deepcopy(msg["params"])
-        slot.active_goals[goal_id] = GoalInstance(
+        slot.pending_goals[goal_id] = GoalInstance(
             actor=actor_name,
             goal_id=goal_id,
             action=action,
@@ -1743,20 +1878,20 @@ class GameJackInHost:
         )
 
     def _handle_net_thought(self, conn_id: str, msg: dict[str, Any], now: int) -> None:
-        """Handle upstream actor monologue (`thought` extension, no ack, warn on invalid)."""
+        """Handle upstream actor monologue (`thought` extension, no ack, warn on reserved '$thought')."""
         slot, actor_name, actor_err = self._resolve_actor(conn_id, msg)
         if actor_name is None:
             self._emit_error(conn_id, actor_err or "malformed")
             return
         if actor_err is not None or slot is None:
-            self._record_warn(conn_id, actor_name, "thought", actor_err or "actor_unauthorized", now)
+            self._record_warn(conn_id, actor_name, "$thought", actor_err or "actor_unauthorized", now)
             return
         if not self._allow_thoughts:
             self._record_warn(
                 conn_id,
                 actor_name,
-                "thought",
-                "unknown_action",
+                "$thought",
+                "extension_disabled",
                 now,
                 {"message": "thought extension is disabled"},
             )
@@ -1767,7 +1902,7 @@ class GameJackInHost:
             self._record_warn(
                 conn_id,
                 actor_name,
-                "thought",
+                "$thought",
                 "invalid_params",
                 now,
                 {"param_path": "text", "message": "thought text must be a non-empty string"},
@@ -1777,7 +1912,7 @@ class GameJackInHost:
             self._record_warn(
                 conn_id,
                 actor_name,
-                "thought",
+                "$thought",
                 "invalid_params",
                 now,
                 {
@@ -1792,7 +1927,7 @@ class GameJackInHost:
             self._record_warn(
                 conn_id,
                 actor_name,
-                "thought",
+                "$thought",
                 "invalid_params",
                 now,
                 {"param_path": "ref_id", "message": "ref_id must be a non-empty string"},
@@ -1805,7 +1940,7 @@ class GameJackInHost:
                 self._record_warn(
                     conn_id,
                     actor_name,
-                    "thought",
+                    "$thought",
                     "invalid_params",
                     now,
                     {"param_path": "seq", "message": "seq must be a non-negative integer"},
@@ -1849,13 +1984,20 @@ class GameJackInHost:
         slot = self._slots.get(actor)
         if slot is None or slot.retired:
             return
+        cb = getattr(slot.local_backend, "on_local_rejected", None) if slot.local_backend is not None else None
         adef = self._actor_action_defs(slot).get(action)
         if adef is None or adef.kind != "signal":
+            if callable(cb):
+                cb(actor, action, "unknown_action")
             return
         if action not in slot.exposed.actions:
+            if callable(cb):
+                cb(actor, action, "not_controllable")
             return
         val, err = _validate_signal_value(adef, value)
         if err is not None:
+            if callable(cb):
+                cb(actor, action, "invalid_params")
             return
         if adef.mode == "delta":
             slot.deltas.setdefault(action, []).append(val)
