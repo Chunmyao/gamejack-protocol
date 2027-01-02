@@ -1,6 +1,6 @@
 # GameJack In Protocol
 
-Core control-plane vocabulary for external operators sending discrete actions, continuous signals, and multi-tick goals into a simulated world (In direction, v1.5+).
+Core control-plane vocabulary for external operators sending discrete actions, continuous signals, and multi-tick goals into a simulated world (In direction).
 
 ## Core Language
 

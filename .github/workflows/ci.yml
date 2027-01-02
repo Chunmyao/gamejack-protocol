@@ -2,7 +2,7 @@ name: Conformance CI
 
 on:
   push:
-    branches: [ main, master, v1 ]
+    branches: [ main, master ]
   pull_request:
 
 jobs:

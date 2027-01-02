@@ -89,7 +89,7 @@ class TestBlackBoxChecker(unittest.IsolatedAsyncioTestCase):
         uri = f"ws://127.0.0.1:{bridge.bound_port}"
         try:
             res = await run_conformance(uri, actors=1, check_leave=True)
-            self.assertEqual(res["protocol"], "2")
+            self.assertEqual(res["protocol"], "1")
             self.assertEqual(res["game"]["name"], "2048")
             self.assertEqual(res["actors"], ["player_1"])
             joined_text = " | ".join(res["passed"])
@@ -172,7 +172,7 @@ class TestBlackBoxChecker(unittest.IsolatedAsyncioTestCase):
     def test_top_level_gamejack_exports(self) -> None:
         import gamejack
 
-        self.assertEqual(gamejack.PROTOCOL_VERSION, "2")
+        self.assertEqual(gamejack.PROTOCOL_VERSION, "1")
         for sym in (
             "GameJackClient",
             "GameJackInHost",

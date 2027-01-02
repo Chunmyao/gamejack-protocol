@@ -90,7 +90,7 @@ class TestSession(unittest.IsolatedAsyncioTestCase):
             async with GameJackClient(uri) as client:
                 joined = _validate(await client.connect(client_info={"name": "bot", "version": "1.0"}))
                 self.assertEqual(joined["type"], "joined")
-                self.assertEqual(joined["v"], "2")
+                self.assertEqual(joined["v"], "1")
                 self.assertTrue(joined["session_id"].startswith("ses_"))
                 self.assertEqual(joined["actors"][0]["actor"], "p1")
                 self.assertEqual(joined["actors"][0]["current_seq"], init_seq)
@@ -150,11 +150,12 @@ class TestSession(unittest.IsolatedAsyncioTestCase):
         uri = f"ws://127.0.0.1:{port}"
         cases: list[tuple[dict[str, Any], str]] = [
             ({"type": "sync"}, "malformed"),
-            ({"type": "join", "v": "1"}, "version_mismatch"),
-            ({"type": "join", "v": "2", "token": "tok_" + "a" * 32, "count": 1}, "malformed"),
-            ({"type": "join", "v": "2", "tokens": ["tok_dup", "tok_dup"]}, "malformed"),
-            ({"type": "join", "v": "2", "count": 2}, "room_full"),
-            ({"type": "join", "v": "2", "client_info": {"name": "x" * 200, "version": "1"}}, "message_too_large"),
+            ({"type": "join", "v": "1.0"}, "version_mismatch"),
+            ({"type": "join", "v": "2"}, "version_mismatch"),
+            ({"type": "join", "v": "1", "token": "tok_" + "a" * 32, "count": 1}, "malformed"),
+            ({"type": "join", "v": "1", "tokens": ["tok_dup", "tok_dup"]}, "malformed"),
+            ({"type": "join", "v": "1", "count": 2}, "room_full"),
+            ({"type": "join", "v": "1", "client_info": {"name": "x" * 200, "version": "1"}}, "message_too_large"),
         ]
         try:
             for payload, expected_code in cases:
@@ -235,7 +236,7 @@ class TestSession(unittest.IsolatedAsyncioTestCase):
                 valid_tok = j1["actors"][0]["token"]
                 async with websockets.connect(uri, proxy=None) as ws:
                     await ws.send(
-                        json.dumps({"type": "join", "v": "2", "tokens": [valid_tok, "tok_" + "0" * 32]})
+                        json.dumps({"type": "join", "v": "1", "tokens": [valid_tok, "tok_" + "0" * 32]})
                     )
                     err = _validate(json.loads(await ws.recv()))
                     self.assertEqual(err["code"], "actor_unauthorized")
@@ -276,7 +277,7 @@ class TestSession(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(host.get_current_seq("p2"), seq_p2)
 
                 # Runtime errors keep connection open
-                await client.send_raw({"type": "join", "v": "2"})
+                await client.send_raw({"type": "join", "v": "1"})
                 e1 = _validate(await client.recv())
                 self.assertEqual(e1["code"], "malformed")
 

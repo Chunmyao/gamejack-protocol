@@ -12,6 +12,7 @@ import asyncio
 import json
 import sys
 
+from gamejack.agent_backend import PROTOCOL_VERSION
 from gamejack.check import probe_protocol_version, run_conformance
 from gamejack.discovery import list_live_instances
 
@@ -49,10 +50,9 @@ def _cmd_check(argv: list[str]) -> int:
 
     try:
         proto = asyncio.run(probe_protocol_version(args.uri))
-        if proto != "2":
+        if proto != PROTOCOL_VERSION:
             print(
-                f"[FAIL] Detected unsupported legacy protocol v{proto}. "
-                "Use the archived 'v1' branch for legacy v1.0 servers.",
+                f'[FAIL] Detected unsupported protocol v{proto}; this CLI supports wire protocol "{PROTOCOL_VERSION}".',
                 file=sys.stderr,
             )
             return 1
@@ -123,8 +123,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_list(rest)
     if cmd == "mcp":
         print(
-            "The legacy v1.0 `gj mcp` bridge was removed on main. "
-            "Use `gamejack-hub` for MCP integration, or the archived 'v1' branch for legacy v1.0 servers.",
+            "The standalone `gj mcp` bridge is no longer bundled here. "
+            "Use `gamejack-hub` for MCP integration.",
             file=sys.stderr,
         )
         return 2

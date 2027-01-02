@@ -34,7 +34,7 @@ from .discovery import unregister_instance as _unregister_instance
 from .host_in import GameJackInHost
 from .out_pipeline import OutboundRecord
 
-PROTOCOL_VERSION = "2"
+PROTOCOL_VERSION = "1"
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 _FORWARDED_TYPES = frozenset({"act", "signal", "goal.start", "goal.cancel", "sync"})
 

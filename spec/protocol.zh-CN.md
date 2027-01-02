@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 |---|---|
 | 协议名称 | GameJack Protocol |
-| 线版本 | `"2"`（仅主版本） |
+| 线版本 | `"1"`（仅主版本） |
 | 文档状态 | 草案演进中（未冻结）；2027-01-01 澄清设备模型与按住语义（待定事项见附录 B） |
 | 机器可读定义 | [`schema/protocol.schema.json`](schema/protocol.schema.json) |
 | 一致性样本 | [`conformance/`](conformance/README.md) |
@@ -81,7 +81,7 @@ GameJack In 是游戏的原生输入总线。物理手柄、键盘、无障碍�
 
 本规范仍处于草案演进阶段，尚未冻结。2027-01-01 澄清了驱动者、终端、Actor 槽位与授权人的模型，补明本地设备与网络终端的边界，并把持续按住状态定为 `state` 型 boolean `signal`；其中 boolean 按住动作的 `default` 必须为 `false`。Core 与附录 B 所列待定事项、第 11 章所列扩展均可随架构验证继续调整。
 
-线版本字段 `v` 的值为字符串 `"2"`，仅表示主版本。版本演进规则见第 11 章。功能差异通过 `capabilities` 广告发现，不通过次版本号表达。
+线版本字段 `v` 的值为字符串 `"1"`，仅表示主版本。版本演进规则见第 11 章。功能差异通过 `capabilities` 广告发现，不通过次版本号表达。
 
 ## 2. 规范约定
 
@@ -237,7 +237,7 @@ GameJack In 是游戏的原生输入总线。物理手柄、键盘、无障碍�
 | 字段 | 类型 | 必填 | 约束 |
 |---|---|---|---|
 | `type` | string | 是 | 必须为 `"join"` |
-| `v` | string | 是 | 协议主版本。本规范为 `"2"` |
+| `v` | string | 是 | 协议主版本。本规范为 `"1"` |
 | `client_info` | object | 否 | 包含 `name` 与 `version`，均为字符串。仅用于日志与界面展示 |
 | `token` | string | 否 | 单个 Actor 槽位的网络终端配对凭据 |
 | `tokens` | string[] | 否 | 非空数组。元素不得重复。用于网关批量重连 |
@@ -842,7 +842,7 @@ Host 必须对本地设备与网络终端的输入执行同一暴露门控、动
 
 ### 11.4 Co-Pilot 扩展状态
 
-Co-Pilot 是多台终端抢控同一 Actor 槽位的可选扩展，当前状态为未来方向，暂缓实现，不属于 Core。多台设备绑定不同 Actor 不属于 Co-Pilot。同一 Actor 的多设备来源标识只允许在 Host 内部用于仲裁，不得进入线格式、游戏逻辑或观战帧。其早期草案归档于 `v1` 分支的 `spec/in-copilot-ext.zh-CN.md`，决策背景见 [`../docs/adr/0002-slim-in-core-and-extract-copilot.md`](../docs/adr/0002-slim-in-core-and-extract-copilot.md)。
+Co-Pilot 是多台终端抢控同一 Actor 槽位的可选扩展，当前状态为未来方向，暂缓实现，不属于 Core。多台设备绑定不同 Actor 不属于 Co-Pilot。同一 Actor 的多设备来源标识只允许在 Host 内部用于仲裁，不得进入线格式、游戏逻辑或观战帧。其设计拆分与暂缓原因见 [`../docs/adr/0002-slim-in-core-and-extract-copilot.md`](../docs/adr/0002-slim-in-core-and-extract-copilot.md)。
 
 重新启动 Co-Pilot 设计前，必须先解决下列已知问题：
 
@@ -914,13 +914,13 @@ Co-Pilot 扩展无实现、无测试。输出消息封装与完整端到端验�
 ### A.1 首次加入
 
 ```json
-{ "type": "join", "v": "2", "client_info": { "name": "Agent-Alpha", "version": "1.0" } }
+{ "type": "join", "v": "1", "client_info": { "name": "Agent-Alpha", "version": "1.0" } }
 ```
 
 ```json
 {
   "type": "joined",
-  "v": "2",
+  "v": "1",
   "session_id": "ses_9f8e7d6c5b4a3928",
   "game": { "name": "my-rpg", "version": "0.3.1" },
   "actors": [
@@ -949,7 +949,7 @@ Co-Pilot 扩展无实现、无测试。输出消息封装与完整端到端验�
 ### A.2 重连
 
 ```json
-{ "type": "join", "v": "2", "token": "tok_9f8e7d6c5b4a39281706f5e4d3c2b1a0" }
+{ "type": "join", "v": "1", "token": "tok_9f8e7d6c5b4a39281706f5e4d3c2b1a0" }
 ```
 
 ### A.3 `act` 与 `ack`

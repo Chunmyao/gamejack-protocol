@@ -125,14 +125,14 @@ def validate_frame(
 
 
 async def probe_protocol_version(uri: str, *, timeout: float = 3.0) -> str:
-    """Probe whether a live GameJack server speaks wire version `'2'` or `'1'`."""
+    """Probe whether a live GameJack server speaks current wire version ('1') or legacy ('1.0')."""
     async with websockets.connect(uri, **_ws_connect_kwargs(uri)) as ws:
         await ws.send(json.dumps({"type": "join", "v": "999"}))
         raw = await asyncio.wait_for(ws.recv(), timeout=timeout)
         reply = json.loads(raw)
         if isinstance(reply, dict) and reply.get("type") == "error" and "message" in reply:
-            return "1"
-        return "2"
+            return "1.0"
+        return PROTOCOL_VERSION
 
 
 async def _expect_error_and_close(

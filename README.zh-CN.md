@@ -6,7 +6,7 @@
 > **命名与免责声明**：本项目（开源仓库 `gamejack-protocol`）为**非视觉、语义原生游戏外设协议**，与德国 Engelmann Software 旗下的 GameJack 光驱/镜像软件**无任何关联**。
 
 > [!NOTE]
-> **当前分支状态**：`main` 为当前主干的 **GameJack** 协议（线版本 `"2"`、UX / Host / AX 三层拆分架构、Python 参考 SDK `2.0.0a1`、本机自动发现、黑盒一致性检查器 `gj check` / `gj list` 与 `examples/2048/` 完整样板）。既有 v1.0 已从 `main` 完整移除，归档于 `v1` 分支。
+> **当前状态**：`main` 为 **GameJack** 协议主干（线协议主版本 `"1"`，新特性通过 `capabilities` 协商演进；采用 UX / Host / AX 三层拆分架构，含 Python 参考 SDK `1.0.0a1`、本机自动发现、黑盒一致性检查器 `gj check` / `gj list` 与 `examples/2048/` 完整样板）。
 
 **GameJack（GJ）** 是一个面向 **AI Agent、无障碍读屏软件与自动化终端** 的**非视觉、语义原生（Semantic-Native）游戏外设协议**，采用清晰的 **UX / Host / AX** 三层解耦架构：
 
