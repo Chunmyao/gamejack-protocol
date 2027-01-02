@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+import copy
 from dataclasses import dataclass
 import random
 from typing import Any, Literal
@@ -153,6 +154,7 @@ class Board2048:
         self.allow_settings = allow_settings
         self.settings = settings if settings is not None else GameSettings()
         self.paused: bool = False
+        self._menu_focus: dict[str, Any] | None = None
         self.board: list[list[int]] = [[0] * size for _ in range(size)]
         self.score: int = 0
         self.moves: int = 0
@@ -196,6 +198,7 @@ class Board2048:
         self.won = False
         self.game_over = False
         self.paused = False
+        self._menu_focus = None
         self._dir_counts = Counter()
         self._last_move = None
         self._last_spawn = None
@@ -293,6 +296,8 @@ class Board2048:
         }
         if self.allow_settings:
             state["settings"] = {"rumble": self.settings.rumble_enabled}
+            if self.paused and self._menu_focus is not None:
+                state["menu"] = copy.deepcopy(self._menu_focus)
         return state
 
     def sync_exposed(
@@ -314,11 +319,25 @@ class Board2048:
         host: GJHostProtocol,
         paused: bool,
         actor: str = "player_1",
+        *,
+        menu_focus: dict[str, Any] | None = None,
     ) -> None:
         """Update pause state, refresh exposure gate, and emit a frame."""
         self.paused = bool(paused)
+        self._menu_focus = copy.deepcopy(menu_focus) if (self.paused and menu_focus is not None) else None
         host.set_exposed(actor, *self.gj_exposed())
         host.emit_frame(actor, self.gj_state())
+
+    def update_menu_focus(
+        self,
+        host: GJHostProtocol,
+        menu_focus: dict[str, Any],
+        actor: str = "player_1",
+    ) -> None:
+        """Update paused menu cursor focus; emitted only in `assist` + `paused`."""
+        self._menu_focus = copy.deepcopy(menu_focus)
+        if self.allow_settings and self.paused:
+            host.emit_frame(actor, self.gj_state())
 
     def restart_authorized(
         self,

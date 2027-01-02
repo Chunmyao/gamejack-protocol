@@ -19,7 +19,14 @@ if str(EXAMPLES_2048_V2) not in sys.path:
     sys.path.insert(0, str(EXAMPLES_2048_V2))
 
 from board_2048 import Board2048  # noqa: E402
-from gamejack.v2 import ActorSpec, AgentBackend, GameJackInHost, GameJackV2Client  # noqa: E402
+from demo_bot import run_bot  # noqa: E402
+from gamejack.v2 import (  # noqa: E402
+    ActorSpec,
+    AgentBackend,
+    GameJackInHost,
+    GameJackV2Client,
+    ThreadedAgentBackend,
+)
 
 SCHEMA_PATH = REPO_ROOT / "v2" / "schema" / "protocol.schema.json"
 V2_SCHEMA = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
@@ -381,6 +388,103 @@ class TestV2Session(unittest.IsolatedAsyncioTestCase):
                 await client.leave()
                 await asyncio.wait_for(client._ws.wait_closed(), timeout=2.0)
         finally:
+            await backend.stop()
+
+    async def test_threaded_agent_backend_watch_and_assist_modes(self) -> None:
+        game = Board2048(seed=2048, allow_settings=True)
+        host = GameJackInHost()
+        game.attach_gj(host, actor="player_1", allowed_backends="any")
+        bridge = ThreadedAgentBackend(
+            AgentBackend(host, game_name="2048", game_version="0.2.0", port=0)
+        )
+        port = bridge.start()
+        try:
+            async with GameJackV2Client(f"ws://127.0.0.1:{port}") as client:
+                joined = _validate(await client.connect())
+                self.assertEqual(joined["type"], "joined")
+
+                await asyncio.sleep(0.03)
+                game.step_gj(host)
+                bridge.flush_outbound()
+                f0 = _validate(await client.recv())
+                self.assertEqual(f0["state"]["settings"], {"rumble": True})
+                self.assertNotIn("menu", f0["state"])
+
+                # Open pause menu with focus payload -> state.menu appears
+                items = ["继续游戏", "重新开始", "震动：开", "退出游戏"]
+                game.set_paused(
+                    host,
+                    True,
+                    menu_focus={"items": items, "selected": 0, "current": items[0]},
+                )
+                bridge.flush_outbound()
+                f_paused = _validate(await client.recv())
+                self.assertEqual(f_paused["exposed"]["name"], "paused")
+                self.assertEqual(f_paused["state"]["menu"]["selected"], 0)
+
+                # Move cursor focus -> updated state.menu emitted immediately
+                game.update_menu_focus(
+                    host,
+                    {"items": items, "selected": 2, "current": items[2]},
+                )
+                bridge.flush_outbound()
+                f_nav = _validate(await client.recv())
+                self.assertEqual(f_nav["state"]["menu"]["selected"], 2)
+
+                # Assist AI toggles rumble OFF while paused
+                await client.act("set_rumble", {"enabled": False})
+                await asyncio.sleep(0.03)
+                game.step_gj(host)
+                bridge.flush_outbound()
+                ack = _validate(await client.recv())
+                f_rumble = _validate(await client.recv())
+                self.assertTrue(ack["ok"])
+                self.assertFalse(game.settings.rumble_enabled)
+                self.assertEqual(f_rumble["state"]["settings"], {"rumble": False})
+
+                # Close pause menu -> menu key disappears
+                game.set_paused(host, False)
+                bridge.flush_outbound()
+                f_resume = _validate(await client.recv())
+                self.assertEqual(f_resume["exposed"]["name"], "playing")
+                self.assertNotIn("menu", f_resume["state"])
+        finally:
+            bridge.stop()
+
+    async def test_headless_mode_runner_and_demo_bot(self) -> None:
+        game = Board2048(seed=2048, allow_settings=False)
+        host = GameJackInHost()
+        game.attach_gj(host, actor="player_1", allowed_backends="agent")
+        wakeup = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        backend = AgentBackend(
+            host,
+            game_name="2048",
+            game_version="0.2.0",
+            port=0,
+            on_message_enqueued=lambda: loop.call_soon_threadsafe(wakeup.set),
+        )
+        port = await backend.start()
+        stop_flag = False
+
+        async def _server_loop() -> None:
+            while not stop_flag:
+                try:
+                    await asyncio.wait_for(wakeup.wait(), timeout=0.05)
+                except asyncio.TimeoutError:
+                    pass
+                wakeup.clear()
+                game.step_gj(host)
+                await backend.flush_outbound()
+
+        task = asyncio.create_task(_server_loop())
+        try:
+            steps = await run_bot(f"ws://127.0.0.1:{port}", max_steps=5, delay=0.0)
+            self.assertEqual(steps, 5)
+            self.assertEqual(game.moves, 5)
+        finally:
+            stop_flag = True
+            await task
             await backend.stop()
 
 

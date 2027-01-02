@@ -15,7 +15,8 @@ from __future__ import annotations
 import asyncio
 import json
 import secrets
-from collections.abc import Callable, Iterable
+import threading
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -26,6 +27,7 @@ from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request, Response
 
 from .host_in import GameJackInHost
+from .out_pipeline import OutboundRecord
 
 PROTOCOL_MAJOR_V2 = "2"
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
@@ -158,9 +160,8 @@ class AgentBackend:
 
     # ── Outbound flushing ─────────────────────────────────────────────────
 
-    async def flush_outbound(self, *, force_warns: bool = False) -> int:
-        """Drain ordered messages from Host and send each to its WebSocket connection."""
-        records = self.host.drain_outbound(force_warns=force_warns)
+    async def send_records(self, records: Sequence[OutboundRecord]) -> int:
+        """Send a pre-drained sequence of ordered Host records to live WebSocket clients."""
         sent = 0
         for rec in records:
             if rec.conn_id is None:
@@ -175,6 +176,10 @@ class AgentBackend:
             except ConnectionClosed:
                 pass
         return sent
+
+    async def flush_outbound(self, *, force_warns: bool = False) -> int:
+        """Drain ordered messages from Host and send each to its WebSocket connection."""
+        return await self.send_records(self.host.drain_outbound(force_warns=force_warns))
 
     async def _send_json(self, ws: ServerConnection, msg: dict[str, Any]) -> None:
         try:
@@ -451,3 +456,132 @@ class AgentBackend:
         conn.actor_gens.clear()
         if notified and self._on_message_enqueued is not None:
             self._on_message_enqueued()
+
+
+class ThreadedAgentBackend:
+    """Thread-safe wrapper running `AgentBackend` on a dedicated daemon asyncio thread.
+
+    Lets a synchronous game loop (e.g. 60 FPS pygame window) expose a live v2 WebSocket
+    port without blocking rendering or risking out-of-order concurrent sends.
+    """
+
+    def __init__(self, backend: AgentBackend) -> None:
+        self.backend = backend
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
+        self._queue: asyncio.Queue[list[OutboundRecord] | None] | None = None
+        self._sender_task: asyncio.Task[None] | None = None
+        self._start_error: BaseException | None = None
+        self._started = threading.Event()
+        self._stopped = threading.Event()
+
+    @property
+    def bound_port(self) -> int | None:
+        return self.backend.bound_port
+
+    @property
+    def session_id(self) -> str:
+        return self.backend.session_id
+
+    def start(self, timeout: float = 5.0) -> int:
+        """Start the background asyncio server thread and return the bound TCP port."""
+        if self._thread is not None and self._thread.is_alive():
+            if self.backend.bound_port is None:
+                raise RuntimeError("ThreadedAgentBackend running without bound port")
+            return self.backend.bound_port
+
+        self._started.clear()
+        self._stopped.clear()
+        self._start_error = None
+
+        def _runner() -> None:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            self._loop = loop
+            try:
+                queue: asyncio.Queue[list[OutboundRecord] | None] = asyncio.Queue()
+                self._queue = queue
+
+                async def _sender_loop() -> None:
+                    while True:
+                        batch = await queue.get()
+                        if batch is None:
+                            return
+                        await self.backend.send_records(batch)
+
+                loop.run_until_complete(self.backend.start())
+                self._sender_task = loop.create_task(_sender_loop())
+            except BaseException as exc:
+                self._start_error = exc
+                self._started.set()
+                loop.close()
+                self._loop = None
+                self._stopped.set()
+                return
+
+            self._started.set()
+            try:
+                loop.run_forever()
+            finally:
+                try:
+                    pending = asyncio.all_tasks(loop)
+                    for task in pending:
+                        task.cancel()
+                    if pending:
+                        loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+                finally:
+                    loop.close()
+                    self._loop = None
+                    self._queue = None
+                    self._sender_task = None
+                    self._stopped.set()
+
+        self._thread = threading.Thread(target=_runner, name="gamejack-agent-backend", daemon=True)
+        self._thread.start()
+        if not self._started.wait(timeout=timeout):
+            raise TimeoutError("Timed out starting ThreadedAgentBackend")
+        if self._start_error is not None:
+            raise self._start_error
+        assert self.backend.bound_port is not None
+        return self.backend.bound_port
+
+    def flush_outbound(self, *, force_warns: bool = False) -> int:
+        """Synchronously drain ordered Host records and enqueue them onto the sender loop."""
+        records = self.backend.host.drain_outbound(force_warns=force_warns)
+        if not records:
+            return 0
+        loop = self._loop
+        queue = self._queue
+        if loop is None or queue is None or loop.is_closed():
+            return 0
+        loop.call_soon_threadsafe(queue.put_nowait, records)
+        return len(records)
+
+    def stop(self, timeout: float = 5.0) -> None:
+        """Drain queued outbound messages, close server, and join the background thread."""
+        loop = self._loop
+        queue = self._queue
+        thread = self._thread
+        if loop is None or thread is None:
+            return
+
+        async def _shutdown() -> None:
+            if queue is not None:
+                queue.put_nowait(None)
+            if self._sender_task is not None:
+                try:
+                    await self._sender_task
+                except asyncio.CancelledError:
+                    pass
+            await self.backend.stop()
+
+        try:
+            if not loop.is_closed():
+                fut = asyncio.run_coroutine_threadsafe(_shutdown(), loop)
+                fut.result(timeout=timeout)
+                loop.call_soon_threadsafe(loop.stop)
+        except Exception:
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=timeout)
+        self._thread = None

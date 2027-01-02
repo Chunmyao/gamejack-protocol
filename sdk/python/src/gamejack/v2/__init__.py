@@ -1,6 +1,6 @@
 """GameJack v2 reference implementation (In/Out host, AgentBackend, Client)."""
 
-from .agent_backend import AgentBackend, PROTOCOL_MAJOR_V2, loads_strict
+from .agent_backend import AgentBackend, PROTOCOL_MAJOR_V2, ThreadedAgentBackend, loads_strict
 from .client import GameJackV2Client
 from .host_in import GameJackInHost
 from .out_pipeline import OutPipeline, OutboundRecord, validate_exposed_name, validate_player_state
@@ -38,6 +38,7 @@ __all__ = [
     "LocalBackendCallback",
     "OutPipeline",
     "OutboundRecord",
+    "ThreadedAgentBackend",
     "loads_strict",
     "validate_exposed_name",
     "validate_params_schema_def",
