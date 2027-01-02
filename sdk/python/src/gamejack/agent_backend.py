@@ -63,6 +63,7 @@ class _ConnState:
     conn_id: str
     ws: ServerConnection
     joined: bool = False
+    spectator: bool = False
     actors: list[str] = field(default_factory=list)
     actor_gens: dict[str, int] = field(default_factory=dict)
 
@@ -81,6 +82,8 @@ class AgentBackend:
         allowed_origins: Iterable[str] = (),
         max_message_size: int = 1048576,
         max_actors_per_join: int = 8,
+        allow_spectators: bool = True,
+        max_spectators: int = 16,
         allow_non_loopback: bool = False,
         retry_after_ms: int = 1000,
         on_message_enqueued: Callable[[], None] | None = None,
@@ -97,6 +100,8 @@ class AgentBackend:
             raise ValueError("max_message_size must be a positive integer")
         if not _is_strict_int(max_actors_per_join) or max_actors_per_join <= 0:
             raise ValueError("max_actors_per_join must be a positive integer")
+        if not _is_strict_int(max_spectators) or max_spectators < 0:
+            raise ValueError("max_spectators must be a non-negative integer")
         if not _is_strict_int(retry_after_ms) or retry_after_ms < 0:
             raise ValueError("retry_after_ms must be a non-negative integer")
 
@@ -111,6 +116,8 @@ class AgentBackend:
         self._allowed_origins: frozenset[str] = frozenset(allowed_origins)
         self._max_message_size = max_message_size
         self._max_actors_per_join = max_actors_per_join
+        self._allow_spectators = bool(allow_spectators)
+        self._max_spectators = max_spectators
         self._retry_after_ms = retry_after_ms
         self._on_message_enqueued = on_message_enqueued
         self._register_instance = bool(register_instance)
@@ -127,6 +134,7 @@ class AgentBackend:
         self._actor_token: dict[str, str] = {}  # actor -> token
         self._allocated_actors: set[str] = set()
         self._actor_gen: dict[str, int] = {}
+        self._spectator_conns: set[str] = set()
 
     # ── Lifecycle ─────────────────────────────────────────────────────────
 
@@ -368,6 +376,41 @@ class AgentBackend:
             await self._send_error_and_close(ws, "malformed")
             return False
 
+        role = msg.get("role", "actor")
+        if role not in ("actor", "spectator"):
+            await self._send_error_and_close(ws, "malformed")
+            return False
+
+        if role == "spectator":
+            if has_token or has_tokens or has_count:
+                await self._send_error_and_close(ws, "malformed")
+                return False
+            if not self._allow_spectators or len(self._spectator_conns) >= self._max_spectators:
+                await self._send_error_and_close(ws, "room_full", {"retry_after_ms": self._retry_after_ms})
+                return False
+            conn.joined = True
+            conn.spectator = True
+            self._spectator_conns.add(conn.conn_id)
+            init_frame = self.host.attach_spectator(conn.conn_id)
+            joined_spec: dict[str, Any] = {
+                "type": "joined",
+                "v": PROTOCOL_VERSION,
+                "role": "spectator",
+                "session_id": self.session_id,
+                "game": {"name": self.game_name, "version": self.game_version},
+                "actors": [],
+                "action_defs": self.host.action_defs_wire,
+                "capabilities": {"copilot": False, "spectator": self._allow_spectators},
+                "limits": {
+                    "max_message_size": self._max_message_size,
+                    "max_actors_per_join": self._max_actors_per_join,
+                    "max_spectators": self._max_spectators,
+                },
+            }
+            await self._send_json(ws, joined_spec)
+            await self._send_json(ws, init_frame)
+            return True
+
         reconnected = False
         actors: list[str] = []
 
@@ -448,10 +491,11 @@ class AgentBackend:
             "game": {"name": self.game_name, "version": self.game_version},
             "actors": joined_actors,
             "action_defs": self.host.action_defs_wire,
-            "capabilities": {"copilot": False},
+            "capabilities": {"copilot": False, "spectator": self._allow_spectators},
             "limits": {
                 "max_message_size": self._max_message_size,
                 "max_actors_per_join": self._max_actors_per_join,
+                "max_spectators": self._max_spectators,
             },
         }
         await self._send_json(ws, joined_msg)
@@ -463,6 +507,24 @@ class AgentBackend:
         mtype = msg.get("type")
         if mtype == "join":
             # Spec 4.1: duplicate join after joined -> runtime malformed, do NOT close
+            await self._send_json(conn.ws, {"type": "error", "code": "malformed"})
+            return True
+
+        if conn.spectator:
+            if mtype == "sync":
+                await self._send_json(conn.ws, self.host.get_spectator_frame())
+                return True
+            if mtype == "leave":
+                self._spectator_conns.discard(conn.conn_id)
+                self.host.detach_spectator(conn.conn_id)
+                try:
+                    await conn.ws.close()
+                except Exception:
+                    pass
+                return False
+            if mtype in ("act", "signal", "goal.start", "goal.cancel"):
+                await self._send_json(conn.ws, {"type": "error", "code": "actor_unauthorized"})
+                return True
             await self._send_json(conn.ws, {"type": "error", "code": "malformed"})
             return True
 
@@ -511,6 +573,10 @@ class AgentBackend:
     def _on_conn_closed(self, conn: _ConnState) -> None:
         self._conns.pop(conn.conn_id, None)
         if not conn.joined:
+            return
+        if conn.spectator:
+            self._spectator_conns.discard(conn.conn_id)
+            self.host.detach_spectator(conn.conn_id)
             return
         notified = False
         for actor in list(conn.actors):

@@ -28,6 +28,7 @@ class GameJackClient:
         self.uri = uri
         self._ws: Any = None
         self.session_id: str | None = None
+        self.role: str = "actor"
         self.game: dict[str, str] | None = None
         self.actors: list[dict[str, Any]] = []
         self.action_defs: dict[str, dict[str, Any]] = {}
@@ -46,6 +47,7 @@ class GameJackClient:
 
     def _reset_session(self) -> None:
         self.session_id = None
+        self.role = "actor"
         self.game = None
         self.actors = []
         self.action_defs = {}
@@ -62,6 +64,7 @@ class GameJackClient:
         token: str | None = None,
         tokens: list[str] | None = None,
         count: int | None = None,
+        role: str | None = None,
         extensions: Iterable[str] | None = None,
         origin: str | None = None,
         additional_headers: dict[str, str] | None = None,
@@ -81,19 +84,29 @@ class GameJackClient:
         join_msg: dict[str, Any] = {"type": "join", "v": PROTOCOL_VERSION}
         if client_info is not None:
             join_msg["client_info"] = client_info
-        if token is not None:
-            join_msg["token"] = token
-        if tokens is not None:
-            join_msg["tokens"] = list(tokens)
-        if count is not None:
-            join_msg["count"] = count
-        if extensions is not None:
-            join_msg["extensions"] = list(extensions)
+        ext_list = list(extensions) if extensions is not None else []
+        if role == "spectator":
+            join_msg["role"] = "spectator"
+            if "spectator" not in ext_list:
+                ext_list.append("spectator")
+            join_msg["extensions"] = ext_list
+        else:
+            if role is not None:
+                join_msg["role"] = role
+            if token is not None:
+                join_msg["token"] = token
+            if tokens is not None:
+                join_msg["tokens"] = list(tokens)
+            if count is not None:
+                join_msg["count"] = count
+            if extensions is not None:
+                join_msg["extensions"] = ext_list
 
         await self._ws.send(json.dumps(join_msg, ensure_ascii=False))
         reply = json.loads(await asyncio.wait_for(self._ws.recv(), timeout=timeout))
         if reply.get("type") == "joined":
             self.session_id = reply.get("session_id")
+            self.role = str(reply.get("role") or "actor")
             self.game = reply.get("game")
             self.actors = list(reply.get("actors", ()))
             self.action_defs = dict(reply.get("action_defs", {}))

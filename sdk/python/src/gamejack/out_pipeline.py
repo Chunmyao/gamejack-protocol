@@ -89,6 +89,8 @@ class OutPipeline:
         self._warn_window_ms = warn_window_ms
         self._buckets: OrderedDict[str | None, _ActorOutBucket] = OrderedDict()
         self._last_sent_seq: dict[str, int] = {}
+        self._spectator_pending: OrderedDict[str | None, OutboundRecord] = OrderedDict()
+        self._last_spectator_seq: int = 0
         self._warn_windows: OrderedDict[tuple[str | None, str, str, str], _WarnWindow] = OrderedDict()
 
     def _bucket(self, actor: str | None) -> _ActorOutBucket:
@@ -134,6 +136,18 @@ class OutPipeline:
         seq = msg.get("seq")
         if not isinstance(seq, int) or isinstance(seq, bool):
             raise ValueError("frame.seq must be an integer")
+
+        if actor == "spectator":
+            min_spec_seq = self._last_spectator_seq
+            existing = self._spectator_pending.get(conn_id)
+            if existing is not None:
+                pending_seq = int(existing.message["seq"])
+                if pending_seq > min_spec_seq:
+                    min_spec_seq = pending_seq
+            if seq < min_spec_seq:
+                raise ValueError(f"Non-monotonic frame.seq for actor {actor!r}: {seq} < {min_spec_seq}")
+            self._spectator_pending[conn_id] = OutboundRecord(conn_id=conn_id, message=copy.deepcopy(msg))
+            return
 
         min_seq = self._last_sent_seq.get(actor, 0)
         bucket = self._bucket(actor)
@@ -213,4 +227,11 @@ class OutPipeline:
                     self._last_sent_seq[actor] = int(bucket.pending_frame.message["seq"])
                 flushed.append(bucket.pending_frame)
         self._buckets.clear()
+        if self._spectator_pending:
+            for rec in self._spectator_pending.values():
+                rec_seq = int(rec.message["seq"])
+                if rec_seq > self._last_spectator_seq:
+                    self._last_spectator_seq = rec_seq
+                flushed.append(rec)
+            self._spectator_pending.clear()
         return flushed

@@ -48,6 +48,12 @@
           "type": "integer",
           "minimum": 1
         },
+        "role": {
+          "enum": [
+            "actor",
+            "spectator"
+          ]
+        },
         "extensions": {
           "type": "array",
           "items": {
@@ -121,9 +127,14 @@
           },
           "additionalProperties": true
         },
+        "role": {
+          "enum": [
+            "actor",
+            "spectator"
+          ]
+        },
         "actors": {
           "type": "array",
-          "minItems": 1,
           "items": {
             "type": "object",
             "required": [
@@ -394,6 +405,32 @@
             "required": [
               "current_seq"
             ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "role": {
+                "const": "spectator"
+              }
+            },
+            "required": [
+              "role"
+            ]
+          },
+          "then": {
+            "properties": {
+              "actors": {
+                "maxItems": 0
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "actors": {
+                "minItems": 1
+              }
+            }
           }
         }
       ]

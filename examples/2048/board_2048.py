@@ -314,6 +314,13 @@ class Board2048:
         if force_advance_seq and new_seq == prev_seq:
             host.advance_seq(actor)
 
+    def _emit_all(self, host: GJHostProtocol, actor: str) -> None:
+        st = self.gj_state()
+        host.emit_frame(actor, st)
+        emit_spec = getattr(host, "emit_spectator_frame", None)
+        if callable(emit_spec):
+            emit_spec(st, exposed_name=self.gj_exposed()[0])
+
     def set_paused(
         self,
         host: GJHostProtocol,
@@ -326,7 +333,7 @@ class Board2048:
         self.paused = bool(paused)
         self._menu_focus = copy.deepcopy(menu_focus) if (self.paused and menu_focus is not None) else None
         host.set_exposed(actor, *self.gj_exposed())
-        host.emit_frame(actor, self.gj_state())
+        self._emit_all(host, actor)
 
     def update_menu_focus(
         self,
@@ -337,7 +344,7 @@ class Board2048:
         """Update paused menu cursor focus; emitted only in `assist` + `paused`."""
         self._menu_focus = copy.deepcopy(menu_focus)
         if self.allow_settings and self.paused:
-            host.emit_frame(actor, self.gj_state())
+            self._emit_all(host, actor)
 
     def restart_authorized(
         self,
@@ -348,7 +355,7 @@ class Board2048:
         self.reset()
         self.paused = False
         self.sync_exposed(host, actor, force_advance_seq=True)
-        host.emit_frame(actor, self.gj_state())
+        self._emit_all(host, actor)
 
     def attach_gj(
         self,
@@ -361,6 +368,9 @@ class Board2048:
         host.register_actions(ACTION_DEFS_2048)
         name, actions = self.gj_exposed()
         host.set_exposed(actor, name, actions)
+        emit_spec = getattr(host, "emit_spectator_frame", None)
+        if callable(emit_spec):
+            emit_spec(self.gj_state(), exposed_name=name)
 
     def step_gj(
         self,
@@ -418,7 +428,7 @@ class Board2048:
             need_frame = True
 
         if need_frame:
-            host.emit_frame(actor, self.gj_state())
+            self._emit_all(host, actor)
         return need_frame
 
 

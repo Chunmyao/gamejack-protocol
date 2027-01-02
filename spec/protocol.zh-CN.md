@@ -852,6 +852,15 @@ Co-Pilot 是多台终端抢控同一 Actor 槽位的可选扩展，当前状态�
 4. `delta` 型信号仲裁与断连后控制者释放未定义；
 5. 扩展终态超出 Core 三种终态时，`ack` 将出现未声明的值。
 
+### 11.5 Spectator 只读观战扩展（`spectator`）
+
+`spectator` 扩展允许只读客户端在不占用 Actor 槽位、不获取 `token` 的前提下旁路接收公开语义帧。
+
+- **握手申请（`join`）**：客户端携带 `"role": "spectator"` 与 `"extensions": ["spectator"]`。`"role": "spectator"` 不得与 `token`、`tokens` 或 `count` 同时出现（违反时返回 `malformed`）；未知 `role` 值同样返回 `malformed`。
+- **握手响应（`joined`）**：服务端支持观战时在 `capabilities` 中广告 `"spectator": true`，并在 `limits` 中返回 `max_spectators`。观战连接收到的 `joined` 携带 `"role": "spectator"` 与 `"actors": []`，随后立即收到一帧初始只读 `frame`。若服务端未启用或观战席已满，必须返回 `room_full` 并关闭连接。
+- **信息隔离与推送**：观战帧的 `actor` 固定为 `"spectator"`，`exposed.actions` 固定为 `[]`。`state` 仅包含允许公开观战的信息（严禁包含任何玩家私密手牌、未翻开真值、随机种子或设备实例标识）。
+- **只读约束**：观战连接发送 `sync` 时，服务端返回最新观战帧且不得推进 `seq`；发送 `leave` 时仅关闭本观战连接，不得影响或退席任何 Actor。观战连接发送任何操控消息（`act`、`signal`、`goal.start`、`goal.cancel`）必须返回运行期 `error`（`code: "actor_unauthorized"`），不关闭连接且不得转发给 Host。
+
 ## 12. 一致性
 
 ### 12.1 客户端一致性要求

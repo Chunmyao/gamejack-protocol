@@ -214,6 +214,9 @@ class GameJackInHost:
         self._inbox: deque[tuple[str, tuple[Any, ...]]] = deque()
         self._actor_events: list[ActorEvent] = []
         self._out = OutPipeline(warn_window_ms=warn_window_ms)
+        self._spectator_conns: set[str] = set()
+        self._spectator_seq: int = 0
+        self._last_spectator_frame: dict[str, Any] | None = None
         self._lock = threading.RLock()
 
     # ── Read-only inspection helpers ──────────────────────────────────────
@@ -708,6 +711,65 @@ class GameJackInHost:
             elif slot.active_goals:
                 frame["goals"] = [g.to_wire() for g in slot.active_goals.values()]
             self._emit(slot.network_conn_id, frame)
+
+    # ── Spectator extension (read-only, seat-free public frames) ──────────
+
+    def attach_spectator(self, conn_id: str) -> dict[str, Any]:
+        """Register a read-only spectator connection and return the latest cached frame."""
+        with self._lock:
+            self._spectator_conns.add(conn_id)
+            if self._last_spectator_frame is not None:
+                return copy.deepcopy(self._last_spectator_frame)
+            return {
+                "type": "frame",
+                "actor": "spectator",
+                "seq": self._spectator_seq,
+                "exposed": {"name": "waiting", "actions": []},
+                "state": {},
+            }
+
+    def detach_spectator(self, conn_id: str) -> None:
+        """Unregister a read-only spectator connection without touching any actor slot."""
+        with self._lock:
+            self._spectator_conns.discard(conn_id)
+
+    def get_spectator_frame(self) -> dict[str, Any]:
+        """Return the latest spectator frame without advancing `_spectator_seq`."""
+        with self._lock:
+            if self._last_spectator_frame is not None:
+                return copy.deepcopy(self._last_spectator_frame)
+            return {
+                "type": "frame",
+                "actor": "spectator",
+                "seq": self._spectator_seq,
+                "exposed": {"name": "waiting", "actions": []},
+                "state": {},
+            }
+
+    def emit_spectator_frame(
+        self,
+        state: dict[str, Any],
+        *,
+        exposed_name: str = "spectating",
+        seq: int | None = None,
+    ) -> None:
+        """Broadcast a read-only public frame to all attached spectators."""
+        with self._lock:
+            validate_exposed_name(exposed_name)
+            if seq is not None and isinstance(seq, int) and not isinstance(seq, bool) and seq >= self._spectator_seq:
+                self._spectator_seq = seq
+            else:
+                self._spectator_seq += 1
+            frame: dict[str, Any] = {
+                "type": "frame",
+                "actor": "spectator",
+                "seq": self._spectator_seq,
+                "exposed": {"name": exposed_name, "actions": []},
+                "state": copy.deepcopy(state),
+            }
+            self._last_spectator_frame = frame
+            for cid in list(self._spectator_conns):
+                self._emit(cid, copy.deepcopy(frame))
 
     # ── GJ API: Haptic bypass (UX only; silently ignored for AX) ──────────
 
