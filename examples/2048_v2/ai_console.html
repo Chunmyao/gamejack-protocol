@@ -1,0 +1,1033 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GameJack v2 — AI 控制台</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0e14;
+      --surface: #131822;
+      --surface-2: #1b2230;
+      --surface-3: #222b3d;
+      --border: #283246;
+      --border-strong: #3b4965;
+      --text: #e6ebf5;
+      --muted: #8b97ad;
+      --accent: #f59e0b;
+      --accent-soft: rgba(245, 158, 11, 0.14);
+      --ok-bg: #113022;
+      --ok-fg: #5eead4;
+      --in-bg: #13253a;
+      --in-fg: #60a5fa;
+      --out-bg: #2a2110;
+      --out-fg: #fbbf24;
+      --err-bg: #361419;
+      --err-fg: #fb7185;
+      --assist-bg: #1a2138;
+      --assist-border: #4f6cb0;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: radial-gradient(circle at top, #171e2c 0%, var(--bg) 52%);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      line-height: 1.45;
+      font-size: 13px;
+    }
+
+    button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    header.topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 20px;
+      background: rgba(19, 24, 34, 0.92);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand-mark {
+      width: 36px; height: 36px; border-radius: 9px;
+      background: linear-gradient(135deg, #f59e0b, #d97706);
+      color: #0b0e14; font-weight: 800; font-size: 12px;
+      display: grid; place-items: center;
+      flex-shrink: 0;
+    }
+    .brand h1 { margin: 0; font-size: 15px; font-weight: 700; }
+    .brand small { color: var(--muted); font-size: 12px; display: block; }
+
+    .conn-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+    input[type="text"], input[type="password"], input[type="number"], select, textarea {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 13px;
+      font-family: inherit;
+    }
+    textarea { font-family: var(--mono); font-size: 12px; resize: vertical; min-height: 82px; width: 100%; }
+
+    button {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+    button:hover:not(:disabled) { background: var(--surface-3); border-color: #55678a; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.primary { background: var(--accent); color: #0b0e14; border-color: var(--accent); }
+    button.primary:hover:not(:disabled) { background: #fbbf24; border-color: #fbbf24; }
+    button.danger { background: var(--err-bg); color: var(--err-fg); border-color: #6b222c; }
+    button.danger:hover:not(:disabled) { background: #491b22; }
+    button.small { padding: 4px 9px; font-size: 12px; }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--muted);
+    }
+    .pill.ok { background: var(--ok-bg); color: var(--ok-fg); border-color: #1f5c45; }
+    .pill.warn { background: var(--out-bg); color: var(--out-fg); border-color: #5f4818; }
+    .pill.err { background: var(--err-bg); color: var(--err-fg); border-color: #6b222c; }
+    .pill.info { background: var(--in-bg); color: var(--in-fg); border-color: #274a75; }
+
+    main.layout {
+      display: grid;
+      grid-template-columns: minmax(320px, 370px) minmax(0, 1fr);
+      gap: 16px;
+      padding: 16px 20px 28px;
+      width: 100%;
+      max-width: 1440px;
+      margin: 0 auto;
+    }
+
+    @media (max-width: 960px) {
+      main.layout { grid-template-columns: 1fr; }
+    }
+
+    .col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+
+    section.card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    section.card.assist-card {
+      background: var(--assist-bg);
+      border-color: var(--assist-border);
+    }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 8px;
+    }
+    .card-head h2 { margin: 0; font-size: 13px; font-weight: 700; letter-spacing: 0.01em; }
+    .muted { color: var(--muted); font-size: 12px; }
+    .mono { font-family: var(--mono); }
+
+    .field { display: flex; flex-direction: column; gap: 4px; }
+    .field label { color: var(--muted); font-size: 12px; font-weight: 600; }
+    .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+    .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
+    .btn-row > button { flex: 1; }
+
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .metric-box {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+    .metric-box .k { color: var(--muted); font-size: 11px; }
+    .metric-box .v { font-size: 14px; font-weight: 700; font-family: var(--mono); margin-top: 2px; word-break: break-word; }
+
+    .error-banner {
+      background: var(--err-bg);
+      color: var(--err-fg);
+      border: 1px solid #6b222c;
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 12px;
+      word-break: break-word;
+      display: none;
+    }
+    .error-banner.show { display: block; }
+
+    .semantic-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .actions-list {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+      gap: 8px;
+    }
+    .action-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 3px;
+      text-align: left;
+      padding: 8px 10px;
+      background: var(--surface-2);
+      border: 1px solid var(--border-strong);
+      border-radius: 9px;
+    }
+    .action-btn .aname { font-family: var(--mono); font-size: 13px; color: var(--accent); font-weight: 700; }
+    .action-btn .adesc { font-size: 11px; font-weight: 400; color: var(--muted); line-height: 1.35; }
+
+    .empty-box {
+      padding: 12px;
+      border-radius: 8px;
+      border: 1px dashed var(--border-strong);
+      color: var(--muted);
+      font-size: 12px;
+      text-align: center;
+    }
+
+    .scalar-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .scalar-chip {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 5px 10px;
+      display: flex;
+      gap: 6px;
+      align-items: baseline;
+    }
+    .scalar-chip .sk { color: var(--muted); font-size: 11px; font-family: var(--mono); }
+    .scalar-chip .sv { color: var(--text); font-size: 13px; font-weight: 700; font-family: var(--mono); }
+
+    table.semantic-matrix {
+      border-collapse: collapse;
+      font-family: var(--mono);
+      background: var(--bg);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    table.semantic-matrix td {
+      width: 58px;
+      height: 36px;
+      text-align: center;
+      border: 1px solid var(--border);
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text);
+    }
+    table.semantic-matrix td.zero { color: #475569; font-weight: 400; }
+
+    .menu-items { display: flex; flex-wrap: wrap; gap: 6px; }
+    .menu-chip {
+      padding: 4px 10px;
+      border-radius: 7px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-2);
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .menu-chip.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--text);
+      font-weight: 700;
+    }
+
+    .scroll-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 260px;
+      overflow-y: auto;
+      padding-right: 4px;
+    }
+
+    .thought-item {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .thought-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+    .tag {
+      padding: 1px 6px;
+      border-radius: 5px;
+      font-size: 11px;
+      font-family: var(--mono);
+      font-weight: 700;
+    }
+    .tag.ok { background: var(--ok-bg); color: var(--ok-fg); }
+    .tag.err { background: var(--err-bg); color: var(--err-fg); }
+    .tag.in { background: var(--in-bg); color: var(--in-fg); }
+    .tag.out { background: var(--out-bg); color: var(--out-fg); }
+    .tag.sys { background: var(--surface-3); color: var(--muted); }
+
+    .event-row {
+      display: grid;
+      grid-template-columns: 62px 40px 84px 1fr;
+      gap: 8px;
+      align-items: center;
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 4px 6px;
+      border-radius: 6px;
+      background: var(--surface-2);
+    }
+    .event-row .esum { word-break: break-word; color: var(--text); }
+
+    details > summary { cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 600; }
+    .checkbox-row { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">AX</div>
+      <div>
+        <h1>GameJack v2 — AI 控制台</h1>
+        <small>独立外部 AX 视角（语义画面 + 多模型驱动）</small>
+      </div>
+    </div>
+    <div class="conn-bar">
+      <input id="wsUriInput" type="text" value="ws://127.0.0.1:8765" style="width: 210px;" aria-label="WebSocket URI">
+      <span id="connPill" class="pill">未连接</span>
+      <button id="connectBtn" class="primary">连接</button>
+      <button id="disconnectBtn" disabled>断开</button>
+      <button id="syncBtn" disabled>同步</button>
+      <button id="shutdownBtn" class="danger small">关闭控制台</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- Left Panel: AI Driver Config -->
+    <div class="col">
+      <section class="card">
+        <div class="card-head">
+          <h2>AI 驱动配置</h2>
+          <span id="aiStatusPill" class="pill">idle</span>
+        </div>
+
+        <div class="field">
+          <label for="providerSelect">服务商 / 策略</label>
+          <select id="providerSelect"></select>
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <label for="modelSelect">预设模型</label>
+            <select id="modelSelect"></select>
+          </div>
+          <div class="field">
+            <label for="modelInput">模型名称（可编辑）</label>
+            <input id="modelInput" type="text" placeholder="model id">
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="baseUrlInput">Base URL</label>
+          <input id="baseUrlInput" type="text" placeholder="https://api.openai.com/v1">
+        </div>
+
+        <div class="field">
+          <label for="apiKeyInput">API Key（仅存本机进程内存，不落盘、不回显）</label>
+          <input id="apiKeyInput" type="password" placeholder="免 Key 策略 / Ollama 可留空" autocomplete="off">
+        </div>
+
+        <div class="field">
+          <label for="personaSelect">策略人设</label>
+          <select id="personaSelect"></select>
+        </div>
+
+        <details>
+          <summary>自定义 System Prompt（可选）</summary>
+          <div class="field" style="margin-top: 6px;">
+            <textarea id="customPromptInput" placeholder="留空则使用所选人设默认提示词"></textarea>
+          </div>
+        </details>
+
+        <div class="field-row">
+          <div class="field">
+            <label for="stepDelayInput">步间延迟（秒）</label>
+            <input id="stepDelayInput" type="number" min="0.05" max="5" step="0.05" value="0.5">
+          </div>
+          <div class="field" style="justify-content: flex-end; padding-bottom: 6px;">
+            <label class="checkbox-row">
+              <input id="autoRestartChk" type="checkbox">
+              游戏结束后自动重开
+            </label>
+          </div>
+        </div>
+
+        <div class="btn-row">
+          <button id="startAiBtn" class="primary">启动 AI</button>
+          <button id="stopAiBtn" disabled>暂停 AI</button>
+        </div>
+
+        <div class="metrics-grid">
+          <div class="metric-box">
+            <div class="k">已决策步数</div>
+            <div id="metricTurns" class="v">0</div>
+          </div>
+          <div class="metric-box">
+            <div class="k">Prompt Tokens</div>
+            <div id="metricPT" class="v">0</div>
+          </div>
+          <div class="metric-box">
+            <div class="k">Output Tokens</div>
+            <div id="metricCT" class="v">0</div>
+          </div>
+        </div>
+
+        <div id="errorBanner" class="error-banner"></div>
+      </section>
+    </div>
+
+    <!-- Right Panel: Semantic View -->
+    <div class="col">
+      <section class="card">
+        <div class="card-head">
+          <h2>AI 收到的语义画面</h2>
+          <span id="frameSeqBadge" class="pill mono">seq: -</span>
+        </div>
+        <div id="semanticMeta" class="semantic-meta">
+          <span class="muted">请先连接游戏 WebSocket（如游戏内切到「观战 AI」或「无障碍」，或启动 start_headless.bat）。</span>
+        </div>
+
+        <div class="field">
+          <label>当前合法动作（exposed.actions）</label>
+          <div id="actionsContainer" class="empty-box">尚未连接</div>
+        </div>
+
+        <div class="field">
+          <label>语义状态（state）</label>
+          <div id="scalarsContainer" class="scalar-grid"></div>
+          <div id="matrixWrap" style="display: none; margin-top: 8px;">
+            <div class="muted" style="margin-bottom: 4px;">AI 看到的语义矩阵（state.board）</div>
+            <table id="semanticMatrix" class="semantic-matrix"></table>
+          </div>
+        </div>
+      </section>
+
+      <section id="assistCard" class="card assist-card" style="display: none;">
+        <div class="card-head">
+          <h2>无障碍扩展语义（Assist）</h2>
+          <span class="pill info">settings / menu</span>
+        </div>
+        <div id="assistSettings" class="scalar-grid"></div>
+        <div id="assistMenuWrap" style="display: none;">
+          <div class="muted" style="margin-bottom: 4px;">当前暂停菜单焦点（state.menu）</div>
+          <div id="assistMenuItems" class="menu-items"></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>AI 思考与决策流</h2>
+          <span id="thoughtsCount" class="muted">0 条</span>
+        </div>
+        <div id="thoughtsList" class="scroll-list">
+          <div class="empty-box">启动 AI 后这里会显示每步选择、意图、思考与 ack 结果</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>协议事件流水</h2>
+          <button id="clearLogsBtn" class="small">清空</button>
+        </div>
+        <div id="eventsList" class="scroll-list" style="max-height: 200px;">
+          <div class="empty-box">暂无事件</div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    const els = {
+      wsUriInput: document.getElementById("wsUriInput"),
+      connPill: document.getElementById("connPill"),
+      connectBtn: document.getElementById("connectBtn"),
+      disconnectBtn: document.getElementById("disconnectBtn"),
+      syncBtn: document.getElementById("syncBtn"),
+      shutdownBtn: document.getElementById("shutdownBtn"),
+      aiStatusPill: document.getElementById("aiStatusPill"),
+      providerSelect: document.getElementById("providerSelect"),
+      modelSelect: document.getElementById("modelSelect"),
+      modelInput: document.getElementById("modelInput"),
+      baseUrlInput: document.getElementById("baseUrlInput"),
+      apiKeyInput: document.getElementById("apiKeyInput"),
+      personaSelect: document.getElementById("personaSelect"),
+      customPromptInput: document.getElementById("customPromptInput"),
+      stepDelayInput: document.getElementById("stepDelayInput"),
+      autoRestartChk: document.getElementById("autoRestartChk"),
+      startAiBtn: document.getElementById("startAiBtn"),
+      stopAiBtn: document.getElementById("stopAiBtn"),
+      metricTurns: document.getElementById("metricTurns"),
+      metricPT: document.getElementById("metricPT"),
+      metricCT: document.getElementById("metricCT"),
+      errorBanner: document.getElementById("errorBanner"),
+      frameSeqBadge: document.getElementById("frameSeqBadge"),
+      semanticMeta: document.getElementById("semanticMeta"),
+      actionsContainer: document.getElementById("actionsContainer"),
+      scalarsContainer: document.getElementById("scalarsContainer"),
+      matrixWrap: document.getElementById("matrixWrap"),
+      semanticMatrix: document.getElementById("semanticMatrix"),
+      assistCard: document.getElementById("assistCard"),
+      assistSettings: document.getElementById("assistSettings"),
+      assistMenuWrap: document.getElementById("assistMenuWrap"),
+      assistMenuItems: document.getElementById("assistMenuItems"),
+      thoughtsCount: document.getElementById("thoughtsCount"),
+      thoughtsList: document.getElementById("thoughtsList"),
+      eventsList: document.getElementById("eventsList"),
+      clearLogsBtn: document.getElementById("clearLogsBtn"),
+    };
+
+    let presets = {};
+    let presetsLoaded = false;
+    let pollInFlight = false;
+    let uiError = "";
+    let lastFrameSig = "";
+    let lastThoughtsSig = "";
+    let lastEventsSig = "";
+
+    function showError(msg) {
+      uiError = msg || "";
+      if (uiError) {
+        els.errorBanner.textContent = uiError;
+        els.errorBanner.classList.add("show");
+      } else {
+        els.errorBanner.textContent = "";
+        els.errorBanner.classList.remove("show");
+      }
+    }
+
+    async function apiPost(path, body = {}) {
+      const resp = await fetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data.error || `HTTP ${resp.status}`);
+      }
+      return data;
+    }
+
+    function applyProviderPreset(key) {
+      const p = presets[key];
+      if (!p) return;
+      els.baseUrlInput.value = p.base_url || "";
+      els.modelSelect.innerHTML = "";
+      const models = Array.isArray(p.models) ? p.models : [];
+      if (models.length === 0) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "（手动填写）";
+        els.modelSelect.appendChild(opt);
+      } else {
+        for (const m of models) {
+          const opt = document.createElement("option");
+          opt.value = m;
+          opt.textContent = m;
+          els.modelSelect.appendChild(opt);
+        }
+      }
+      els.modelInput.value = p.model || models[0] || "";
+      els.apiKeyInput.disabled = p.api_type === "rule";
+      els.baseUrlInput.disabled = p.api_type === "rule";
+      els.modelSelect.disabled = p.api_type === "rule";
+      els.modelInput.disabled = p.api_type === "rule";
+    }
+
+    function initPresetsOnce(state) {
+      if (presetsLoaded) return;
+      presets = state.presets || {};
+      const personas = state.personas || {};
+      if (state.ws_uri) {
+        els.wsUriInput.value = state.ws_uri;
+      }
+
+      els.providerSelect.innerHTML = "";
+      for (const [key, p] of Object.entries(presets)) {
+        const opt = document.createElement("option");
+        opt.value = key;
+        opt.textContent = p.label || key;
+        els.providerSelect.appendChild(opt);
+      }
+      els.providerSelect.value = presets.rule_2048 ? "rule_2048" : Object.keys(presets)[0] || "";
+      applyProviderPreset(els.providerSelect.value);
+
+      els.personaSelect.innerHTML = "";
+      for (const [key, p] of Object.entries(personas)) {
+        const opt = document.createElement("option");
+        opt.value = key;
+        opt.textContent = p.label || key;
+        els.personaSelect.appendChild(opt);
+      }
+      presetsLoaded = true;
+    }
+
+    function is2DMatrix(val) {
+      return (
+        Array.isArray(val) &&
+        val.length > 0 &&
+        val.every((row) => Array.isArray(row) && row.length > 0 && row.every((c) => c === null || typeof c !== "object"))
+      );
+    }
+
+    function renderActions(frame, actionDefs, connected) {
+      els.actionsContainer.innerHTML = "";
+      if (!connected || !frame) {
+        els.actionsContainer.className = "empty-box";
+        els.actionsContainer.textContent = "尚未连接";
+        return;
+      }
+      const actions = (frame.exposed && Array.isArray(frame.exposed.actions)) ? frame.exposed.actions : [];
+      if (actions.length === 0) {
+        els.actionsContainer.className = "empty-box";
+        els.actionsContainer.textContent = "当前阶段无可调用动作（门控已锁定）";
+        return;
+      }
+
+      els.actionsContainer.className = "actions-list";
+      for (const name of actions) {
+        const adef = (actionDefs && actionDefs[name]) || {};
+        const desc = adef.description || "";
+        if (name === "set_rumble") {
+          for (const [enabled, label] of [[true, "set_rumble (开)"], [false, "set_rumble (关)"]]) {
+            const btn = document.createElement("button");
+            btn.className = "action-btn";
+            btn.addEventListener("click", () => sendAction("set_rumble", { enabled }));
+            const title = document.createElement("span");
+            title.className = "aname";
+            title.textContent = label;
+            const d = document.createElement("span");
+            d.className = "adesc";
+            d.textContent = desc;
+            btn.append(title, d);
+            els.actionsContainer.appendChild(btn);
+          }
+          continue;
+        }
+        const btn = document.createElement("button");
+        btn.className = "action-btn";
+        btn.addEventListener("click", () => sendAction(name, {}));
+        const title = document.createElement("span");
+        title.className = "aname";
+        title.textContent = name;
+        const d = document.createElement("span");
+        d.className = "adesc";
+        d.textContent = desc;
+        btn.append(title, d);
+        els.actionsContainer.appendChild(btn);
+      }
+    }
+
+    function renderFrame(state) {
+      const frame = state.latest_frame;
+      const connected = Boolean(state.connected);
+      const sig = JSON.stringify([connected, state.game, state.actor, frame, state.action_defs]);
+      if (sig === lastFrameSig) return;
+      lastFrameSig = sig;
+
+      els.frameSeqBadge.textContent = frame ? `seq: ${frame.seq}` : "seq: -";
+      els.semanticMeta.innerHTML = "";
+      if (!connected) {
+        const span = document.createElement("span");
+        span.className = "muted";
+        span.textContent = "请先连接游戏 WebSocket（如游戏内切到「观战 AI」或「无障碍」，或启动 start_headless.bat）。";
+        els.semanticMeta.appendChild(span);
+      } else {
+        const gameName = state.game ? `${state.game.name || "-"} v${state.game.version || "-"}` : "-";
+        const phase = frame && frame.exposed ? frame.exposed.name : "-";
+        const pills = [
+          ["游戏", gameName, ""],
+          ["actor", state.actor || "-", "mono"],
+          ["阶段", phase, phase === "paused" ? "warn" : (phase === "playing" ? "ok" : "info")],
+        ];
+        for (const [k, v, cls] of pills) {
+          const p = document.createElement("span");
+          p.className = `pill ${cls}`;
+          p.textContent = `${k}: ${v}`;
+          els.semanticMeta.appendChild(p);
+        }
+      }
+
+      renderActions(frame, state.action_defs || {}, connected);
+
+      els.scalarsContainer.innerHTML = "";
+      els.matrixWrap.style.display = "none";
+      els.assistCard.style.display = "none";
+      els.assistSettings.innerHTML = "";
+      els.assistMenuWrap.style.display = "none";
+      els.assistMenuItems.innerHTML = "";
+
+      const st = (frame && frame.state) || null;
+      if (!st) return;
+
+      for (const [k, v] of Object.entries(st)) {
+        if (k === "board" || k === "settings" || k === "menu") continue;
+        if (v !== null && typeof v === "object") continue;
+        const chip = document.createElement("div");
+        chip.className = "scalar-chip";
+        const sk = document.createElement("span");
+        sk.className = "sk";
+        sk.textContent = k;
+        const sv = document.createElement("span");
+        sv.className = "sv";
+        sv.textContent = String(v);
+        chip.append(sk, sv);
+        els.scalarsContainer.appendChild(chip);
+      }
+
+      if (is2DMatrix(st.board)) {
+        els.matrixWrap.style.display = "block";
+        els.semanticMatrix.innerHTML = "";
+        for (const row of st.board) {
+          const tr = document.createElement("tr");
+          for (const val of row) {
+            const td = document.createElement("td");
+            if (val === 0 || val === "0" || val === null) {
+              td.className = "zero";
+            }
+            td.textContent = String(val);
+            tr.appendChild(td);
+          }
+          els.semanticMatrix.appendChild(tr);
+        }
+      }
+
+      const hasSettings = st.settings && typeof st.settings === "object";
+      const hasMenu = st.menu && typeof st.menu === "object";
+      if (hasSettings || hasMenu) {
+        els.assistCard.style.display = "flex";
+        if (hasSettings) {
+          for (const [k, v] of Object.entries(st.settings)) {
+            const chip = document.createElement("div");
+            chip.className = "scalar-chip";
+            const sk = document.createElement("span");
+            sk.className = "sk";
+            sk.textContent = k;
+            const sv = document.createElement("span");
+            sv.className = "sv";
+            sv.textContent = String(v);
+            chip.append(sk, sv);
+            els.assistSettings.appendChild(chip);
+          }
+        }
+        if (hasMenu && Array.isArray(st.menu.items)) {
+          els.assistMenuWrap.style.display = "block";
+          st.menu.items.forEach((label, idx) => {
+            const item = document.createElement("span");
+            item.className = idx === st.menu.selected ? "menu-chip active" : "menu-chip";
+            item.textContent = idx === st.menu.selected ? `▸ ${label}` : label;
+            els.assistMenuItems.appendChild(item);
+          });
+        }
+      }
+    }
+
+    function renderThoughts(thoughts) {
+      const sig = JSON.stringify(thoughts);
+      if (sig === lastThoughtsSig) return;
+      lastThoughtsSig = sig;
+      els.thoughtsCount.textContent = `${thoughts.length} 条`;
+      els.thoughtsList.innerHTML = "";
+      if (thoughts.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "empty-box";
+        empty.textContent = "启动 AI 后这里会显示每步选择、意图、思考与 ack 结果";
+        els.thoughtsList.appendChild(empty);
+        return;
+      }
+      for (const t of thoughts) {
+        const card = document.createElement("div");
+        card.className = "thought-item";
+
+        const head = document.createElement("div");
+        head.className = "thought-head";
+        const ts = document.createElement("span");
+        ts.className = "muted";
+        ts.textContent = t.ts || "";
+        const seq = document.createElement("span");
+        seq.textContent = `seq=${t.seq}`;
+        const act = document.createElement("strong");
+        act.style.color = "var(--accent)";
+        act.textContent = t.action;
+        const status = document.createElement("span");
+        status.className = t.ok ? "tag ok" : "tag err";
+        status.textContent = t.ok ? "ok" : (t.code || "err");
+        const lat = document.createElement("span");
+        lat.className = "muted";
+        lat.textContent = `${t.latency_ms}ms`;
+        head.append(ts, seq, act, status, lat);
+        card.appendChild(head);
+
+        if (t.intent) {
+          const inten = document.createElement("div");
+          inten.style.fontWeight = "600";
+          inten.textContent = `意图：${t.intent}`;
+          card.appendChild(inten);
+        }
+        if (t.thought) {
+          const th = document.createElement("div");
+          th.className = "muted";
+          th.textContent = t.thought;
+          card.appendChild(th);
+        }
+        els.thoughtsList.appendChild(card);
+      }
+    }
+
+    function renderEvents(events) {
+      const sig = JSON.stringify(events);
+      if (sig === lastEventsSig) return;
+      lastEventsSig = sig;
+      els.eventsList.innerHTML = "";
+      if (events.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "empty-box";
+        empty.textContent = "暂无事件";
+        els.eventsList.appendChild(empty);
+        return;
+      }
+      for (const ev of events) {
+        const row = document.createElement("div");
+        row.className = "event-row";
+        const ts = document.createElement("span");
+        ts.className = "muted";
+        ts.textContent = ev.ts || "";
+        const dir = document.createElement("span");
+        const dLow = (ev.dir || "SYS").toLowerCase();
+        dir.className = `tag ${dLow === "in" ? "in" : (dLow === "out" ? "out" : "sys")}`;
+        dir.textContent = ev.dir || "SYS";
+        const kind = document.createElement("span");
+        kind.className = "muted";
+        kind.textContent = ev.type || "";
+        const sum = document.createElement("span");
+        sum.className = "esum";
+        sum.textContent = ev.summary || "";
+        row.append(ts, dir, kind, sum);
+        els.eventsList.appendChild(row);
+      }
+    }
+
+    function renderState(state) {
+      initPresetsOnce(state);
+      const connected = Boolean(state.connected);
+      const ai = state.ai || {};
+
+      els.connPill.textContent = connected ? `已连接 (${state.actor || "-"})` : "未连接";
+      els.connPill.className = connected ? "pill ok" : "pill";
+      els.disconnectBtn.disabled = !connected;
+      els.syncBtn.disabled = !connected;
+
+      const status = ai.status || "idle";
+      els.aiStatusPill.textContent = status;
+      els.aiStatusPill.className = status === "error"
+        ? "pill err"
+        : (status === "waiting_paused" ? "pill warn" : (ai.running ? "pill ok" : "pill"));
+      els.startAiBtn.disabled = Boolean(ai.running);
+      els.stopAiBtn.disabled = !ai.running;
+
+      els.metricTurns.textContent = String(ai.turns || 0);
+      els.metricPT.textContent = String(ai.prompt_tokens || 0);
+      els.metricCT.textContent = String(ai.completion_tokens || 0);
+
+      if (ai.last_error) {
+        showError(ai.last_error);
+      } else if (!uiError) {
+        showError("");
+      }
+
+      renderFrame(state);
+      renderThoughts(state.thoughts || []);
+      renderEvents(state.events || []);
+    }
+
+    async function sendAction(action, params) {
+      try {
+        showError("");
+        const res = await apiPost("/api/action", { action, params });
+        if (!res.ok) {
+          showError(`动作 ${action} 被拒绝：${res.ack && res.ack.code}`);
+        }
+        if (res.state) renderState(res.state);
+      } catch (err) {
+        showError(err.message);
+      }
+    }
+
+    async function poll() {
+      if (pollInFlight) return;
+      pollInFlight = true;
+      try {
+        const resp = await fetch("/api/state", { cache: "no-store" });
+        if (resp.ok) {
+          const state = await resp.json();
+          renderState(state);
+        }
+      } catch (_err) {
+        // Console shutting down or temporarily unreachable
+      } finally {
+        pollInFlight = false;
+      }
+    }
+
+    els.providerSelect.addEventListener("change", () => applyProviderPreset(els.providerSelect.value));
+    els.modelSelect.addEventListener("change", () => {
+      if (els.modelSelect.value) els.modelInput.value = els.modelSelect.value;
+    });
+
+    els.connectBtn.addEventListener("click", async () => {
+      try {
+        showError("");
+        els.connectBtn.disabled = true;
+        const st = await apiPost("/api/connect", { ws_uri: els.wsUriInput.value.trim() });
+        renderState(st);
+      } catch (err) {
+        showError(err.message);
+      } finally {
+        els.connectBtn.disabled = false;
+      }
+    });
+
+    els.disconnectBtn.addEventListener("click", async () => {
+      try {
+        showError("");
+        renderState(await apiPost("/api/disconnect", {}));
+      } catch (err) {
+        showError(err.message);
+      }
+    });
+
+    els.syncBtn.addEventListener("click", async () => {
+      try {
+        showError("");
+        renderState(await apiPost("/api/sync", {}));
+      } catch (err) {
+        showError(err.message);
+      }
+    });
+
+    els.startAiBtn.addEventListener("click", async () => {
+      try {
+        showError("");
+        const presetKey = els.providerSelect.value;
+        const preset = presets[presetKey] || {};
+        const st = await apiPost("/api/ai/start", {
+          ws_uri: els.wsUriInput.value.trim(),
+          preset: presetKey,
+          api_type: preset.api_type || "openai",
+          base_url: els.baseUrlInput.value.trim(),
+          model: els.modelInput.value.trim(),
+          api_key: els.apiKeyInput.value.trim(),
+          persona: els.personaSelect.value,
+          system_prompt: els.customPromptInput.value.trim(),
+          step_delay: parseFloat(els.stepDelayInput.value || "0.5"),
+          auto_restart: els.autoRestartChk.checked,
+        });
+        renderState(st);
+      } catch (err) {
+        showError(err.message);
+      }
+    });
+
+    els.stopAiBtn.addEventListener("click", async () => {
+      try {
+        showError("");
+        renderState(await apiPost("/api/ai/stop", {}));
+      } catch (err) {
+        showError(err.message);
+      }
+    });
+
+    els.clearLogsBtn.addEventListener("click", async () => {
+      try {
+        renderState(await apiPost("/api/logs/clear", {}));
+      } catch (err) {
+        showError(err.message);
+      }
+    });
+
+    els.shutdownBtn.addEventListener("click", async () => {
+      try {
+        await apiPost("/api/shutdown", {});
+        els.connPill.textContent = "已关闭";
+        els.connPill.className = "pill";
+      } catch (err) {
+        showError(err.message);
+      }
+    });
+
+    poll();
+    setInterval(poll, 300);
+  </script>
+</body>
+</html>
