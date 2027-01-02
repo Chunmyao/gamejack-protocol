@@ -170,6 +170,28 @@ class TestV2BlackBoxChecker(unittest.IsolatedAsyncioTestCase):
             self.assertIn("ws://127.0.0.1:8799", proc_list.stdout)
             self.assertIn("mode=assist", proc_list.stdout)
 
+    def test_top_level_gamejack_exports(self) -> None:
+        import gamejack
+        import gamejack.v2 as gj_v2
+
+        self.assertEqual(gamejack.PROTOCOL_VERSION, "2")
+        self.assertIs(gamejack.GameJackClient, gamejack.GameJackV2Client)
+        self.assertIs(gamejack.GameJackInHost, gj_v2.GameJackInHost)
+        self.assertIs(gamejack.AgentBackend, gj_v2.AgentBackend)
+        self.assertIs(gamejack.run_v2_conformance, gj_v2.run_v2_conformance)
+        self.assertIs(gamejack.list_live_instances, gj_v2.list_live_instances)
+
+        proc_help = subprocess.run(
+            [sys.executable, "-m", "gamejack.cli", "--help"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc_help.returncode, 0, f"stderr:\n{proc_help.stderr}")
+        self.assertIn("check", proc_help.stdout)
+        self.assertIn("list", proc_help.stdout)
+        self.assertNotIn("mcp", proc_help.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

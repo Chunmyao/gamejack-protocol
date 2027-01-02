@@ -6,7 +6,7 @@
 > **命名与免责声明**：本项目（开源仓库 `gamejack-protocol`）为**非视觉、语义原生游戏外设协议**，与德国 Engelmann Software 旗下的 GameJack 光驱/镜像软件**无任何关联**。
 
 > [!NOTE]
-> **当前分支状态**：`main` 为当前主干的 **GameJack** 协议（线版本 `"2"`、UX / Host / AX 三层拆分架构、Python 参考 SDK、本机自动发现、黑盒一致性检查器 `gj check` / `gj list` 与 `examples/2048_v2/` 完整样板）。既有 v1.0 规范、示例与测试已从 `main` 移除，完整归档于 `v1` 分支（`sdk/python/` 下的 v1 兼容模块将在下一步移除）。
+> **当前分支状态**：`main` 为当前主干的 **GameJack** 协议（线版本 `"2"`、UX / Host / AX 三层拆分架构、Python 参考 SDK `2.0.0a1`、本机自动发现、黑盒一致性检查器 `gj check` / `gj list` 与 `examples/2048_v2/` 完整样板）。既有 v1.0 已从 `main` 完整移除，归档于 `v1` 分支。
 
 **GameJack（GJ）** 是一个面向 **AI Agent、无障碍读屏软件与自动化终端** 的**非视觉、语义原生（Semantic-Native）游戏外设协议**，采用清晰的 **UX / Host / AX** 三层解耦架构：
 
@@ -38,7 +38,9 @@ gamejack-protocol/
 │   │   ├── client.py               # 异步 GameJackV2Client（act/signal/goal）
 │   │   ├── discovery.py            # 零密钥本机运行态实例自动发现
 │   │   └── check.py                # 黑盒协议一致性检查器
-│   └── *.py                        # （v1.0 兼容层）adapter、server、client、check、mcp、cli
+│   ├── __init__.py                 # 顶层导出（`gamejack` 与 `gamejack.v2`）
+│   ├── cli.py                      # `gj check` / `gj list` 命令行入口
+│   └── schemas/protocol.schema.json # 内置 JSON Schema
 ├── conformance/
 │   ├── test_v2_schema.py           # 官方 JSON Schema 样本校验
 │   ├── test_v2_in.py               # In 内核测试

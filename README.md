@@ -6,7 +6,7 @@ English | [简体中文](README.zh-CN.md)
 > **Naming & Non-Affiliation**: This project (`gamejack-protocol`) is a **non-visual, semantic-native game peripheral protocol**. It is **not affiliated** with the GameJack disc-imaging software by Engelmann Software.
 
 > [!NOTE]
-> **Branch Status**: `main` carries the current **GameJack** protocol (wire version `"2"`, UX/Host/AX split architecture, reference Python SDK, auto-discovery, black-box conformance checker `gj check` / `gj list`, and `examples/2048_v2/`). Legacy v1.0 specs, examples, and tests have been removed from `main` and remain archived on branch `v1` (with v1 SDK compatibility modules under `sdk/python/` scheduled for removal next).
+> **Branch Status**: `main` carries the current **GameJack** protocol (wire version `"2"`, UX/Host/AX split architecture, reference Python SDK `2.0.0a1`, auto-discovery, black-box conformance checker `gj check` / `gj list`, and `examples/2048_v2/`). Legacy v1.0 has been completely removed from `main` and remains archived on branch `v1`.
 
 **GameJack (GJ)** is a **non-visual, semantic-native peripheral protocol** designed with a clean **UX / Host / AX** three-layer architecture serving **AI Agents, accessibility screen readers, and automated terminals**:
 
@@ -38,7 +38,9 @@ gamejack-protocol/
 │   │   ├── client.py               # Async GameJackV2Client (`act`/`signal`/`goal`)
 │   │   ├── discovery.py            # Local secret-free instance auto-discovery
 │   │   └── check.py                # Black-box protocol conformance checker
-│   └── *.py                        # (v1.0 legacy) adapter, server, client, check, mcp, cli
+│   ├── __init__.py                 # Top-level exports (`gamejack` & `gamejack.v2`)
+│   ├── cli.py                      # `gj check` / `gj list` CLI
+│   └── schemas/protocol.schema.json # Bundled JSON Schema
 ├── conformance/
 │   ├── test_v2_schema.py           # Official JSON Schema fixture validation
 │   ├── test_v2_in.py               # In kernel tests

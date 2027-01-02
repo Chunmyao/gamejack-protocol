@@ -1,24 +1,78 @@
-"""GameJack (GJ) v1.0 developer-facing Python SDK."""
+"""GameJack (GJ) developer-facing Python SDK."""
 
 from __future__ import annotations
 
-from gamejack.adapter import GameAdapter, create_server, serve
-from gamejack.check import run_v10_conformance, validate_v10_frame
-from gamejack.client import GameJackClient
-from gamejack.mcp import GameJackMCPServer
-from gamejack.protocol import PROTOCOL_VERSION, normalize_frame, validate_params
-from gamejack.server import GameJackServer
+from gamejack.v2 import (
+    ALLOWED_SCHEMA_KEYWORDS,
+    PROTOCOL_MAJOR_V2,
+    TERMINAL_GOAL_STATUSES,
+    ActCommand,
+    ActionDef,
+    ActorEvent,
+    ActorSpec,
+    AgentBackend,
+    ExposedState,
+    GJHostProtocol,
+    GameJackInHost,
+    GameJackV2Client,
+    GoalCancelCommand,
+    GoalInstance,
+    GoalStartCommand,
+    LocalBackendCallback,
+    OutPipeline,
+    OutboundRecord,
+    ThreadedAgentBackend,
+    default_registry_dir,
+    is_pid_alive,
+    list_live_instances,
+    loads_strict,
+    probe_protocol_version,
+    register_instance,
+    run_v2_conformance,
+    unregister_instance,
+    validate_exposed_name,
+    validate_params_schema_def,
+    validate_params_value,
+    validate_player_state,
+    validate_v2_frame,
+)
+
+PROTOCOL_VERSION = PROTOCOL_MAJOR_V2
+GameJackClient = GameJackV2Client
 
 __all__ = [
+    "ALLOWED_SCHEMA_KEYWORDS",
+    "PROTOCOL_MAJOR_V2",
     "PROTOCOL_VERSION",
-    "GameAdapter",
+    "TERMINAL_GOAL_STATUSES",
+    "ActCommand",
+    "ActionDef",
+    "ActorEvent",
+    "ActorSpec",
+    "AgentBackend",
+    "ExposedState",
+    "GJHostProtocol",
     "GameJackClient",
-    "GameJackMCPServer",
-    "GameJackServer",
-    "create_server",
-    "normalize_frame",
-    "run_v10_conformance",
-    "serve",
-    "validate_params",
-    "validate_v10_frame",
+    "GameJackInHost",
+    "GameJackV2Client",
+    "GoalCancelCommand",
+    "GoalInstance",
+    "GoalStartCommand",
+    "LocalBackendCallback",
+    "OutPipeline",
+    "OutboundRecord",
+    "ThreadedAgentBackend",
+    "default_registry_dir",
+    "is_pid_alive",
+    "list_live_instances",
+    "loads_strict",
+    "probe_protocol_version",
+    "register_instance",
+    "run_v2_conformance",
+    "unregister_instance",
+    "validate_exposed_name",
+    "validate_params_schema_def",
+    "validate_params_value",
+    "validate_player_state",
+    "validate_v2_frame",
 ]

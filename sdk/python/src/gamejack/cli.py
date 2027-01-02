@@ -1,9 +1,8 @@
 """Unified GameJack CLI (`gj`).
 
 Subcommands:
-- `gj check <uri> [--protocol auto|2|1] [--actors N] [--read-only] [--check-leave] [--skip-origin-check]`
+- `gj check <uri> [--protocol auto|2] [--actors N] [--read-only] [--check-leave] [--skip-origin-check]`
 - `gj list [--registry-dir PATH] [--json]`
-- `gj mcp [--uri ws://127.0.0.1:8765]` (legacy v1.0 stdio MCP bridge)
 """
 
 from __future__ import annotations
@@ -12,11 +11,7 @@ import argparse
 import asyncio
 import json
 import sys
-import tempfile
-from pathlib import Path
 
-from gamejack.check import run_v10_conformance
-from gamejack.mcp import run_stdio
 from gamejack.v2.check import probe_protocol_version, run_v2_conformance
 from gamejack.v2.discovery import list_live_instances
 
@@ -24,12 +19,12 @@ from gamejack.v2.discovery import list_live_instances
 def _cmd_check(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="gj check",
-        description="Run black-box GameJack conformance checks (auto-detects v2 or legacy v1.0).",
+        description="Run black-box GameJack conformance checks against a live server.",
     )
     parser.add_argument("uri", help="WebSocket server URI, e.g. ws://127.0.0.1:8765")
     parser.add_argument(
         "--protocol",
-        choices=("auto", "2", "1"),
+        choices=("auto", "2"),
         default="auto",
         help="Target wire protocol version (default: auto)",
     )
@@ -49,12 +44,12 @@ def _cmd_check(argv: list[str]) -> int:
     parser.add_argument(
         "--read-only",
         action="store_true",
-        help="Skip live state-mutating act check (v2 only)",
+        help="Skip live state-mutating act check",
     )
     parser.add_argument(
         "--check-leave",
         action="store_true",
-        help="Test voluntary leave token revocation at the end (retires actor slot, v2 only)",
+        help="Test voluntary leave token revocation at the end (retires actor slot)",
     )
     args = parser.parse_args(argv)
 
@@ -63,24 +58,23 @@ def _cmd_check(argv: list[str]) -> int:
         if proto == "auto":
             proto = asyncio.run(probe_protocol_version(args.uri))
 
-        if proto == "2":
-            result = asyncio.run(
-                run_v2_conformance(
-                    args.uri,
-                    actors=args.actors,
-                    skip_origin_check=args.skip_origin_check,
-                    read_only=args.read_only,
-                    check_leave=args.check_leave,
-                )
+        if proto != "2":
+            print(
+                f"[FAIL] Detected legacy protocol v{proto}; main only supports wire protocol v2. "
+                "Use the archived 'v1' branch for legacy v1.0 servers.",
+                file=sys.stderr,
             )
-        else:
-            result = asyncio.run(
-                run_v10_conformance(
-                    args.uri,
-                    players=args.actors,
-                    skip_origin_check=args.skip_origin_check,
-                )
+            return 1
+
+        result = asyncio.run(
+            run_v2_conformance(
+                args.uri,
+                actors=args.actors,
+                skip_origin_check=args.skip_origin_check,
+                read_only=args.read_only,
+                check_leave=args.check_leave,
             )
+        )
     except Exception as exc:
         print(f"[FAIL] {exc}", file=sys.stderr)
         return 1
@@ -94,9 +88,13 @@ def _cmd_check(argv: list[str]) -> int:
 def _cmd_list(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="gj list",
-        description="List live auto-discovered local GameJack v2 game instances.",
+        description="List live auto-discovered local GameJack game instances.",
     )
-    parser.add_argument("--registry-dir", default=None, help="Override discovery directory (default: GJ_REGISTRY_DIR or OS default)")
+    parser.add_argument(
+        "--registry-dir",
+        default=None,
+        help="Override discovery directory (default: GJ_REGISTRY_DIR or OS default)",
+    )
     parser.add_argument("--json", action="store_true", dest="as_json", help="Output raw JSON array")
     args = parser.parse_args(argv)
 
@@ -116,38 +114,14 @@ def _cmd_list(argv: list[str]) -> int:
     return 0
 
 
-def _cmd_mcp(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="gj mcp", description="Start the legacy stdio MCP bridge for a GJ v1.0 server.")
-    parser.add_argument("--uri", default="ws://127.0.0.1:8765", help="Default WebSocket URI (default: ws://127.0.0.1:8765)")
-    parser.add_argument(
-        "--thought-mode",
-        choices=["auto", "required", "off"],
-        default="auto",
-        help="Control optional action.thought submission: auto (agent decides), required (force on), off (hide & drop).",
-    )
-    default_session = str(Path(tempfile.gettempdir()) / "gamejack-mcp-session.json")
-    parser.add_argument(
-        "--session-file",
-        default=default_session,
-        help=f"Persist reconnect token per URI across MCP restarts (default: {default_session}; pass '' to disable).",
-    )
-    args = parser.parse_args(argv)
-    return run_stdio(
-        default_uri=args.uri,
-        thought_mode=args.thought_mode,
-        session_file=(args.session_file or None),
-    )
-
-
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in ("-h", "--help"):
         print("usage: gj <command> [args...]\n")
         print("GameJack (GJ) developer CLI\n")
         print("commands:")
-        print("  check    Run black-box conformance checks against a live server (v2 / auto v1.0).")
-        print("  list     List live auto-discovered local GameJack v2 instances.")
-        print("  mcp      Start the legacy stdio MCP bridge for a GJ v1.0 server.")
+        print("  check    Run black-box conformance checks against a live server.")
+        print("  list     List live auto-discovered local GameJack instances.")
         print("\nRun `gj <command> --help` for command-specific options.")
         return 0
 
@@ -157,9 +131,14 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "list":
         return _cmd_list(rest)
     if cmd == "mcp":
-        return _cmd_mcp(rest)
+        print(
+            "The legacy v1.0 `gj mcp` bridge was removed on main. "
+            "Use `gamejack-hub` for MCP integration, or the archived 'v1' branch for legacy v1.0 servers.",
+            file=sys.stderr,
+        )
+        return 2
 
-    print(f"Unknown command: {cmd!r}. Expected 'check', 'list', or 'mcp'.", file=sys.stderr)
+    print(f"Unknown command: {cmd!r}. Expected 'check' or 'list'.", file=sys.stderr)
     return 2
 
 

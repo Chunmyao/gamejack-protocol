@@ -1,11 +1,14 @@
 # gamejack (Python SDK)
 
-Official Python SDK for the **GameJack (GJ) v1.0** draft protocol (`1.0.0-alpha.1`).
+Official Python SDK for the **GameJack (GJ)** protocol (`2.0.0a1`, wire protocol `"2"`).
 
 Includes:
-- `GameAdapter` base class & same-port WS + HTTP `GameJackServer`
-- Async `GameJackClient` (`async with` supported)
-- Black-box conformance checker (`gj check <uri>`) with bundled v1.0 JSON Schema
-- Thin 5-tool stdio MCP bridge (`gj mcp --uri <uri>`)
+- `GameJackInHost` & `OutPipeline` (shared Host In/Out kernel, exposure gate, parameter validation, ordering barriers, frame coalescing, and UX haptic bypass)
+- `AgentBackend` & `ThreadedAgentBackend` (loopback WebSocket AX server with Origin whitelist, reconnect tokens, and secret-free local auto-discovery)
+- Async `GameJackClient` / `GameJackV2Client` (`act` / `signal` / `goal`)
+- Local instance discovery (`gj list`, `list_live_instances`, `register_instance`)
+- Black-box conformance checker (`gj check <uri>`) with bundled `protocol.schema.json`
 
-See the repository root `README.md` and `spec/RFC-1.0.md` for full protocol documentation.
+All public symbols are exported from both `gamejack` and `gamejack.v2`.
+
+See the repository root `README.md` and `v2/protocol.zh-CN.md` for full protocol documentation.
