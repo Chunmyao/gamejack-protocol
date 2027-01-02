@@ -399,8 +399,11 @@ class AgentBackend:
         if len(grouped) == 1:
             cid, recs = next(iter(grouped.items()))
             return await _send_for_conn(cid, recs)
-        results = await asyncio.gather(*(_send_for_conn(cid, recs) for cid, recs in grouped.items()))
-        return sum(results)
+        results = await asyncio.gather(
+            *(_send_for_conn(cid, recs) for cid, recs in grouped.items()),
+            return_exceptions=True,
+        )
+        return sum(r for r in results if isinstance(r, int))
 
     async def flush_outbound(self, *, force_warns: bool = False) -> int:
         """Drain ordered messages from Host and send each to its WebSocket connection."""
@@ -1201,6 +1204,10 @@ class ThreadedAgentBackend:
                             return
                         try:
                             await self.backend.send_records(batch)
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            pass
                         finally:
                             with self._flush_lock:
                                 self._pending_batches = max(0, self._pending_batches - 1)

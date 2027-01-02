@@ -2144,6 +2144,65 @@ class AuditReportHardeningTests(unittest.IsolatedAsyncioTestCase):
             await b_src.stop()
             await b_dst.stop()
 
+    async def test_threaded_sender_loop_survives_unexpected_exception(self) -> None:
+        from gamejack import ThreadedAgentBackend
+
+        host = GameJackInHost()
+        host.register_actions(_street_actions())
+        host.declare_actors([ActorSpec("p1")])
+        host.set_exposed("p1", "lobby", ["street.chat"])
+        backend = AgentBackend(
+            host,
+            game_name="sender-survive",
+            port=0,
+            loopback_auth_delay_ms=0,
+            register_instance=False,
+        )
+        tbackend = ThreadedAgentBackend(backend)
+        port = tbackend.start()
+        uri = f"ws://127.0.0.1:{port}"
+        try:
+            async with GameJackClient(uri) as client:
+                await client.connect()
+                host.tick(16)
+
+                original_send = backend.send_records
+                calls = 0
+
+                async def _flaky_send(records: Any) -> int:
+                    nonlocal calls
+                    calls += 1
+                    if calls == 1:
+                        raise RuntimeError("injected unexpected send error")
+                    return await original_send(records)
+
+                backend.send_records = _flaky_send  # type: ignore[method-assign]
+
+                # Batch 1 raises unexpectedly; sender loop MUST survive and release counter
+                host.emit_frame("p1", {"n": 1})
+                self.assertEqual(tbackend.flush_outbound(), 1)
+                await asyncio.sleep(0.05)
+                self.assertEqual(calls, 1)
+                with tbackend._flush_lock:
+                    self.assertEqual(tbackend._pending_batches, 0)
+                assert tbackend._sender_task is not None
+                self.assertFalse(tbackend._sender_task.done())
+
+                # Batch 2 delivers valid ack cleanly
+                await client.act("street.chat", {"text": "still alive"}, req_id="r_alive")
+                await asyncio.sleep(0.03)
+                host.tick(16)
+                acts = host.poll_acts("p1")
+                self.assertEqual(len(acts), 1)
+                host.emit_ack("p1", acts[0].req_id, ok=True)
+                self.assertEqual(tbackend.flush_outbound(), 1)
+                ack = _validate(await client.recv(timeout=2.0))
+                self.assertEqual(ack["type"], "ack")
+                self.assertEqual(ack["id"], "r_alive")
+                self.assertTrue(ack["ok"])
+        finally:
+            tbackend.stop()
+
 
 if __name__ == "__main__":
     unittest.main()
