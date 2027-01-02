@@ -4,7 +4,7 @@ Controls (SDL2 standard mapping):
 - D-Pad: Move tiles (or navigate menu when open)
 - Cross (×): Open menu during play (confirm inside menu); direct restart after Game Over / Win
 - Circle (○) / Options: Close menu (Options also opens menu during play)
-- Blocked move (`no_effect`): Controller rumble (toggleable in menu)
+- Blocked direction (rejected by Host gate): Controller rumble (toggleable in menu)
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ if _HERE not in sys.path:
 
 import pygame  # noqa: E402
 
-from board_2048 import Board2048  # noqa: E402
+from board_2048 import Board2048, GameSettings  # noqa: E402
 from dualsense_backend import DualSenseBackend  # noqa: E402
 from gamejack.v2 import GameJackInHost  # noqa: E402
 
@@ -63,7 +63,7 @@ TILE_COLORS: dict[int, tuple[tuple[int, int, int], tuple[int, int, int]]] = {
 
 
 class PauseMenu:
-    """Simple UX-layer pause/settings menu (never enters Host or protocol)."""
+    """UX-layer pause/settings menu synced with Host `paused` gate."""
 
     def __init__(self) -> None:
         self.is_open: bool = False
@@ -96,12 +96,24 @@ class PauseMenu:
             "退出游戏",
         ]
 
-    def confirm(self, dualsense: DualSenseBackend) -> None:
+    def confirm(
+        self,
+        dualsense: DualSenseBackend,
+        *,
+        on_close: Any = None,
+        on_restart: Any = None,
+    ) -> None:
         if self.selected == 0:
-            self.close()
+            if callable(on_close):
+                on_close()
+            else:
+                self.close()
         elif self.selected == 1:
-            dualsense.trigger_restart()
-            self.close()
+            if callable(on_restart):
+                on_restart()
+            else:
+                dualsense.trigger_restart()
+                self.close()
         elif self.selected == 2:
             dualsense.toggle_rumble()
         elif self.selected == 3:
@@ -159,6 +171,7 @@ def _draw_menu(
 def _draw_board(
     surface: pygame.Surface,
     state: dict[str, Any],
+    phase: str,
     dualsense: DualSenseBackend,
     menu: PauseMenu,
     fonts: dict[str, pygame.font.Font],
@@ -224,7 +237,7 @@ def _draw_board(
                 num_surf = fonts[font_key].render(str(val), True, fg)
                 surface.blit(num_surf, num_surf.get_rect(center=trect.center))
 
-    is_finished = bool(state["game_over"] or state["won"])
+    is_finished = phase in ("game_over", "won")
 
     # Menu modal takes precedence over end-of-game overlay when open
     if menu.is_open:
@@ -233,8 +246,8 @@ def _draw_board(
         overlay = pygame.Surface(BOARD_RECT.size, pygame.SRCALPHA)
         overlay.fill((18, 20, 26, 185))
         surface.blit(overlay, BOARD_RECT.topleft)
-        heading = "达成 2048!" if state["won"] else "游戏结束"
-        h_surf = fonts["overlay"].render(heading, True, (245, 210, 90) if state["won"] else TEXT_LIGHT)
+        heading = "达成 2048!" if phase == "won" else "游戏结束"
+        h_surf = fonts["overlay"].render(heading, True, (245, 210, 90) if phase == "won" else TEXT_LIGHT)
         sub_surf = fonts["small"].render("按 × 直接重新开始", True, TEXT_MUTED)
         surface.blit(h_surf, h_surf.get_rect(center=(BOARD_RECT.centerx, BOARD_RECT.centery - 18)))
         surface.blit(sub_surf, sub_surf.get_rect(center=(BOARD_RECT.centerx, BOARD_RECT.centery + 24)))
@@ -265,18 +278,36 @@ def _build_fonts() -> dict[str, pygame.font.Font]:
 
 def _dispatch_controller_event(
     event: Any,
+    game: Board2048,
+    host: GameJackInHost,
     dualsense: DualSenseBackend,
     menu: PauseMenu,
     is_finished: bool,
 ) -> None:
+    def _open_menu() -> None:
+        menu.open()
+        game.set_paused(host, True)
+
+    def _close_menu() -> None:
+        menu.close()
+        game.set_paused(host, False)
+
+    def _authorized_restart() -> None:
+        menu.close()
+        game.restart_authorized(host)
+
     dualsense.handle_event(
         event,
         menu_open=menu.is_open,
         direct_restart=is_finished,
-        on_open_menu=menu.open,
+        on_open_menu=_open_menu,
         on_menu_nav=lambda d: menu.navigate(d, dualsense),
-        on_menu_confirm=lambda: menu.confirm(dualsense),
-        on_menu_close=menu.close,
+        on_menu_confirm=lambda: menu.confirm(
+            dualsense,
+            on_close=_close_menu,
+            on_restart=_authorized_restart,
+        ),
+        on_menu_close=_close_menu,
     )
 
 
@@ -306,13 +337,20 @@ def _run_self_test() -> int:
             self.button = button
             self.instance_id = instance_id
 
+    settings = GameSettings()
     game = Board2048(
         seed=2048,
+        settings=settings,
         haptic_on_merge=False,
         blocked_haptic=(0.6, 0.8, 120),
     )
     host = GameJackInHost()
-    dualsense = DualSenseBackend(host, actor="player_1")
+    dualsense = DualSenseBackend(
+        host,
+        actor="player_1",
+        settings=settings,
+        blocked_haptic=(0.6, 0.8, 120),
+    )
     menu = PauseMenu()
     game.attach_gj(host, allowed_backends="local")
 
@@ -321,216 +359,252 @@ def _run_self_test() -> int:
     host.bind_local_device("player_1", dualsense)
     game.step_gj(host)
 
-    # Setup a mergeable board
+    # Setup a mergeable board where `up` is dead and `left` is valid
     game.board = [
         [2, 2, 0, 0],
         [0, 0, 0, 0],
         [0, 0, 0, 0],
         [0, 0, 0, 0],
     ]
+    game.sync_exposed(host)
+    exp = host.get_exposed("player_1")
+    assert exp.name == "playing"
+    assert "up" not in exp.actions and "left" in exp.actions and "restart" not in exp.actions
+
+    # 1. Valid merge advances current_seq and MUST NOT rumble
+    seq_before = host.get_current_seq("player_1")
     _dispatch_controller_event(
         _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_DPAD_LEFT),
+        game,
+        host,
         dualsense,
         menu,
-        game.game_over or game.won,
+        game.phase in ("game_over", "won"),
     )
     game.step_gj(host)
     assert game.score == 4 and game.moves == 1
+    assert host.get_current_seq("player_1") > seq_before
     assert mock_ctrl.rumbles == [], f"Expected NO rumble on merge, got {mock_ctrl.rumbles}"
 
-    # 1. Pressing × during active play opens menu (defaults to index 0 = 继续游戏), does NOT restart
+    # 2. Pressing × during active play opens menu & sets Host gate to paused/[]
     _dispatch_controller_event(
         _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_A),
+        game,
+        host,
         dualsense,
         menu,
-        game.game_over or game.won,
+        game.phase in ("game_over", "won"),
     )
     game.step_gj(host)
     assert menu.is_open and menu.selected == 0
+    assert host.get_exposed("player_1").name == "paused"
+    assert host.get_exposed("player_1").actions == ()
     assert game.score == 4 and game.moves == 1
 
     # Render menu-open frame
-    _draw_board(surface, game.gj_state(), dualsense, menu, fonts, pygame.time.get_ticks())
+    _draw_board(surface, game.gj_state(), game.phase, dualsense, menu, fonts, pygame.time.get_ticks())
 
-    # 2. D-pad while menu is open navigates menu only, does NOT move the board
+    # 3. D-pad while menu is open navigates menu only, does NOT move the board
     moves_before = game.moves
     _dispatch_controller_event(
         _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_DPAD_DOWN),
+        game,
+        host,
         dualsense,
         menu,
-        game.game_over or game.won,
+        game.phase in ("game_over", "won"),
     )
     _dispatch_controller_event(
         _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_DPAD_DOWN),
+        game,
+        host,
         dualsense,
         menu,
-        game.game_over or game.won,
+        game.phase in ("game_over", "won"),
     )
     game.step_gj(host)
     assert menu.selected == 2 and game.moves == moves_before
 
-    # 3. Confirming on index 2 toggles rumble OFF; closing menu and hitting wall produces ZERO rumbles
-    mock_ctrl.rumbles.clear()
+    # 4. Toggle rumble OFF -> close menu restores playing -> dead direction produces ZERO rumbles
     _dispatch_controller_event(
         _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_A),
+        game,
+        host,
         dualsense,
         menu,
-        game.game_over or game.won,
+        game.phase in ("game_over", "won"),
     )
-    assert not dualsense.rumble_enabled and menu.is_open
-    # Pressing × stops active rumble via on_clear_haptics((0.0, 0.0, 0)); clear log for next check
+    assert not dualsense.rumble_enabled and not settings.rumble_enabled and menu.is_open
     mock_ctrl.rumbles.clear()
 
-    # Close menu via Circle (B)
     _dispatch_controller_event(
         _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_B),
+        game,
+        host,
         dualsense,
         menu,
-        game.game_over or game.won,
+        game.phase in ("game_over", "won"),
     )
-    assert not menu.is_open
+    assert not menu.is_open and host.get_exposed("player_1").name == "playing"
 
-    # Blocked move with rumble OFF -> ZERO rumbles
+    # Set board where `up` is definitely dead
     game.board = [
         [4, 8, 16, 32],
         [0, 0, 0, 0],
         [0, 0, 0, 0],
         [0, 0, 0, 0],
     ]
+    game.sync_exposed(host)
+    assert "up" not in host.get_exposed("player_1").actions
+
     _dispatch_controller_event(
         _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_DPAD_UP),
+        game,
+        host,
         dualsense,
         menu,
-        game.game_over or game.won,
+        game.phase in ("game_over", "won"),
     )
     game.step_gj(host)
     assert mock_ctrl.rumbles == [], f"Expected NO rumble when disabled, got {mock_ctrl.rumbles}"
 
-    # 4. Re-open menu, toggle rumble back ON, close menu -> blocked move rumbles (0.6, 0.8, 120)
+    # 5. Re-open menu, toggle rumble back ON, close menu -> dead direction blocked by Host gate -> rumbles (0.6, 0.8, 120)
     _dispatch_controller_event(
         _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_A),
+        game,
+        host,
         dualsense,
         menu,
-        game.game_over or game.won,
+        game.phase in ("game_over", "won"),
     )
     _dispatch_controller_event(
         _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_DPAD_UP),
+        game,
+        host,
         dualsense,
         menu,
-        game.game_over or game.won,
+        game.phase in ("game_over", "won"),
     )
-    assert menu.selected == 3  # wrapped from 0 -> 3 (退出游戏)
+    assert menu.selected == 3  # 0 -> 3 (退出游戏)
     _dispatch_controller_event(
         _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_DPAD_UP),
+        game,
+        host,
         dualsense,
         menu,
-        game.game_over or game.won,
+        game.phase in ("game_over", "won"),
     )
     assert menu.selected == 2  # 3 -> 2 (震动)
     _dispatch_controller_event(
         _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_A),
+        game,
+        host,
         dualsense,
         menu,
-        game.game_over or game.won,
+        game.phase in ("game_over", "won"),
     )
-    assert dualsense.rumble_enabled
+    assert dualsense.rumble_enabled and settings.rumble_enabled
     _dispatch_controller_event(
         _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_B),
+        game,
+        host,
         dualsense,
         menu,
-        game.game_over or game.won,
+        game.phase in ("game_over", "won"),
     )
     _dispatch_controller_event(
         _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_DPAD_UP),
+        game,
+        host,
         dualsense,
         menu,
-        game.game_over or game.won,
+        game.phase in ("game_over", "won"),
     )
     game.step_gj(host)
     assert mock_ctrl.rumbles == [(0.6, 0.8, 120)], f"Expected blocked rumble, got {mock_ctrl.rumbles}"
 
-    # Merge move still does NOT rumble
-    mock_ctrl.rumbles.clear()
-    game.board = [
-        [2, 2, 0, 0],
-        [0, 0, 0, 0],
-        [0, 0, 0, 0],
-        [0, 0, 0, 0],
-    ]
-    _dispatch_controller_event(
-        _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_DPAD_LEFT),
-        dualsense,
-        menu,
-        game.game_over or game.won,
-    )
-    game.step_gj(host)
-    assert mock_ctrl.rumbles == []
-
-    # 5. Open menu -> navigate to 重新开始 (index 1) -> confirm resets score & moves & closes menu
+    # 6. Open menu -> navigate to 重新开始 (index 1) -> authorized restart resets board & closes menu
     _dispatch_controller_event(
         _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_A),
+        game,
+        host,
         dualsense,
         menu,
-        game.game_over or game.won,
+        game.phase in ("game_over", "won"),
     )
     _dispatch_controller_event(
         _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_DPAD_DOWN),
+        game,
+        host,
         dualsense,
         menu,
-        game.game_over or game.won,
+        game.phase in ("game_over", "won"),
     )
     assert menu.selected == 1
     _dispatch_controller_event(
         _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_A),
+        game,
+        host,
         dualsense,
         menu,
-        game.game_over or game.won,
+        game.phase in ("game_over", "won"),
     )
     game.step_gj(host)
-    assert not menu.is_open and game.score == 0 and game.moves == 0
+    assert not menu.is_open and game.score == 0 and game.moves == 0 and host.get_exposed("player_1").name == "playing"
 
-    # 6. Game Over -> pressing × directly restarts without opening menu
+    # 7. Game Over exposes only ["restart"] and pressing × directly restarts without opening menu
     game.game_over = True
-    _draw_board(surface, game.gj_state(), dualsense, menu, fonts, pygame.time.get_ticks())
+    game.sync_exposed(host)
+    assert host.get_exposed("player_1").name == "game_over"
+    assert host.get_exposed("player_1").actions == ("restart",)
+    _draw_board(surface, game.gj_state(), game.phase, dualsense, menu, fonts, pygame.time.get_ticks())
     _dispatch_controller_event(
         _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_A),
+        game,
+        host,
         dualsense,
         menu,
-        game.game_over or game.won,
+        game.phase in ("game_over", "won"),
     )
     game.step_gj(host)
     assert not menu.is_open and not game.game_over and game.score == 0 and game.moves == 0
 
-    # 7. Open menu -> wrap UP to 退出游戏 (index 3) -> confirm sets quit_requested and closes menu
+    # 8. Open menu -> wrap UP to 退出游戏 (index 3) -> confirm sets quit_requested and closes menu
     _dispatch_controller_event(
         _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_A),
+        game,
+        host,
         dualsense,
         menu,
-        game.game_over or game.won,
+        game.phase in ("game_over", "won"),
     )
     _dispatch_controller_event(
         _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_DPAD_UP),
+        game,
+        host,
         dualsense,
         menu,
-        game.game_over or game.won,
+        game.phase in ("game_over", "won"),
     )
     assert menu.selected == 3
     _dispatch_controller_event(
         _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_A),
+        game,
+        host,
         dualsense,
         menu,
-        game.game_over or game.won,
+        game.phase in ("game_over", "won"),
     )
     assert menu.quit_requested is True and not menu.is_open
 
     # Render normal frame
-    _draw_board(surface, game.gj_state(), dualsense, menu, fonts, pygame.time.get_ticks())
+    _draw_board(surface, game.gj_state(), game.phase, dualsense, menu, fonts, pygame.time.get_ticks())
     dualsense.close()
     pygame.quit()
     print(
-        "SELF-TEST PASSED: menu_open=ok, dpad_nav=ok, rumble_toggle=ok, "
-        "blocked=rumble(0.6, 0.8, 120), merge=silent, menu_restart=ok, "
-        "gameover_direct_restart=ok, menu_quit=ok, render=ok"
+        "SELF-TEST PASSED: ax_gate=ok, paused_gate=ok, seq_advance=ok, "
+        "rumble_toggle=ok, blocked_gate_rumble=(0.6, 0.8, 120), merge=silent, "
+        "menu_restart=ok, gameover_direct_restart=ok, menu_quit=ok, render=ok"
     )
     return 0
 
@@ -549,13 +623,20 @@ def main() -> int:
     clock = pygame.time.Clock()
     fonts = _build_fonts()
 
+    settings = GameSettings()
     game = Board2048(
         seed=None,
+        settings=settings,
         haptic_on_merge=False,
         blocked_haptic=(0.6, 0.8, 120),
     )
     host = GameJackInHost()
-    dualsense = DualSenseBackend(host, actor="player_1")
+    dualsense = DualSenseBackend(
+        host,
+        actor="player_1",
+        settings=settings,
+        blocked_haptic=(0.6, 0.8, 120),
+    )
     menu = PauseMenu()
     game.attach_gj(host, allowed_backends="local")
     dualsense.init_controller()
@@ -564,17 +645,18 @@ def main() -> int:
     try:
         while running:
             dt_ms = clock.tick(60)
-            is_finished = bool(game.game_over or game.won)
+            is_finished = game.phase in ("game_over", "won")
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     running = False
                 elif event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
                     if menu.is_open:
                         menu.close()
+                        game.set_paused(host, False)
                     else:
                         running = False
                 else:
-                    _dispatch_controller_event(event, dualsense, menu, is_finished)
+                    _dispatch_controller_event(event, game, host, dualsense, menu, is_finished)
 
             if menu.quit_requested:
                 running = False
@@ -583,7 +665,8 @@ def main() -> int:
             game.step_gj(host, dt_ms=max(1, dt_ms))
             if (game.game_over or game.won) and menu.is_open:
                 menu.close()
-            _draw_board(screen, game.gj_state(), dualsense, menu, fonts, pygame.time.get_ticks())
+                game.set_paused(host, False)
+            _draw_board(screen, game.gj_state(), game.phase, dualsense, menu, fonts, pygame.time.get_ticks())
             pygame.display.flip()
     finally:
         dualsense.close()

@@ -296,28 +296,32 @@ class TestV2OutPipeline(unittest.TestCase):
         game = Board2048(seed=2048)
         host = GameJackInHost()
         pad = _FakeGamepadBackend()
+        rejected: list[tuple[str, str, str]] = []
+        pad.on_local_rejected = lambda a, act, code: rejected.append((a, act, code))  # type: ignore[attr-defined]
         game.attach_gj(host)
 
-        host.attach_connection("c1", ["player_1"])
-        host.bind_local_device("player_1", pad)
-        game.step_gj(host)
-        msgs = _assert_wire_valid(host.drain_outbound())
-        self.assertEqual(len(msgs), 1)
-        self.assertEqual(msgs[0]["type"], "frame")
-        self.assertNotIn("direction_counts", msgs[0]["state"])
-        self.assertNotIn("last_spawn", msgs[0]["state"])
-        seq = msgs[0]["seq"]
-
-        # Force a guaranteed merge + no_effect scenario on deterministic board
+        # Deterministic board where `left` merges and `up` is dead
         game.board = [
             [2, 2, 0, 0],
             [0, 0, 0, 0],
             [0, 0, 0, 0],
             [0, 0, 0, 0],
         ]
+        game.sync_exposed(host)
+        host.attach_connection("c1", ["player_1"])
+        host.bind_local_device("player_1", pad)
+        game.step_gj(host)
+        msgs = _assert_wire_valid(host.drain_outbound())
+        self.assertEqual(len(msgs), 1)
+        self.assertEqual(msgs[0]["type"], "frame")
+        for redundant_key in ("direction_counts", "last_spawn", "won", "game_over", "settings"):
+            self.assertNotIn(redundant_key, msgs[0]["state"])
+        seq = msgs[0]["seq"]
+
+        # Valid merge via AX -> ack + frame + merge haptic
         host.submit_network_message(
             "c1",
-            {"type": "act", "id": "m_merge", "action": "move", "params": {"direction": "left"}, "state_seq": seq},
+            {"type": "act", "id": "m_merge", "action": "left", "params": {}, "state_seq": seq},
         )
         game.step_gj(host)
         msgs = _assert_wire_valid(host.drain_outbound())
@@ -326,23 +330,26 @@ class TestV2OutPipeline(unittest.TestCase):
         self.assertEqual(msgs[1]["state"]["score"], 4)
         self.assertEqual(pad.haptics[-1], ("player_1", 0.3, 0.6, 80))
 
-        # No-effect bump against top wall -> ack(ok=False, code=no_effect) + light haptic
+        # Dead direction blocked by Host gate (not_controllable for AX, on_local_rejected for UX)
         game.board = [
             [4, 8, 16, 32],
             [0, 0, 0, 0],
             [0, 0, 0, 0],
             [0, 0, 0, 0],
         ]
+        game.sync_exposed(host)
+        cur_seq = host.get_current_seq("player_1")
         host.submit_network_message(
             "c1",
-            {"type": "act", "id": "m_bump", "action": "move", "params": {"direction": "up"}, "state_seq": seq},
+            {"type": "act", "id": "m_bump", "action": "up", "params": {}, "state_seq": cur_seq},
         )
+        host.submit_local_act("player_1", "up", {})
         game.step_gj(host)
         msgs = _assert_wire_valid(host.drain_outbound())
-        self.assertEqual([m["type"] for m in msgs], ["ack", "frame"])
+        self.assertEqual(msgs[0]["type"], "ack")
         self.assertFalse(msgs[0]["ok"])
-        self.assertEqual(msgs[0]["code"], "no_effect")
-        self.assertEqual(pad.haptics[-1], ("player_1", 0.15, 0.0, 40))
+        self.assertEqual(msgs[0]["code"], "not_controllable")
+        self.assertEqual(rejected, [("player_1", "up", "not_controllable")])
 
         # Game over -> exposed switches to game_over / ["restart"]
         game.board = [
@@ -352,11 +359,35 @@ class TestV2OutPipeline(unittest.TestCase):
             [4, 2, 4, 2],
         ]
         game.game_over = True
-        host.set_exposed("player_1", *game.gj_exposed())
+        game.sync_exposed(host)
         host.emit_frame("player_1", game.gj_state())
         msgs = _assert_wire_valid(host.drain_outbound())
         self.assertEqual(msgs[-1]["exposed"]["name"], "game_over")
         self.assertEqual(msgs[-1]["exposed"]["actions"], ["restart"])
+
+    def test_2048_v2_assist_mode_set_rumble(self) -> None:
+        game = Board2048(seed=2048, allow_settings=True)
+        host = GameJackInHost()
+        pad = _FakeGamepadBackend()
+        game.attach_gj(host)
+        host.attach_connection("c1", ["player_1"])
+        host.bind_local_device("player_1", pad)
+        game.step_gj(host)
+        msgs = _assert_wire_valid(host.drain_outbound())
+        self.assertIn("set_rumble", msgs[0]["exposed"]["actions"])
+        self.assertEqual(msgs[0]["state"]["settings"], {"rumble": True})
+
+        host.submit_network_message(
+            "c1",
+            {"type": "act", "id": "s1", "action": "set_rumble", "params": {"enabled": False}},
+        )
+        game.step_gj(host)
+        msgs = _assert_wire_valid(host.drain_outbound())
+        self.assertEqual([m["type"] for m in msgs], ["ack", "frame"])
+        self.assertTrue(msgs[0]["ok"])
+        self.assertFalse(game.settings.rumble_enabled)
+        self.assertEqual(pad.cleared, ["player_1"])
+        self.assertEqual(msgs[1]["state"]["settings"], {"rumble": False})
 
 
 if __name__ == "__main__":

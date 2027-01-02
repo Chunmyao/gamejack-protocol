@@ -417,6 +417,12 @@ class TestV2InKernel(unittest.TestCase):
 
     def test_2048_integration_with_v2_in_host(self) -> None:
         game = Board2048(seed=2048)
+        game.board = [
+            [0, 2, 0, 0],
+            [0, 0, 4, 0],
+            [0, 0, 0, 0],
+            [0, 0, 0, 0],
+        ]
         host = GameJackInHost()
         game.attach_gj(host)
 
@@ -425,36 +431,60 @@ class TestV2InKernel(unittest.TestCase):
         msgs = _assert_wire_valid(host)
         self.assertEqual(len(msgs), 1)
         self.assertEqual(msgs[0]["type"], "frame")
-        seq = msgs[0]["seq"]
+        self.assertEqual(msgs[0]["exposed"]["name"], "playing")
+        self.assertNotIn("restart", msgs[0]["exposed"]["actions"])
+        seq1 = msgs[0]["seq"]
 
-        # Valid move
+        # Valid move advances current_seq even when exposed action set stays identical
         host.submit_network_message(
             "c1",
-            {"type": "act", "id": "m1", "action": "move", "params": {"direction": "left"}, "state_seq": seq},
+            {"type": "act", "id": "m1", "action": "left", "params": {}, "state_seq": seq1},
         )
         game.step_gj(host)
         msgs = _assert_wire_valid(host)
         self.assertEqual([m["type"] for m in msgs], ["ack", "frame"])
         self.assertTrue(msgs[0]["ok"])
         self.assertEqual(msgs[1]["state"]["moves"], 1)
+        self.assertGreater(msgs[1]["seq"], seq1)
 
         # Duplicate m1 replay must NOT increment moves again
         host.submit_network_message(
             "c1",
-            {"type": "act", "id": "m1", "action": "move", "params": {"direction": "left"}, "state_seq": seq},
+            {"type": "act", "id": "m1", "action": "left", "params": {}, "state_seq": seq1},
         )
         game.step_gj(host)
         msgs = _assert_wire_valid(host)
         self.assertEqual([m["type"] for m in msgs], ["ack"])
         self.assertEqual(game.moves, 1)
 
-        # Force game_over -> gate narrows to ["restart"] and blocks "move"
+        # Dead direction is rejected by Host gate with legal directions recovery list
+        game.board = [
+            [4, 8, 16, 32],
+            [0, 0, 0, 0],
+            [0, 0, 0, 0],
+            [0, 0, 0, 0],
+        ]
+        game.sync_exposed(host)
+        cur_seq = host.get_current_seq("player_1")
+        legal = list(host.get_exposed("player_1").actions)
+        self.assertNotIn("up", legal)
+        host.submit_network_message(
+            "c1",
+            {"type": "act", "id": "m_dead", "action": "up", "params": {}, "state_seq": cur_seq},
+        )
+        game.step_gj(host)
+        msgs = _assert_wire_valid(host)
+        self.assertEqual(msgs[0]["code"], "not_controllable")
+        self.assertEqual(msgs[0]["exposed_name"], "playing")
+        self.assertEqual(msgs[0]["actions"], legal)
+
+        # Force game_over -> gate narrows to ["restart"] and blocks "left"
         game.game_over = True
-        host.set_exposed("player_1", *game.gj_exposed())
+        game.sync_exposed(host)
         new_seq = host.get_current_seq("player_1")
         host.submit_network_message(
             "c1",
-            {"type": "act", "id": "m2", "action": "move", "params": {"direction": "up"}, "state_seq": new_seq},
+            {"type": "act", "id": "m2", "action": "left", "params": {}, "state_seq": new_seq},
         )
         game.step_gj(host)
         msgs = _assert_wire_valid(host)

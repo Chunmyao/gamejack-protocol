@@ -1,4 +1,4 @@
-"""2048 game engine with GameJack v2 GJ API (In + Out + haptic bypass)."""
+"""2048 game engine with GameJack v2 AX-compliant GJ API (In + Out + haptics)."""
 
 from __future__ import annotations
 
@@ -11,34 +11,57 @@ from gamejack.v2 import ActorSpec, GJHostProtocol
 
 DIRECTIONS: tuple[str, ...] = ("up", "down", "left", "right")
 
+_DIRECTION_DESC: dict[str, str] = {
+    "up": "向上滑动所有方块并合并相邻相同数字。",
+    "down": "向下滑动所有方块并合并相邻相同数字。",
+    "left": "向左滑动所有方块并合并相邻相同数字。",
+    "right": "向右滑动所有方块并合并相邻相同数字。",
+}
+
+_EMPTY_PARAMS: dict[str, Any] = {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": False,
+}
+
 ACTION_DEFS_2048: dict[str, dict[str, Any]] = {
-    "move": {
+    **{
+        direction: {
+            "kind": "act",
+            "strict_seq": True,
+            "description": _DIRECTION_DESC[direction],
+            "params": dict(_EMPTY_PARAMS),
+        }
+        for direction in DIRECTIONS
+    },
+    "restart": {
         "kind": "act",
-        "strict_seq": True,
-        "description": "向指定方向滑动所有方块并合并相邻相同数字。",
+        "description": "清空当前棋盘并开始新的一局 2048。",
+        "params": dict(_EMPTY_PARAMS),
+    },
+    "set_rumble": {
+        "kind": "act",
+        "description": "开关本地手柄震动反馈。",
         "params": {
             "type": "object",
-            "required": ["direction"],
+            "required": ["enabled"],
             "properties": {
-                "direction": {
-                    "type": "string",
-                    "enum": list(DIRECTIONS),
-                    "description": "滑动方向：up / down / left / right",
+                "enabled": {
+                    "type": "boolean",
+                    "description": "true 开启震动，false 关闭震动",
                 }
             },
             "additionalProperties": False,
         },
     },
-    "restart": {
-        "kind": "act",
-        "description": "重置棋盘，重新开始一局 2048。",
-        "params": {
-            "type": "object",
-            "properties": {},
-            "additionalProperties": False,
-        },
-    },
 }
+
+
+@dataclass
+class GameSettings:
+    """Shared local preferences modifiable by UX menu or authorized assist AX."""
+
+    rumble_enabled: bool = True
 
 
 def _slide_row_left(row: list[int]) -> tuple[list[int], int]:
@@ -119,12 +142,17 @@ class Board2048:
         haptic_on_merge: bool = True,
         merge_haptic: tuple[float, float, int] = (0.3, 0.6, 80),
         blocked_haptic: tuple[float, float, int] = (0.15, 0.0, 40),
+        allow_settings: bool = False,
+        settings: GameSettings | None = None,
     ) -> None:
         self.goal = goal
         self.size = size
         self._haptic_on_merge = haptic_on_merge
         self._merge_haptic = merge_haptic
         self._blocked_haptic = blocked_haptic
+        self.allow_settings = allow_settings
+        self.settings = settings if settings is not None else GameSettings()
+        self.paused: bool = False
         self.board: list[list[int]] = [[0] * size for _ in range(size)]
         self.score: int = 0
         self.moves: int = 0
@@ -153,6 +181,12 @@ class Board2048:
     def _has_any_move(self) -> bool:
         return any(_slide_board(self.board, d)[2] for d in DIRECTIONS)
 
+    def valid_directions(self) -> list[str]:
+        """Return currently slideable directions (empty when won or game over)."""
+        if self.game_over or self.won:
+            return []
+        return [d for d in DIRECTIONS if _slide_board(self.board, d)[2]]
+
     def reset(self, seed: int | str | None = None) -> dict[str, Any]:
         self._seed = random.SystemRandom().randint(1, 2**31 - 1) if seed is None else seed
         self._rng = random.Random(self._seed)
@@ -161,6 +195,7 @@ class Board2048:
         self.moves = 0
         self.won = False
         self.game_over = False
+        self.paused = False
         self._dir_counts = Counter()
         self._last_move = None
         self._last_spawn = None
@@ -170,7 +205,13 @@ class Board2048:
 
     @property
     def phase(self) -> str:
-        return "game_over" if self.game_over else "playing"
+        if self.paused:
+            return "paused"
+        if self.won:
+            return "won"
+        if self.game_over:
+            return "game_over"
+        return "playing"
 
     def snapshot(self) -> dict[str, Any]:
         return {
@@ -195,6 +236,9 @@ class Board2048:
 
         if action not in DIRECTIONS:
             return StepResult(False, "unknown_action", self.phase, self.game_over, self.won, self.snapshot())
+
+        if self.won:
+            return StepResult(False, "won", self.phase, self.game_over, self.won, self.snapshot())
 
         if self.game_over:
             return StepResult(False, "game_over", self.phase, self.game_over, self.won, self.snapshot())
@@ -221,27 +265,71 @@ class Board2048:
 
         return StepResult(True, "ok", self.phase, self.game_over, self.won, self.snapshot())
 
-    # ── GameJack v2 GJ API integration (In + Out + haptics) ──────────────
+    # ── GameJack v2 GJ API integration (AX-compliant gate & state) ────────
 
     def gj_exposed(self) -> tuple[str, list[str]]:
         """Return (exposed_name, allowed_actions) for the current phase."""
+        if self.paused:
+            return "paused", (["restart", "set_rumble"] if self.allow_settings else [])
+        if self.won:
+            return "won", (["restart", "set_rumble"] if self.allow_settings else ["restart"])
         if self.game_over:
-            return "game_over", ["restart"]
-        return "playing", ["move", "restart"]
+            return "game_over", (["restart", "set_rumble"] if self.allow_settings else ["restart"])
+        actions = self.valid_directions()
+        if self.allow_settings:
+            actions.extend(["restart", "set_rumble"])
+        return "playing", actions
 
     def gj_state(self) -> dict[str, Any]:
-        """Return concise decision-only state for host.emit_frame() (Spec 8.1)."""
-        return {
+        """Return concise decision-only state without duplicating `exposed.name`."""
+        state: dict[str, Any] = {
             "board": [row[:] for row in self.board],
             "score": self.score,
             "best_tile": self._best_tile(),
             "goal": self.goal,
             "moves": self.moves,
             "empty": len(self._empty_cells()),
-            "won": self.won,
-            "game_over": self.game_over,
             "last_move": self._last_move,
         }
+        if self.allow_settings:
+            state["settings"] = {"rumble": self.settings.rumble_enabled}
+        return state
+
+    def sync_exposed(
+        self,
+        host: GJHostProtocol,
+        actor: str = "player_1",
+        *,
+        force_advance_seq: bool = False,
+    ) -> None:
+        """Sync `exposed` gate and advance `current_seq` when a decision step occurred."""
+        get_seq = getattr(host, "get_current_seq", None)
+        prev_seq = get_seq(actor) if callable(get_seq) else -1
+        new_seq = host.set_exposed(actor, *self.gj_exposed())
+        if force_advance_seq and new_seq == prev_seq:
+            host.advance_seq(actor)
+
+    def set_paused(
+        self,
+        host: GJHostProtocol,
+        paused: bool,
+        actor: str = "player_1",
+    ) -> None:
+        """Update pause state, refresh exposure gate, and emit a frame."""
+        self.paused = bool(paused)
+        host.set_exposed(actor, *self.gj_exposed())
+        host.emit_frame(actor, self.gj_state())
+
+    def restart_authorized(
+        self,
+        host: GJHostProtocol,
+        actor: str = "player_1",
+    ) -> None:
+        """Authorized human menu reset (bypasses AI `playing` gate restriction)."""
+        self.reset()
+        self.paused = False
+        self.sync_exposed(host, actor, force_advance_seq=True)
+        host.emit_frame(actor, self.gj_state())
 
     def attach_gj(
         self,
@@ -263,9 +351,8 @@ class Board2048:
     ) -> bool:
         """Run one logical game tick against a GameJack v2 Host.
 
-        Emits `ack` before updating `exposed` and emits a single coalesced `frame`
-        at the end of the tick. Triggers haptic pulses on merge / no_effect.
-        Returns True if a frame was emitted during this tick.
+        Emits `ack` before updating `exposed` / advancing `seq`, and emits a
+        single coalesced `frame` at the end of the tick.
         """
         host.tick(dt_ms)
 
@@ -274,17 +361,22 @@ class Board2048:
             if ev.actor == actor and ev.type in ("joined", "reconnected", "sync_requested"):
                 need_frame = True
 
-        prev_exposed = self.gj_exposed()
         for act in host.poll_acts(actor):
-            prev_score = self.score
-            if act.action == "move":
-                direction = act.params.get("direction")
-                if not isinstance(direction, str):
+            if act.action == "set_rumble":
+                enabled = act.params.get("enabled")
+                if not isinstance(enabled, bool):
                     host.emit_ack(actor, act.req_id, ok=False, code="invalid_params")  # type: ignore[arg-type]
                     continue
-                res = self.apply(direction)
-            elif act.action == "restart":
-                res = self.apply("restart")
+                self.settings.rumble_enabled = enabled
+                if not enabled:
+                    host.clear_haptics(actor)
+                host.emit_ack(actor, act.req_id, ok=True)  # type: ignore[arg-type]
+                need_frame = True
+                continue
+
+            prev_score = self.score
+            if act.action in DIRECTIONS or act.action == "restart":
+                res = self.apply(act.action)
             else:
                 host.emit_ack(actor, act.req_id, ok=False, code="unknown_action")  # type: ignore[arg-type]
                 continue
@@ -302,10 +394,8 @@ class Board2048:
             elif not res.ok and res.code == "no_effect":
                 host.trigger_haptic_pulse(actor, *self._blocked_haptic)
 
-            cur_exposed = self.gj_exposed()
-            if cur_exposed != prev_exposed:
-                host.set_exposed(actor, cur_exposed[0], cur_exposed[1])
-                prev_exposed = cur_exposed
+            if res.ok:
+                self.sync_exposed(host, actor, force_advance_seq=True)
             need_frame = True
 
         if need_frame:
@@ -346,27 +436,31 @@ if __name__ == "__main__":
     game.step_gj(host)
     out1 = host.drain_outbound()
     assert len(out1) == 1 and out1[0].message["type"] == "frame"
-    seq = out1[0].message["seq"]
+    seq1 = out1[0].message["seq"]
 
-    # 2. Agent sends valid move with matching strict_seq -> ack + updated frame
+    # 2. Agent sends valid `left` with matching strict_seq -> ack + frame (seq advances)
     host.submit_network_message(
         "conn_1",
-        {"type": "act", "id": "r_01", "action": "move", "params": {"direction": "left"}, "state_seq": seq},
+        {"type": "act", "id": "r_01", "action": "left", "params": {}, "state_seq": seq1},
     )
     game.step_gj(host)
     out2 = host.drain_outbound()
     assert [r.message["type"] for r in out2] == ["ack", "frame"]
     assert out2[0].message["ok"] is True
+    seq2 = out2[1].message["seq"]
+    assert seq2 > seq1
 
     # 3. Local physical device triggers merge -> UX receives haptic, AX receives clean frame
-    host.submit_local_act("player_1", "move", {"direction": "up"})
+    host.submit_local_act("player_1", "up", {})
     game.step_gj(host)
     out3 = host.drain_outbound()
     assert len(out3) == 1 and out3[0].message["type"] == "frame"
     assert out3[0].message["state"]["moves"] == 2
+    assert out3[0].message["seq"] > seq2
 
     print(
-        f"OK: seq={seq} moves={out3[0].message['state']['moves']} "
+        f"OK: seq={seq1}->{seq2}->{out3[0].message['seq']} "
+        f"moves={out3[0].message['state']['moves']} "
         f"score={out3[0].message['state']['score']} "
         f"ux_haptics={gamepad.haptics}"
     )

@@ -313,6 +313,12 @@ class GameJackInHost:
 
         return slot.current_seq
 
+    def advance_seq(self, actor: str) -> int:
+        """Explicitly advance an actor's `current_seq` on decision-state change (Spec 7.8)."""
+        slot = self._require_slot(actor)
+        slot.current_seq += 1
+        return slot.current_seq
+
     # ── Backend API: Connection / Local Device Lifecycle ──────────────────
 
     def attach_connection(
@@ -1234,6 +1240,9 @@ class GameJackInHost:
         if adef is None or adef.kind != "act":
             return
         if action not in slot.exposed.actions:
+            cb = getattr(slot.local_backend, "on_local_rejected", None) if slot.local_backend is not None else None
+            if callable(cb):
+                cb(actor, action, "not_controllable")
             return
         assert adef.params is not None
         ok, _, _ = validate_params_value(adef.params, params, path="params")
