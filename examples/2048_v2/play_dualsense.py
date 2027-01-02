@@ -60,6 +60,14 @@ TILE_COLORS: dict[int, tuple[tuple[int, int, int], tuple[int, int, int]]] = {
 }
 
 
+_WINDOW_MODES: tuple[str, ...] = ("gui", "watch", "assist")
+_MODE_LABELS: dict[str, str] = {
+    "gui": "本地",
+    "watch": "观战 AI",
+    "assist": "无障碍",
+}
+
+
 class PauseMenu:
     """UX-layer pause/settings menu synced with Host `paused` gate."""
 
@@ -67,7 +75,7 @@ class PauseMenu:
         self.is_open: bool = False
         self.selected: int = 0
         self.quit_requested: bool = False
-        self._item_count: int = 4
+        self._item_count: int = 5
 
     def open(self) -> None:
         self.is_open = True
@@ -76,25 +84,38 @@ class PauseMenu:
     def close(self) -> None:
         self.is_open = False
 
-    def navigate(self, direction: str, dualsense: Any) -> None:
+    def navigate(
+        self,
+        direction: str,
+        dualsense: Any,
+        *,
+        on_cycle_mode: Any = None,
+    ) -> None:
         if direction == "up":
             self.selected = (self.selected - 1) % self._item_count
         elif direction == "down":
             self.selected = (self.selected + 1) % self._item_count
         elif direction in ("left", "right") and self.selected == 2:
             dualsense.toggle_rumble()
+        elif self.selected == 3 and callable(on_cycle_mode):
+            if direction == "left":
+                on_cycle_mode(-1)
+            elif direction == "right":
+                on_cycle_mode(1)
 
-    def labels(self, dualsense: Any) -> list[str]:
+    def labels(self, dualsense: Any, mode: str = "gui") -> list[str]:
         rumble_text = "开" if dualsense.rumble_enabled else "关"
+        mode_text = _MODE_LABELS.get(mode, mode)
         return [
             "继续游戏",
             "重新开始",
             f"震动：{rumble_text}",
+            f"模式：{mode_text}",
             "退出游戏",
         ]
 
-    def focus_payload(self, dualsense: Any) -> dict[str, Any]:
-        labels = self.labels(dualsense)
+    def focus_payload(self, dualsense: Any, mode: str = "gui") -> dict[str, Any]:
+        labels = self.labels(dualsense, mode)
         return {
             "items": labels,
             "selected": self.selected,
@@ -107,6 +128,7 @@ class PauseMenu:
         *,
         on_close: Any = None,
         on_restart: Any = None,
+        on_cycle_mode: Any = None,
     ) -> None:
         if self.selected == 0:
             if callable(on_close):
@@ -122,8 +144,167 @@ class PauseMenu:
         elif self.selected == 2:
             dualsense.toggle_rumble()
         elif self.selected == 3:
+            if callable(on_cycle_mode):
+                on_cycle_mode(1)
+        elif self.selected == 4:
             self.quit_requested = True
             self.close()
+
+
+class _LiveModeManager:
+    """Manages live switching among windowed modes (`gui`, `watch`, `assist`)."""
+
+    def __init__(
+        self,
+        game: Board2048,
+        host: GameJackInHost,
+        dualsense: Any,
+        *,
+        host_addr: str,
+        preferred_port: int,
+        origins: list[str],
+    ) -> None:
+        self.game = game
+        self.host = host
+        self.dualsense = dualsense
+        self.host_addr = host_addr
+        self.preferred_port = preferred_port
+        self.origins = list(origins)
+        self.mode: str = "gui"
+        self.ws_bridge: ThreadedAgentBackend | None = None
+        self.ws_uri: str | None = None
+
+    def _start_ws_bridge(self) -> None:
+        if self.ws_bridge is not None:
+            return
+        try:
+            agent_backend = AgentBackend(
+                self.host,
+                game_name="2048",
+                game_version="0.2.0",
+                bind_host=self.host_addr,
+                port=self.preferred_port,
+                allowed_origins=self.origins,
+            )
+            bridge = ThreadedAgentBackend(agent_backend)
+            bound_port = bridge.start()
+        except OSError:
+            agent_backend = AgentBackend(
+                self.host,
+                game_name="2048",
+                game_version="0.2.0",
+                bind_host=self.host_addr,
+                port=0,
+                allowed_origins=self.origins,
+            )
+            bridge = ThreadedAgentBackend(agent_backend)
+            bound_port = bridge.start()
+        self.ws_bridge = bridge
+        self.ws_uri = f"ws://{self.host_addr}:{bound_port}"
+
+    def apply_mode(self, new_mode: str, *, menu: PauseMenu | None = None) -> str:
+        if new_mode not in _WINDOW_MODES:
+            raise ValueError(f"Unsupported windowed mode: {new_mode!r}")
+
+        self.mode = new_mode
+        self.game.allow_settings = new_mode == "assist"
+
+        if new_mode in ("watch", "assist"):
+            self._start_ws_bridge()
+        elif self.ws_bridge is not None:
+            self.ws_bridge.stop()
+            self.ws_bridge = None
+            self.ws_uri = None
+
+        if menu is not None and menu.is_open:
+            focus = menu.focus_payload(self.dualsense, new_mode) if self.game.allow_settings else None
+            self.game.set_paused(self.host, True, menu_focus=focus)
+        else:
+            self.game.sync_exposed(self.host)
+            self.host.emit_frame("player_1", self.game.gj_state())
+
+        if self.ws_bridge is not None:
+            self.ws_bridge.flush_outbound()
+        else:
+            self.host.drain_outbound()
+        return self.mode
+
+    def cycle_mode(self, delta: int = 1, *, menu: PauseMenu | None = None) -> str:
+        idx = _WINDOW_MODES.index(self.mode)
+        next_mode = _WINDOW_MODES[(idx + delta) % len(_WINDOW_MODES)]
+        return self.apply_mode(next_mode, menu=menu)
+
+    def stop(self) -> None:
+        if self.ws_bridge is not None:
+            self.ws_bridge.stop()
+            self.ws_bridge = None
+            self.ws_uri = None
+
+
+def _make_menu_callbacks(
+    game: Board2048,
+    host: GameJackInHost,
+    dualsense: Any,
+    menu: PauseMenu,
+    *,
+    mode_mgr: _LiveModeManager | None = None,
+    mode: str = "gui",
+    on_mode_changed: Any = None,
+) -> tuple[Any, Any, Any, Any]:
+    def _current_mode() -> str:
+        return mode_mgr.mode if mode_mgr is not None else mode
+
+    def _open_menu() -> None:
+        menu.open()
+        focus = menu.focus_payload(dualsense, _current_mode()) if game.allow_settings else None
+        game.set_paused(host, True, menu_focus=focus)
+
+    def _close_menu() -> None:
+        menu.close()
+        game.set_paused(host, False)
+
+    def _authorized_restart() -> None:
+        menu.close()
+        game.set_paused(host, False)
+        dualsense.trigger_restart()
+
+    def _cycle_mode(delta: int) -> None:
+        if mode_mgr is None:
+            return
+        new_mode = mode_mgr.cycle_mode(delta, menu=menu)
+        if callable(on_mode_changed):
+            on_mode_changed(new_mode)
+
+    def _nav_menu(direction: str) -> None:
+        cycled = False
+
+        def _on_cycle(delta: int) -> None:
+            nonlocal cycled
+            cycled = True
+            _cycle_mode(delta)
+
+        menu.navigate(direction, dualsense, on_cycle_mode=_on_cycle if mode_mgr is not None else None)
+        if not cycled and game.allow_settings and menu.is_open:
+            game.update_menu_focus(host, menu.focus_payload(dualsense, _current_mode()))
+
+    def _confirm_menu() -> None:
+        cycled = False
+
+        def _on_cycle(delta: int) -> None:
+            nonlocal cycled
+            cycled = True
+            _cycle_mode(delta)
+
+        menu.confirm(
+            dualsense,
+            on_close=_close_menu,
+            on_restart=_authorized_restart,
+            on_cycle_mode=_on_cycle if mode_mgr is not None else None,
+        )
+        if not cycled and game.allow_settings and menu.is_open:
+            game.update_menu_focus(host, menu.focus_payload(dualsense, _current_mode()))
+
+    return _open_menu, _nav_menu, _confirm_menu, _close_menu
 
 
 def _dispatch_controller_event(
@@ -133,43 +314,28 @@ def _dispatch_controller_event(
     dualsense: Any,
     menu: PauseMenu,
     is_finished: bool,
+    *,
+    mode_mgr: _LiveModeManager | None = None,
+    allow_gameplay: bool = True,
+    on_mode_changed: Any = None,
 ) -> None:
-    def _open_menu() -> None:
-        menu.open()
-        focus = menu.focus_payload(dualsense) if game.allow_settings else None
-        game.set_paused(host, True, menu_focus=focus)
-
-    def _close_menu() -> None:
-        menu.close()
-        game.set_paused(host, False)
-
-    def _nav_menu(direction: str) -> None:
-        menu.navigate(direction, dualsense)
-        if game.allow_settings and menu.is_open:
-            game.update_menu_focus(host, menu.focus_payload(dualsense))
-
-    def _confirm_menu() -> None:
-        menu.confirm(
-            dualsense,
-            on_close=_close_menu,
-            on_restart=_authorized_restart,
-        )
-        if game.allow_settings and menu.is_open:
-            game.update_menu_focus(host, menu.focus_payload(dualsense))
-
-    def _authorized_restart() -> None:
-        menu.close()
-        game.set_paused(host, False)
-        dualsense.trigger_restart()
-
+    open_menu, nav_menu, confirm_menu, close_menu = _make_menu_callbacks(
+        game,
+        host,
+        dualsense,
+        menu,
+        mode_mgr=mode_mgr,
+        on_mode_changed=on_mode_changed,
+    )
     dualsense.handle_event(
         event,
         menu_open=menu.is_open,
         direct_restart=is_finished,
-        on_open_menu=_open_menu,
-        on_menu_nav=_nav_menu,
-        on_menu_confirm=_confirm_menu,
-        on_menu_close=_close_menu,
+        allow_gameplay=allow_gameplay,
+        on_open_menu=open_menu,
+        on_menu_nav=nav_menu,
+        on_menu_confirm=confirm_menu,
+        on_menu_close=close_menu,
     )
 
 
@@ -202,25 +368,26 @@ def _draw_menu(
     board_rect: Any,
     menu: PauseMenu,
     dualsense: Any,
+    mode: str,
     fonts: dict[str, Any],
 ) -> None:
     overlay = pygame.Surface(board_rect.size, pygame.SRCALPHA)
     overlay.fill((14, 16, 22, 195))
     surface.blit(overlay, board_rect.topleft)
 
-    card_rect = pygame.Rect(0, 0, 296, 344)
+    card_rect = pygame.Rect(0, 0, 296, 356)
     card_rect.center = board_rect.center
     pygame.draw.rect(surface, MENU_BG, card_rect, border_radius=14)
     pygame.draw.rect(surface, MENU_BORDER, card_rect, width=2, border_radius=14)
 
     title_surf = fonts["menu_title"].render("菜单", True, TEXT_LIGHT)
-    surface.blit(title_surf, title_surf.get_rect(center=(card_rect.centerx, card_rect.top + 38)))
+    surface.blit(title_surf, title_surf.get_rect(center=(card_rect.centerx, card_rect.top + 34)))
 
-    labels = menu.labels(dualsense)
+    labels = menu.labels(dualsense, mode)
     item_w = card_rect.width - 48
-    item_h = 46
-    start_y = card_rect.top + 74
-    gap = 12
+    item_h = 40
+    start_y = card_rect.top + 64
+    gap = 10
 
     for idx, label in enumerate(labels):
         irect = pygame.Rect(card_rect.left + 24, start_y + idx * (item_h + gap), item_w, item_h)
@@ -233,7 +400,7 @@ def _draw_menu(
         txt_surf = fonts["menu_item"].render(text, True, TEXT_LIGHT if is_sel else TEXT_MUTED)
         surface.blit(txt_surf, txt_surf.get_rect(center=irect.center))
 
-    hint_surf = fonts["small"].render("十字键选择  |  × 确认", True, TEXT_MUTED)
+    hint_surf = fonts["small"].render("方向键选择  |  × / Enter 确认", True, TEXT_MUTED)
     surface.blit(hint_surf, hint_surf.get_rect(center=(card_rect.centerx, card_rect.bottom - 22)))
 
 
@@ -319,7 +486,7 @@ def _draw_board(
     is_finished = phase in ("game_over", "won")
 
     if menu.is_open and dualsense is not None:
-        _draw_menu(pygame, surface, board_rect, menu, dualsense, fonts)
+        _draw_menu(pygame, surface, board_rect, menu, dualsense, mode, fonts)
     elif is_finished:
         overlay = pygame.Surface(board_rect.size, pygame.SRCALPHA)
         overlay.fill((18, 20, 26, 185))
@@ -332,13 +499,13 @@ def _draw_board(
         surface.blit(sub_surf, sub_surf.get_rect(center=(board_rect.centerx, board_rect.centery + 24)))
 
     if mode == "watch":
-        footer_text = "WATCH 模式：仅观战 AI 操作  |  Esc 退出"
+        footer_text = "WATCH 模式：仅观战 AI  |  × / Tab 菜单切换模式"
     elif is_finished:
         footer_text = "十字键移动  |  × 直接重开"
     elif mode == "assist":
-        footer_text = "ASSIST 模式：十字键移动  |  × 菜单（同步读屏/AI）"
+        footer_text = "ASSIST 模式：十字键移动  |  × / Tab 菜单"
     else:
-        footer_text = "十字键移动  |  × 菜单（重开 / 震动开关）"
+        footer_text = "十字键移动  |  × / Tab 菜单（重开/震动/模式）"
     footer_surf = fonts["small"].render(footer_text, True, TEXT_MUTED)
     surface.blit(footer_surf, footer_surf.get_rect(center=(WINDOW_W // 2, WINDOW_H - 18)))
 
@@ -392,11 +559,6 @@ def _run_windowed(
     import pygame
     from dualsense_backend import DualSenseBackend
 
-    use_dualsense = mode in ("gui", "assist")
-    use_ws = mode in ("watch", "assist")
-    allow_settings = mode == "assist"
-    allowed_backends = "any" if mode == "assist" else ("agent" if mode == "watch" else "local")
-
     pygame.init()
     screen = pygame.display.set_mode((WINDOW_W, WINDOW_H))
     pygame.display.set_caption(f"GameJack v2 — 2048 ({mode})")
@@ -408,40 +570,57 @@ def _run_windowed(
     game = Board2048(
         seed=seed,
         settings=settings,
-        allow_settings=allow_settings,
+        allow_settings=(mode == "assist"),
         haptic_on_merge=False,
         blocked_haptic=(0.6, 0.8, 120),
     )
     host = GameJackInHost()
-    game.attach_gj(host, actor="player_1", allowed_backends=allowed_backends)  # type: ignore[arg-type]
+    game.attach_gj(host, actor="player_1", allowed_backends="any")
 
-    dualsense: DualSenseBackend | None = None
-    if use_dualsense:
-        dualsense = DualSenseBackend(
-            host,
-            actor="player_1",
-            settings=settings,
-            blocked_haptic=(0.6, 0.8, 120),
-        )
-        dualsense.init_controller()
-
-    ws_bridge: ThreadedAgentBackend | None = None
-    ws_uri: str | None = None
-    if use_ws:
-        agent_backend = AgentBackend(
-            host,
-            game_name="2048",
-            game_version="0.2.0",
-            bind_host=host_addr,
-            port=port,
-            allowed_origins=origins,
-        )
-        ws_bridge = ThreadedAgentBackend(agent_backend)
-        bound_port = ws_bridge.start()
-        ws_uri = f"ws://{host_addr}:{bound_port}"
-        print(f"Listening on {ws_uri} (mode={mode})", flush=True)
+    dualsense = DualSenseBackend(
+        host,
+        actor="player_1",
+        settings=settings,
+        blocked_haptic=(0.6, 0.8, 120),
+    )
+    dualsense.init_controller()
 
     menu = PauseMenu()
+    mgr = _LiveModeManager(
+        game,
+        host,
+        dualsense,
+        host_addr=host_addr,
+        preferred_port=port,
+        origins=origins,
+    )
+
+    def _on_mode_changed(new_mode: str) -> None:
+        pygame.display.set_caption(f"GameJack v2 — 2048 ({new_mode})")
+        if mgr.ws_uri is not None:
+            print(f"Listening on {mgr.ws_uri} (mode={new_mode})", flush=True)
+        else:
+            print(f"Switched to mode={new_mode} (WebSocket stopped)", flush=True)
+
+    mgr.apply_mode(mode)
+    _on_mode_changed(mgr.mode)
+
+    open_menu, nav_menu, confirm_menu, close_menu = _make_menu_callbacks(
+        game,
+        host,
+        dualsense,
+        menu,
+        mode_mgr=mgr,
+        on_mode_changed=_on_mode_changed,
+    )
+
+    _KEY_NAV: dict[int, str] = {
+        pygame.K_UP: "up",
+        pygame.K_DOWN: "down",
+        pygame.K_LEFT: "left",
+        pygame.K_RIGHT: "right",
+    }
+
     running = True
     try:
         while running:
@@ -450,14 +629,34 @@ def _run_windowed(
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     running = False
-                elif event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
-                    if menu.is_open:
-                        menu.close()
-                        game.set_paused(host, False)
-                    else:
-                        running = False
-                elif dualsense is not None:
-                    _dispatch_controller_event(event, game, host, dualsense, menu, is_finished)
+                elif event.type == pygame.KEYDOWN:
+                    if event.key == pygame.K_ESCAPE:
+                        if menu.is_open:
+                            close_menu()
+                        else:
+                            running = False
+                    elif event.key == pygame.K_TAB:
+                        if menu.is_open:
+                            close_menu()
+                        else:
+                            open_menu()
+                    elif menu.is_open:
+                        if event.key in _KEY_NAV:
+                            nav_menu(_KEY_NAV[event.key])
+                        elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+                            confirm_menu()
+                else:
+                    _dispatch_controller_event(
+                        event,
+                        game,
+                        host,
+                        dualsense,
+                        menu,
+                        is_finished,
+                        mode_mgr=mgr,
+                        allow_gameplay=(mgr.mode != "watch"),
+                        on_mode_changed=_on_mode_changed,
+                    )
 
             if menu.quit_requested:
                 running = False
@@ -465,10 +664,9 @@ def _run_windowed(
 
             game.step_gj(host, dt_ms=max(1, dt_ms))
             if (game.game_over or game.won) and menu.is_open:
-                menu.close()
-                game.set_paused(host, False)
-            if ws_bridge is not None:
-                ws_bridge.flush_outbound()
+                close_menu()
+            if mgr.ws_bridge is not None:
+                mgr.ws_bridge.flush_outbound()
             else:
                 host.drain_outbound()
 
@@ -478,19 +676,17 @@ def _run_windowed(
                 board_rect,
                 game.gj_state(),
                 game.phase,
-                mode,
+                mgr.mode,
                 dualsense,
-                ws_uri,
+                mgr.ws_uri,
                 menu,
                 fonts,
                 pygame.time.get_ticks(),
             )
             pygame.display.flip()
     finally:
-        if ws_bridge is not None:
-            ws_bridge.stop()
-        if dualsense is not None:
-            dualsense.close()
+        mgr.stop()
+        dualsense.close()
         pygame.quit()
     return 0
 
@@ -633,6 +829,11 @@ def _run_self_test() -> int:
         _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_DPAD_UP),
         game, host, dualsense, menu, game.phase in ("game_over", "won"),
     )
+    assert menu.selected == 4
+    _dispatch_controller_event(
+        _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_DPAD_UP),
+        game, host, dualsense, menu, game.phase in ("game_over", "won"),
+    )
     assert menu.selected == 3
     _dispatch_controller_event(
         _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_DPAD_UP),
@@ -684,7 +885,7 @@ def _run_self_test() -> int:
     game.step_gj(host)
     assert not menu.is_open and not game.game_over
 
-    # 8. Menu quit sets quit_requested
+    # 8. Menu quit (index 4) sets quit_requested
     _dispatch_controller_event(
         _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_A),
         game, host, dualsense, menu, game.phase in ("game_over", "won"),
@@ -693,40 +894,143 @@ def _run_self_test() -> int:
         _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_DPAD_UP),
         game, host, dualsense, menu, game.phase in ("game_over", "won"),
     )
+    assert menu.selected == 4
     _dispatch_controller_event(
         _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_A),
         game, host, dualsense, menu, game.phase in ("game_over", "won"),
     )
     assert menu.quit_requested is True and not menu.is_open
 
-    # 9. Verify assist mode emits menu focus ONLY when paused + render watch/assist views
-    assist_settings = GameSettings()
-    assist_game = Board2048(seed=2048, settings=assist_settings, allow_settings=True)
-    assist_host = GameJackInHost()
-    assist_pad = DualSenseBackend(assist_host, actor="player_1", settings=assist_settings)
-    assist_pad._controller = mock_ctrl
-    assist_menu = PauseMenu()
-    assist_game.attach_gj(assist_host, allowed_backends="any")
-    assert "menu" not in assist_game.gj_state() and "settings" in assist_game.gj_state()
-    assist_menu.open()
-    assist_game.set_paused(assist_host, True, menu_focus=assist_menu.focus_payload(assist_pad))
-    assert assist_game.gj_state()["menu"]["selected"] == 0
-    _draw_board(pygame, surface, board_rect, assist_game.gj_state(), assist_game.phase, "assist", assist_pad, "ws://127.0.0.1:8765", assist_menu, fonts, pygame.time.get_ticks())
-    _draw_board(pygame, surface, board_rect, game.gj_state(), "playing", "watch", None, "ws://127.0.0.1:8765", PauseMenu(), fonts, pygame.time.get_ticks())
+    # 9. Verify live mode switching gui -> watch -> assist -> gui
+    live_settings = GameSettings()
+    live_game = Board2048(seed=2048, settings=live_settings, allow_settings=False)
+    live_host = GameJackInHost()
+    live_pad = DualSenseBackend(live_host, actor="player_1", settings=live_settings)
+    live_pad._controller = mock_ctrl
+    live_menu = PauseMenu()
+    live_game.attach_gj(live_host, allowed_backends="any")
+    live_host.bind_local_device("player_1", live_pad)
+    live_game.step_gj(live_host)
 
-    # 10. ThreadedAgentBackend smoke start/stop on ephemeral port
-    bridge = ThreadedAgentBackend(AgentBackend(assist_host, game_name="2048", port=0))
-    bound = bridge.start()
-    assert bound > 0
-    bridge.flush_outbound()
-    bridge.stop()
+    mgr = _LiveModeManager(
+        live_game,
+        live_host,
+        live_pad,
+        host_addr="127.0.0.1",
+        preferred_port=0,
+        origins=[],
+    )
+    try:
+        # gui: no WS server, allow_settings=False
+        mgr.apply_mode("gui", menu=live_menu)
+        assert mgr.mode == "gui" and mgr.ws_bridge is None and live_game.allow_settings is False
+        assert "settings" not in live_game.gj_state() and "menu" not in live_game.gj_state()
+
+        # Open menu -> navigate to index 3 -> confirm cycles gui -> watch
+        _dispatch_controller_event(
+            _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_A),
+            live_game, live_host, live_pad, live_menu, False,
+            mode_mgr=mgr, allow_gameplay=True,
+        )
+        for _ in range(3):
+            _dispatch_controller_event(
+                _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_DPAD_DOWN),
+                live_game, live_host, live_pad, live_menu, False,
+                mode_mgr=mgr, allow_gameplay=True,
+            )
+        assert live_menu.selected == 3
+        _dispatch_controller_event(
+            _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_A),
+            live_game, live_host, live_pad, live_menu, False,
+            mode_mgr=mgr, allow_gameplay=True,
+        )
+        assert mgr.mode == "watch" and mgr.ws_bridge is not None
+        watch_port = mgr.ws_bridge.bound_port
+        assert watch_port > 0 and live_game.allow_settings is False
+        assert "menu" not in live_game.gj_state()
+        _draw_board(pygame, surface, board_rect, live_game.gj_state(), "playing", mgr.mode, live_pad, mgr.ws_uri, live_menu, fonts, pygame.time.get_ticks())
+
+        # Close menu in watch mode: D-pad does NOT move board, while × still opens menu
+        live_game.board = [
+            [2, 2, 0, 0],
+            [0, 0, 0, 0],
+            [0, 0, 0, 0],
+            [0, 0, 0, 0],
+        ]
+        _dispatch_controller_event(
+            _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_B),
+            live_game, live_host, live_pad, live_menu, False,
+            mode_mgr=mgr, allow_gameplay=False,
+        )
+        assert not live_menu.is_open
+        watch_moves = live_game.moves
+        _dispatch_controller_event(
+            _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_DPAD_LEFT),
+            live_game, live_host, live_pad, live_menu, False,
+            mode_mgr=mgr, allow_gameplay=False,
+        )
+        live_game.step_gj(live_host)
+        assert live_game.moves == watch_moves
+
+        # Even on game_over in watch mode, × opens menu instead of direct_restart
+        _dispatch_controller_event(
+            _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_A),
+            live_game, live_host, live_pad, live_menu, True,
+            mode_mgr=mgr, allow_gameplay=False,
+        )
+        assert live_menu.is_open
+
+        # Navigate to index 3 -> confirm cycles watch -> assist (same bound_port, no drop)
+        for _ in range(3):
+            _dispatch_controller_event(
+                _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_DPAD_DOWN),
+                live_game, live_host, live_pad, live_menu, False,
+                mode_mgr=mgr, allow_gameplay=False,
+            )
+        _dispatch_controller_event(
+            _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_A),
+            live_game, live_host, live_pad, live_menu, False,
+            mode_mgr=mgr, allow_gameplay=False,
+        )
+        assert mgr.mode == "assist" and mgr.ws_bridge is not None
+        assert mgr.ws_bridge.bound_port == watch_port
+        assert live_game.allow_settings is True
+        assist_state = live_game.gj_state()
+        assert "settings" in assist_state and assist_state["menu"]["selected"] == 3
+        assert "无障碍" in assist_state["menu"]["current"]
+        _draw_board(pygame, surface, board_rect, assist_state, live_game.phase, mgr.mode, live_pad, mgr.ws_uri, live_menu, fonts, pygame.time.get_ticks())
+
+        # Confirm again cycles assist -> gui (WS stops, allow_settings=False, moves work again)
+        _dispatch_controller_event(
+            _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_A),
+            live_game, live_host, live_pad, live_menu, False,
+            mode_mgr=mgr, allow_gameplay=True,
+        )
+        assert mgr.mode == "gui" and mgr.ws_bridge is None and mgr.ws_uri is None
+        assert live_game.allow_settings is False
+        assert "settings" not in live_game.gj_state() and "menu" not in live_game.gj_state()
+
+        _dispatch_controller_event(
+            _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_B),
+            live_game, live_host, live_pad, live_menu, False,
+            mode_mgr=mgr, allow_gameplay=True,
+        )
+        _dispatch_controller_event(
+            _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_DPAD_LEFT),
+            live_game, live_host, live_pad, live_menu, False,
+            mode_mgr=mgr, allow_gameplay=True,
+        )
+        live_game.step_gj(live_host)
+        assert live_game.moves == watch_moves + 1
+    finally:
+        mgr.stop()
 
     dualsense.close()
     pygame.quit()
     print(
-        "SELF-TEST PASSED: modes=gui/headless/watch/assist, ax_gate=ok, paused_gate=ok, "
-        "assist_menu_focus=ok, seq_advance=ok, rumble_toggle=ok, "
-        "blocked_gate_rumble=(0.6, 0.8, 120), menu_quit=ok, threaded_ws=ok"
+        "SELF-TEST PASSED: modes=gui/headless/watch/assist, live_switch=ok, "
+        "ax_gate=ok, paused_gate=ok, assist_menu_focus=ok, seq_advance=ok, "
+        "rumble_toggle=ok, blocked_gate_rumble=(0.6, 0.8, 120), menu_quit=ok, threaded_ws=ok"
     )
     return 0
 

@@ -102,6 +102,7 @@ class DualSenseBackend:
         *,
         menu_open: bool = False,
         direct_restart: bool = False,
+        allow_gameplay: bool = True,
         on_open_menu: Callable[[], None] | None = None,
         on_menu_nav: Callable[[str], None] | None = None,
         on_menu_confirm: Callable[[], None] | None = None,
@@ -141,9 +142,10 @@ class DualSenseBackend:
                 return
 
             if button in _DPAD_DIRS:
-                self._host.submit_local_act(self._actor, _DPAD_DIRS[button], {})
+                if allow_gameplay:
+                    self._host.submit_local_act(self._actor, _DPAD_DIRS[button], {})
             elif button == pygame.CONTROLLER_BUTTON_A:
-                if direct_restart:
+                if allow_gameplay and direct_restart:
                     self.trigger_restart()
                 elif on_open_menu is not None:
                     on_open_menu()
