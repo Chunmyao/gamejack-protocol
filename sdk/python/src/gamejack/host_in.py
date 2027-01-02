@@ -886,11 +886,32 @@ class GameJackInHost:
                     slot.active_goals.pop(inflight.goal_id, None)
             elif inflight is not None and inflight.kind == "goal.cancel":
                 if ok and code != "noop" and inflight.goal_id is not None:
-                    goal = (
-                        slot.active_goals.get(inflight.goal_id)
-                        or slot.finished_goals.get(inflight.goal_id)
-                        or slot.pending_goals.get(inflight.goal_id)
-                    )
+                    goal = slot.active_goals.get(inflight.goal_id) or slot.finished_goals.get(inflight.goal_id)
+                    if goal is None:
+                        pending_goal = slot.pending_goals.pop(inflight.goal_id, None)
+                        if pending_goal is not None:
+                            now_cancel = self._clock_ms()
+                            cancel_reason = (
+                                payload.get("reason")
+                                if payload and isinstance(payload.get("reason"), str) and payload["reason"]
+                                else None
+                            )
+                            pending_goal.status = "cancelled"
+                            pending_goal.reason = cancel_reason
+                            pending_goal.finished_at_ms = now_cancel
+                            slot.finished_goals[pending_goal.goal_id] = pending_goal
+                            slot.finished_goals.move_to_end(pending_goal.goal_id)
+                            self._evict_finished_goals(slot, now_cancel)
+                            cancel_ev: dict[str, Any] = {
+                                "type": "goal_event",
+                                "actor": actor,
+                                "goal_id": pending_goal.goal_id,
+                                "status": "cancelled",
+                            }
+                            if cancel_reason is not None:
+                                cancel_ev["reason"] = cancel_reason
+                            self._emit(conn_id, cancel_ev)
+                            goal = pending_goal
                     if goal is not None:
                         ack["goal_id"] = goal.goal_id
                         ack["goal_status"] = goal.status
@@ -943,7 +964,7 @@ class GameJackInHost:
             raise ValueError(f"Terminal goal status must be one of {sorted(TERMINAL_GOAL_STATUSES)}")
         with self._lock:
             slot = self._require_slot(actor)
-            goal = slot.active_goals.pop(goal_id, None)
+            goal = slot.active_goals.pop(goal_id, None) or slot.pending_goals.pop(goal_id, None)
             if goal is None:
                 return
             now = self._clock_ms()

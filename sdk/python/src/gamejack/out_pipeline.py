@@ -154,6 +154,10 @@ class OutPipeline:
         self._omniscient_events: list[OutboundRecord] = []
         # Keyed by (actor, action, code) so reconnect updates conn_id & latest recovery fields
         self._warn_windows: OrderedDict[tuple[str, str, str], _WarnWindow] = OrderedDict()
+        # Isolated unauthorized warns keyed by (conn_id, actor, action, code) so spoofed keys cannot evict player warns
+        self._max_unauth_warn_windows = max_warn_windows
+        self._unauth_warn_windows: OrderedDict[tuple[str | None, str, str, str], _WarnWindow] = OrderedDict()
+        self._unauth_flushed_warns: list[OutboundRecord] = []
 
     def _bucket(self, actor: str | None) -> _ActorOutBucket:
         bucket = self._buckets.get(actor)
@@ -167,11 +171,13 @@ class OutPipeline:
         bucket = self._buckets.get(actor)
         if bucket is not None:
             for rec in bucket.non_frames:
+                if rec.message.get("code") == "actor_unauthorized":
+                    continue
                 rec.conn_id = conn_id
             if bucket.pending_frame is not None:
                 bucket.pending_frame.conn_id = conn_id
         for key, win in self._warn_windows.items():
-            if key[0] == actor and key[2] != "actor_unauthorized":
+            if key[0] == actor:
                 win.conn_id = conn_id
 
     def enqueue_ack(self, conn_id: str | None, msg: dict[str, Any]) -> None:
@@ -302,12 +308,40 @@ class OutPipeline:
         Always refreshes `conn_id` and `extra` so flushed recovery payloads reflect the latest state
         and reconnect target. Bounded by `max_warn_windows` to prevent memory exhaustion DoS.
         """
+        if code == "actor_unauthorized":
+            ukey = (conn_id, actor, action, code)
+            uwin = self._unauth_warn_windows.get(ukey)
+            if uwin is not None:
+                if now_ms >= uwin.start_ms + self._warn_window_ms:
+                    self._flush_unauth_warn_key(ukey, uwin)
+                    self._unauth_warn_windows.pop(ukey, None)
+                    self._unauth_warn_windows[ukey] = _WarnWindow(
+                        conn_id=conn_id,
+                        start_ms=now_ms,
+                        count=1,
+                        extra=copy.deepcopy(extra) if extra else None,
+                    )
+                else:
+                    uwin.count += 1
+                    if extra is not None:
+                        uwin.extra = copy.deepcopy(extra)
+                    self._unauth_warn_windows.move_to_end(ukey)
+            else:
+                if len(self._unauth_warn_windows) >= self._max_unauth_warn_windows:
+                    oldest_ukey, oldest_uwin = self._unauth_warn_windows.popitem(last=False)
+                    self._flush_unauth_warn_key(oldest_ukey, oldest_uwin)
+                self._unauth_warn_windows[ukey] = _WarnWindow(
+                    conn_id=conn_id,
+                    start_ms=now_ms,
+                    count=1,
+                    extra=copy.deepcopy(extra) if extra else None,
+                )
+            return
+
         key = (actor, action, code)
         win = self._warn_windows.get(key)
         if win is not None:
-            if now_ms >= win.start_ms + self._warn_window_ms or (
-                code == "actor_unauthorized" and win.conn_id != conn_id
-            ):
+            if now_ms >= win.start_ms + self._warn_window_ms:
                 self._flush_warn_key(key, win)
                 self._warn_windows.pop(key, None)
                 self._warn_windows[key] = _WarnWindow(
@@ -350,6 +384,23 @@ class OutPipeline:
             warn_msg.update(win.extra)
         self._bucket(actor).non_frames.append(OutboundRecord(conn_id=win.conn_id, message=warn_msg))
 
+    def _flush_unauth_warn_key(
+        self,
+        key: tuple[str | None, str, str, str],
+        win: _WarnWindow,
+    ) -> None:
+        conn_id, actor, action, code = key
+        warn_msg: dict[str, Any] = {
+            "type": "warn",
+            "actor": actor,
+            "action": action,
+            "code": code,
+            "count": win.count,
+        }
+        if win.extra:
+            warn_msg.update(win.extra)
+        self._unauth_flushed_warns.append(OutboundRecord(conn_id=conn_id, message=warn_msg))
+
     def flush(self, now_ms: int, *, force_warns: bool = False) -> list[OutboundRecord]:
         """Flush expired warns (or all if force_warns), then emit non-frames and latest frames."""
         expired_keys = [
@@ -360,6 +411,15 @@ class OutPipeline:
         for key in expired_keys:
             win = self._warn_windows.pop(key)
             self._flush_warn_key(key, win)
+
+        expired_unauth_keys = [
+            key
+            for key, win in self._unauth_warn_windows.items()
+            if force_warns or now_ms >= win.start_ms + self._warn_window_ms
+        ]
+        for key in expired_unauth_keys:
+            win = self._unauth_warn_windows.pop(key)
+            self._flush_unauth_warn_key(key, win)
 
         flushed: list[OutboundRecord] = []
         for actor, bucket in self._buckets.items():
@@ -391,5 +451,9 @@ class OutPipeline:
         if self._omniscient_events:
             flushed.extend(self._omniscient_events)
             self._omniscient_events.clear()
+
+        if self._unauth_flushed_warns:
+            flushed.extend(self._unauth_flushed_warns)
+            self._unauth_flushed_warns.clear()
 
         return flushed
