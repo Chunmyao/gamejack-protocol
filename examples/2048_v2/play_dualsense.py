@@ -68,7 +68,8 @@ class PauseMenu:
     def __init__(self) -> None:
         self.is_open: bool = False
         self.selected: int = 0
-        self._item_count: int = 3
+        self.quit_requested: bool = False
+        self._item_count: int = 4
 
     def open(self) -> None:
         self.is_open = True
@@ -92,6 +93,7 @@ class PauseMenu:
             "继续游戏",
             "重新开始",
             f"震动：{rumble_text}",
+            "退出游戏",
         ]
 
     def confirm(self, dualsense: DualSenseBackend) -> None:
@@ -102,6 +104,9 @@ class PauseMenu:
             self.close()
         elif self.selected == 2:
             dualsense.toggle_rumble()
+        elif self.selected == 3:
+            self.quit_requested = True
+            self.close()
 
 
 def _load_font(size: int, bold: bool = False) -> pygame.font.Font:
@@ -122,7 +127,7 @@ def _draw_menu(
     overlay.fill((14, 16, 22, 195))
     surface.blit(overlay, BOARD_RECT.topleft)
 
-    card_rect = pygame.Rect(0, 0, 296, 286)
+    card_rect = pygame.Rect(0, 0, 296, 344)
     card_rect.center = BOARD_RECT.center
     pygame.draw.rect(surface, MENU_BG, card_rect, border_radius=14)
     pygame.draw.rect(surface, MENU_BORDER, card_rect, width=2, border_radius=14)
@@ -414,7 +419,14 @@ def _run_self_test() -> int:
         menu,
         game.game_over or game.won,
     )
-    assert menu.selected == 2  # wrapped from 0 -> 2
+    assert menu.selected == 3  # wrapped from 0 -> 3 (退出游戏)
+    _dispatch_controller_event(
+        _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_DPAD_UP),
+        dualsense,
+        menu,
+        game.game_over or game.won,
+    )
+    assert menu.selected == 2  # 3 -> 2 (震动)
     _dispatch_controller_event(
         _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_A),
         dualsense,
@@ -489,6 +501,28 @@ def _run_self_test() -> int:
     game.step_gj(host)
     assert not menu.is_open and not game.game_over and game.score == 0 and game.moves == 0
 
+    # 7. Open menu -> wrap UP to 退出游戏 (index 3) -> confirm sets quit_requested and closes menu
+    _dispatch_controller_event(
+        _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_A),
+        dualsense,
+        menu,
+        game.game_over or game.won,
+    )
+    _dispatch_controller_event(
+        _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_DPAD_UP),
+        dualsense,
+        menu,
+        game.game_over or game.won,
+    )
+    assert menu.selected == 3
+    _dispatch_controller_event(
+        _Event(pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLER_BUTTON_A),
+        dualsense,
+        menu,
+        game.game_over or game.won,
+    )
+    assert menu.quit_requested is True and not menu.is_open
+
     # Render normal frame
     _draw_board(surface, game.gj_state(), dualsense, menu, fonts, pygame.time.get_ticks())
     dualsense.close()
@@ -496,7 +530,7 @@ def _run_self_test() -> int:
     print(
         "SELF-TEST PASSED: menu_open=ok, dpad_nav=ok, rumble_toggle=ok, "
         "blocked=rumble(0.6, 0.8, 120), merge=silent, menu_restart=ok, "
-        "gameover_direct_restart=ok, render=ok"
+        "gameover_direct_restart=ok, menu_quit=ok, render=ok"
     )
     return 0
 
@@ -541,6 +575,10 @@ def main() -> int:
                         running = False
                 else:
                     _dispatch_controller_event(event, dualsense, menu, is_finished)
+
+            if menu.quit_requested:
+                running = False
+                break
 
             game.step_gj(host, dt_ms=max(1, dt_ms))
             if (game.game_over or game.won) and menu.is_open:
