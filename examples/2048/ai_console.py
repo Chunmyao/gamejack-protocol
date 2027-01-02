@@ -1260,7 +1260,14 @@ def _run_self_test() -> int:
         host = GameJackInHost()
         game.attach_gj(host, actor="player_1", allowed_backends="any")
         bridge = ThreadedAgentBackend(
-            AgentBackend(host, game_name="2048", game_version="0.2.0", bind_host="127.0.0.1", port=0)
+            AgentBackend(
+                host,
+                game_name="2048",
+                game_version="0.2.0",
+                bind_host="127.0.0.1",
+                port=0,
+                allow_spectators=True,
+            )
         )
         bridge.start()
         stop_ev = threading.Event()

@@ -230,6 +230,11 @@ class GameJackInHost:
         allow_handoff: bool = False,
         omniscient_release_policy: ReleasePolicy = "live",
         omniscient_delay_ms: int = 0,
+        max_inbox_size: int = 4096,
+        max_actor_events: int = 4096,
+        max_in_flight_per_actor: int = 256,
+        max_active_goals_per_actor: int = 256,
+        max_id_length: int = 128,
     ) -> None:
         if not isinstance(max_thought_length, int) or isinstance(max_thought_length, bool) or max_thought_length <= 0:
             raise ValueError("max_thought_length must be a positive integer")
@@ -237,6 +242,11 @@ class GameJackInHost:
             ("max_thoughts_buffer", max_thoughts_buffer),
             ("max_omniscient_queue", max_omniscient_queue),
             ("max_post_match_thoughts", max_post_match_thoughts),
+            ("max_inbox_size", max_inbox_size),
+            ("max_actor_events", max_actor_events),
+            ("max_in_flight_per_actor", max_in_flight_per_actor),
+            ("max_active_goals_per_actor", max_active_goals_per_actor),
+            ("max_id_length", max_id_length),
         ):
             if not isinstance(val, int) or isinstance(val, bool) or val <= 0:
                 raise ValueError(f"{label} must be a positive integer")
@@ -259,14 +269,22 @@ class GameJackInHost:
         self._allow_handoff = bool(allow_handoff)
         self._omniscient_release_policy: ReleasePolicy = omniscient_release_policy
         self._omniscient_delay_ms: int = omniscient_delay_ms if omniscient_release_policy == "delayed" else 0
+        self._max_inbox_size = max_inbox_size
+        self._max_in_flight_per_actor = max_in_flight_per_actor
+        self._max_active_goals_per_actor = max_active_goals_per_actor
+        self._max_id_length = max_id_length
 
         self._action_defs: dict[str, ActionDef] = {}
         self._slots: dict[str, _ActorSlot] = {}
         self._conn_actors: dict[str, list[str]] = {}
         self._inbox: deque[tuple[str, tuple[Any, ...]]] = deque()
-        self._actor_events: list[ActorEvent] = []
+        self._actor_events: deque[ActorEvent] = deque(maxlen=max_actor_events)
         self._thoughts: deque[ThoughtMessage] = deque(maxlen=max_thoughts_buffer)
-        self._out = OutPipeline(warn_window_ms=warn_window_ms, max_warn_windows=max_warn_windows)
+        self._out = OutPipeline(
+            warn_window_ms=warn_window_ms,
+            max_warn_windows=max_warn_windows,
+            max_omniscient_events=max_omniscient_queue + 16,
+        )
         self._spectator_conns: set[str] = set()
         self._spectator_seq: int = 0
         self._last_spectator_frame: dict[str, Any] | None = None
@@ -278,6 +296,7 @@ class GameJackInHost:
         self._omniscient_thought_queue: deque[tuple[int, dict[str, Any]]] = deque(maxlen=max_omniscient_queue)
         self._post_match_omniscient_frame: dict[str, Any] | None = None
         self._post_match_thoughts: deque[dict[str, Any]] = deque(maxlen=max_post_match_thoughts)
+        self._dropped_omniscient_frames: int = 0
         self._dropped_omniscient_thoughts: int = 0
         self._dropped_post_match_thoughts: int = 0
         self._lock = threading.RLock()
@@ -404,11 +423,11 @@ class GameJackInHost:
                     for name, old_def in prev_defs.items()
                     if name not in parsed
                     or parsed[name].destructive
+                    or parsed[name].kind != old_def.kind
                     or (
                         old_def.kind == "signal"
                         and (
-                            parsed[name].kind != "signal"
-                            or parsed[name].mode != old_def.mode
+                            parsed[name].mode != old_def.mode
                             or parsed[name].value_type != old_def.value_type
                         )
                     )
@@ -556,16 +575,24 @@ class GameJackInHost:
                 new_defs.update(parsed_upserts)
                 removed_names = set(unique_removes) - set(parsed_upserts.keys())
 
-            # Zero signals whose definition changed incompatibly
-            redefined_signals = {
+            # Avoid emitting a no-op actions_updated or advancing seq when effective defs did not change
+            if not replace and new_defs == prev_defs:
+                return slot.current_seq
+
+            # Strip any action whose kind/mode/value_type changed incompatibly (including replace=True)
+            redefined_incompatible = {
                 name
                 for name, new_def in parsed_upserts.items()
                 if name in prev_defs
-                and prev_defs[name].kind == "signal"
                 and (
-                    new_def.kind != "signal"
-                    or new_def.mode != prev_defs[name].mode
-                    or new_def.value_type != prev_defs[name].value_type
+                    new_def.kind != prev_defs[name].kind
+                    or (
+                        prev_defs[name].kind == "signal"
+                        and (
+                            new_def.mode != prev_defs[name].mode
+                            or new_def.value_type != prev_defs[name].value_type
+                        )
+                    )
                 )
             }
             # Enforce destructive gate on upserted actions currently in exposed.actions (K2)
@@ -581,11 +608,11 @@ class GameJackInHost:
 
             slot.action_defs_override = new_defs
 
-            for act_name in removed_names | redefined_signals | demoted_destructive:
+            for act_name in removed_names | redefined_incompatible | demoted_destructive:
                 old_def = prev_defs.get(act_name)
                 if old_def is not None and old_def.kind == "signal" and old_def.mode == "state":
                     self._zero_signal(slot, act_name, suppress_release_edge=True)
-                if act_name in removed_names | redefined_signals:
+                if act_name in removed_names | redefined_incompatible:
                     slot.prev_bool_signals.pop(act_name, None)
                     slot.cur_bool_signals.pop(act_name, None)
 
@@ -594,7 +621,7 @@ class GameJackInHost:
                     slot.prev_bool_signals.setdefault(name, False)
                     slot.cur_bool_signals.setdefault(name, False)
 
-            strip_from_exposed = removed_names | demoted_destructive
+            strip_from_exposed = removed_names | redefined_incompatible | demoted_destructive
             if strip_from_exposed:
                 filtered = tuple(a for a in slot.exposed.actions if a not in strip_from_exposed)
                 if filtered != slot.exposed.actions:
@@ -687,8 +714,10 @@ class GameJackInHost:
     # ── Backend API: Input Submission (Unified FIFO) ──────────────────────
 
     def submit_network_message(self, conn_id: str, msg: dict[str, Any]) -> None:
-        """Enqueue a raw network input message from Agent Backend."""
+        """Enqueue a raw network input message from Agent Backend (bounded by `max_inbox_size`)."""
         with self._lock:
+            if len(self._inbox) >= self._max_inbox_size:
+                return
             self._inbox.append(("net_msg", (conn_id, copy.deepcopy(msg))))
 
     def submit_local_act(
@@ -855,6 +884,38 @@ class GameJackInHost:
 
         with self._lock:
             slot = self._require_slot(actor)
+            inflight = slot.in_flight.get(req_id)
+
+            # Pre-validate K4 wire schema invariants BEFORE mutating goal/in_flight state
+            effective_code = (code or "action_failed") if not ok else code
+            merged_payload = payload or {}
+            if (not ok or effective_code == "noop") and "goal_status" in merged_payload:
+                raise ValueError("ack.goal_status MUST NOT be present when ok=False or code='noop' (Spec 8.2)")
+            if (
+                inflight is not None
+                and inflight.kind == "goal.cancel"
+                and ok
+                and effective_code == "noop"
+                and inflight.goal_id is not None
+                and (inflight.goal_id in slot.active_goals or inflight.goal_id in slot.pending_goals)
+            ):
+                raise ValueError("Cannot emit code='noop' for an existing pending or active goal")
+            if effective_code == "seq_stale":
+                cseq = merged_payload.get("current_seq")
+                if not isinstance(cseq, int) or isinstance(cseq, bool) or cseq < 0:
+                    raise ValueError("ack with code='seq_stale' requires non-negative integer 'current_seq'")
+            elif effective_code == "not_controllable":
+                if (
+                    not isinstance(merged_payload.get("exposed_name"), str)
+                    or not merged_payload["exposed_name"]
+                    or not isinstance(merged_payload.get("actions"), list)
+                ):
+                    raise ValueError("ack with code='not_controllable' requires 'exposed_name' and 'actions'")
+            elif effective_code == "invalid_params":
+                pp = merged_payload.get("param_path")
+                if not isinstance(pp, str) or not pp:
+                    raise ValueError("ack with code='invalid_params' requires non-empty string 'param_path'")
+
             inflight = slot.in_flight.pop(req_id, None)
             # Route ack to active connection if actor reconnected before emit_ack
             conn_id = (
@@ -870,9 +931,9 @@ class GameJackInHost:
                 "ok": bool(ok),
             }
             if not ok:
-                ack["code"] = code or "action_failed"
-            elif code is not None:
-                ack["code"] = code
+                ack["code"] = effective_code
+            elif effective_code is not None:
+                ack["code"] = effective_code
 
             if inflight is not None and inflight.kind == "goal.start":
                 if ok and inflight.goal_id is not None:
@@ -893,15 +954,15 @@ class GameJackInHost:
                     slot.pending_goals.pop(inflight.goal_id, None)
                     slot.active_goals.pop(inflight.goal_id, None)
             elif inflight is not None and inflight.kind == "goal.cancel":
-                if ok and code != "noop" and inflight.goal_id is not None:
+                if ok and effective_code != "noop" and inflight.goal_id is not None:
                     goal = slot.active_goals.get(inflight.goal_id) or slot.finished_goals.get(inflight.goal_id)
                     if goal is None:
                         pending_goal = slot.pending_goals.pop(inflight.goal_id, None)
                         if pending_goal is not None:
                             now_cancel = self._clock_ms()
                             cancel_reason = (
-                                payload.get("reason")
-                                if payload and isinstance(payload.get("reason"), str) and payload["reason"]
+                                merged_payload.get("reason")
+                                if isinstance(merged_payload.get("reason"), str) and merged_payload["reason"]
                                 else None
                             )
                             pending_goal.status = "cancelled"
@@ -926,30 +987,10 @@ class GameJackInHost:
                         if goal.reason is not None:
                             ack["reason"] = goal.reason
 
-            if payload:
-                for k, v in payload.items():
+            if merged_payload:
+                for k, v in merged_payload.items():
                     if k not in ack:
                         ack[k] = v
-
-            # K4: enforce wire schema invariants on game-supplied ack payloads
-            if (not ok or ack.get("code") == "noop") and "goal_status" in ack:
-                raise ValueError("ack.goal_status MUST NOT be present when ok=False or code='noop' (Spec 8.2)")
-            ack_code = ack.get("code")
-            if ack_code == "seq_stale":
-                cseq = ack.get("current_seq")
-                if not isinstance(cseq, int) or isinstance(cseq, bool) or cseq < 0:
-                    raise ValueError("ack with code='seq_stale' requires non-negative integer 'current_seq'")
-            elif ack_code == "not_controllable":
-                if (
-                    not isinstance(ack.get("exposed_name"), str)
-                    or not ack["exposed_name"]
-                    or not isinstance(ack.get("actions"), list)
-                ):
-                    raise ValueError("ack with code='not_controllable' requires 'exposed_name' and 'actions'")
-            elif ack_code == "invalid_params":
-                pp = ack.get("param_path")
-                if not isinstance(pp, str) or not pp:
-                    raise ValueError("ack with code='invalid_params' requires non-empty string 'param_path'")
 
             # Spec 7.5 & 7.7: executed requests (including business failures) are cached in dedup,
             # except `noop` which MUST NOT be cached.
@@ -1160,7 +1201,10 @@ class GameJackInHost:
                     self._out.enqueue_omniscient_frame(cid, copy.deepcopy(frame))
             elif self._omniscient_release_policy == "delayed":
                 release_at = self._clock_ms() + self._omniscient_delay_ms
-                self._omniscient_frame_queue.append((release_at, frame))
+                fq = self._omniscient_frame_queue
+                if fq.maxlen is not None and len(fq) >= fq.maxlen:
+                    self._dropped_omniscient_frames += 1
+                fq.append((release_at, frame))
             else:  # post_match
                 if self._omniscient_unlocked:
                     self._last_released_omniscient_frame = frame
@@ -1200,13 +1244,16 @@ class GameJackInHost:
                         self._out.enqueue_thought_event(cid, copy.deepcopy(ev))
 
     def relock_omniscient(self) -> None:
-        """Re-arm `post_match` lock between matches so subsequent games do not leak live."""
+        """Re-arm `post_match` lock between matches and purge cached/queued omniscient state."""
         with self._lock:
             if self._omniscient_release_policy == "post_match":
                 self._omniscient_unlocked = False
+                self._last_released_omniscient_frame = None
                 self._post_match_omniscient_frame = None
                 self._post_match_thoughts.clear()
+                self._dropped_omniscient_frames = 0
                 self._dropped_post_match_thoughts = 0
+                self._out.clear_omniscient_pending()
 
     def _enqueue_omniscient_thought(self, thought: ThoughtMessage, now: int) -> None:
         ev = thought.to_wire()
@@ -1230,6 +1277,19 @@ class GameJackInHost:
 
     def _flush_omniscient_delay_queue(self, now: int) -> None:
         # Flush matured frames before thoughts so thoughts cannot evict or overtake frames.
+        if self._omniscient_frame_queue and self._omniscient_frame_queue[0][0] <= now and self._dropped_omniscient_frames > 0:
+            dropped_frames = self._dropped_omniscient_frames
+            self._dropped_omniscient_frames = 0
+            for cid in list(self._omniscient_conns):
+                self._out.enqueue_thought_event(
+                    cid,
+                    {
+                        "type": "thought_event",
+                        "actor": "$system",
+                        "text": f"[buffer_overflow] {dropped_frames} delayed omniscient frame(s) dropped before release",
+                        "emitted_ms": now,
+                    },
+                )
         while self._omniscient_frame_queue and self._omniscient_frame_queue[0][0] <= now:
             _, msg = self._omniscient_frame_queue.popleft()
             self._last_released_omniscient_frame = msg
@@ -1281,14 +1341,16 @@ class GameJackInHost:
             ):
                 raise ValueError("handoff.auth must contain non-empty string 'scheme' and 'credential'")
         if expires_ms is not None and (
-            not isinstance(expires_ms, int) or isinstance(expires_ms, bool) or expires_ms <= 0
+            not isinstance(expires_ms, int) or isinstance(expires_ms, bool) or expires_ms <= 0 or expires_ms > 86_400_000
         ):
-            raise ValueError("handoff.expires_ms must be a positive integer")
+            raise ValueError("handoff.expires_ms must be a positive integer <= 86400000")
         if reason is not None:
             validate_exposed_name(reason)
 
         with self._lock:
             slot = self._require_slot(actor)
+            if slot.retired or slot.network_conn_id is None:
+                raise RuntimeError(f"Cannot emit handoff for disconnected or retired actor {actor!r}")
             msg: dict[str, Any] = {
                 "type": "handoff",
                 "actor": actor,
@@ -1300,7 +1362,8 @@ class GameJackInHost:
                 msg["expires_ms"] = expires_ms
             if reason is not None:
                 msg["reason"] = reason
-            self._out.enqueue_non_frame(slot.network_conn_id, msg, actor=actor)
+            expires_at_ms = (self._clock_ms() + expires_ms) if expires_ms is not None else None
+            self._out.enqueue_non_frame(slot.network_conn_id, msg, actor=actor, expires_at_ms=expires_at_ms)
 
     # ── GJ API: Haptic bypass (UX only; silently ignored for AX) ──────────
 
@@ -1394,6 +1457,7 @@ class GameJackInHost:
             if slot is not None and slot.network_conn_id == conn_id:
                 slot.network_conn_id = None
                 self._zero_all_signals(slot)
+                self._out.drop_actor_handoffs(actor)
                 self._actor_events.append(ActorEvent(type="disconnected", actor=actor, reason=reason))
 
     def _apply_detach_actor(self, conn_id: str, actor: str, reason: str) -> None:
@@ -1401,6 +1465,7 @@ class GameJackInHost:
         if slot is not None and slot.network_conn_id == conn_id:
             slot.network_conn_id = None
             self._zero_all_signals(slot)
+            self._out.drop_actor_handoffs(actor)
             self._actor_events.append(ActorEvent(type="disconnected", actor=actor, reason=reason))
         conn_list = self._conn_actors.get(conn_id)
         if conn_list and actor in conn_list:
@@ -1413,6 +1478,7 @@ class GameJackInHost:
         slot.network_conn_id = None
         slot.retired = True
         self._zero_all_signals(slot)
+        self._out.drop_actor_handoffs(actor)
         conn_list = self._conn_actors.get(conn_id)
         if conn_list and actor in conn_list:
             conn_list.remove(actor)
@@ -1426,6 +1492,7 @@ class GameJackInHost:
         slot.network_conn_id = None
         slot.retired = True
         self._zero_all_signals(slot)
+        self._out.drop_actor_handoffs(actor)
         slot.pending_goals.clear()
         now = self._clock_ms()
         for gid in list(slot.active_goals.keys()):
@@ -1578,7 +1645,7 @@ class GameJackInHost:
     def _handle_net_act(self, conn_id: str, msg: dict[str, Any], now: int) -> None:
         req_id = msg.get("id")
         slot, actor_name, actor_err = self._resolve_actor(conn_id, msg)
-        if not isinstance(req_id, str) or not req_id or actor_name is None:
+        if not isinstance(req_id, str) or not req_id or len(req_id) > self._max_id_length or actor_name is None:
             self._emit_error(conn_id, actor_err or "malformed")
             return
         if actor_err is not None or slot is None:
@@ -1592,6 +1659,15 @@ class GameJackInHost:
             self._emit(conn_id, copy.deepcopy(cached))
             return
         if req_id in slot.in_flight:
+            return
+        if len(slot.in_flight) >= self._max_in_flight_per_actor:
+            self._emit_reject_ack(
+                conn_id,
+                actor_name,
+                req_id,
+                "malformed",
+                {"message": "too many in-flight requests"},
+            )
             return
 
         action = msg.get("action")
@@ -1772,7 +1848,7 @@ class GameJackInHost:
     def _handle_net_goal_start(self, conn_id: str, msg: dict[str, Any], now: int) -> None:
         req_id = msg.get("id")
         slot, actor_name, actor_err = self._resolve_actor(conn_id, msg)
-        if not isinstance(req_id, str) or not req_id or actor_name is None:
+        if not isinstance(req_id, str) or not req_id or len(req_id) > self._max_id_length or actor_name is None:
             self._emit_error(conn_id, actor_err or "malformed")
             return
         if actor_err is not None or slot is None:
@@ -1780,7 +1856,7 @@ class GameJackInHost:
             return
 
         goal_id = msg.get("goal_id")
-        if not isinstance(goal_id, str) or not goal_id:
+        if not isinstance(goal_id, str) or not goal_id or len(goal_id) > self._max_id_length:
             self._emit_reject_ack(conn_id, actor_name, req_id, "malformed")
             return
 
@@ -1834,6 +1910,24 @@ class GameJackInHost:
             self._emit(conn_id, copy.deepcopy(cached))
             return
         if req_id in slot.in_flight:
+            return
+        if len(slot.in_flight) >= self._max_in_flight_per_actor:
+            self._emit_reject_ack(
+                conn_id,
+                actor_name,
+                req_id,
+                "malformed",
+                {"message": "too many in-flight requests"},
+            )
+            return
+        if (len(slot.pending_goals) + len(slot.active_goals)) >= self._max_active_goals_per_actor:
+            self._emit_reject_ack(
+                conn_id,
+                actor_name,
+                req_id,
+                "malformed",
+                {"message": "too many active or pending goals"},
+            )
             return
 
         action = msg.get("action")
@@ -1911,7 +2005,7 @@ class GameJackInHost:
         # Spec 7.5: goal.cancel is EXEMPT from exposed gate and strict_seq
         req_id = msg.get("id")
         slot, actor_name, actor_err = self._resolve_actor(conn_id, msg)
-        if not isinstance(req_id, str) or not req_id or actor_name is None:
+        if not isinstance(req_id, str) or not req_id or len(req_id) > self._max_id_length or actor_name is None:
             self._emit_error(conn_id, actor_err or "malformed")
             return
         if actor_err is not None or slot is None:
@@ -1924,9 +2018,18 @@ class GameJackInHost:
             return
         if req_id in slot.in_flight:
             return
+        if len(slot.in_flight) >= self._max_in_flight_per_actor:
+            self._emit_reject_ack(
+                conn_id,
+                actor_name,
+                req_id,
+                "malformed",
+                {"message": "too many in-flight requests"},
+            )
+            return
 
         goal_id = msg.get("goal_id")
-        if not isinstance(goal_id, str) or not goal_id:
+        if not isinstance(goal_id, str) or not goal_id or len(goal_id) > self._max_id_length:
             self._emit_reject_ack(conn_id, actor_name, req_id, "malformed")
             return
 
@@ -2025,27 +2128,27 @@ class GameJackInHost:
             return
 
         ref_id = msg.get("ref_id")
-        if ref_id is not None and (not isinstance(ref_id, str) or not ref_id):
+        if ref_id is not None and (not isinstance(ref_id, str) or not ref_id or len(ref_id) > self._max_id_length):
             self._record_warn(
                 conn_id,
                 actor_name,
                 "$thought",
                 "invalid_params",
                 now,
-                {"param_path": "ref_id", "message": "ref_id must be a non-empty string"},
+                {"param_path": "ref_id", "message": f"ref_id must be a non-empty string <= {self._max_id_length} chars"},
             )
             return
 
         raw_seq = msg.get("seq")
         if raw_seq is not None:
-            if not isinstance(raw_seq, int) or isinstance(raw_seq, bool) or raw_seq < 0:
+            if not isinstance(raw_seq, int) or isinstance(raw_seq, bool) or raw_seq < 0 or raw_seq > 10**18:
                 self._record_warn(
                     conn_id,
                     actor_name,
                     "$thought",
                     "invalid_params",
                     now,
-                    {"param_path": "seq", "message": "seq must be a non-negative integer"},
+                    {"param_path": "seq", "message": "seq must be a non-negative integer <= 10^18"},
                 )
                 return
             effective_seq = raw_seq

@@ -134,8 +134,12 @@ async def probe_protocol_version(uri: str, *, timeout: float = 3.0) -> str:
         await ws.send(json.dumps({"type": "join", "v": "999"}))
         raw = await asyncio.wait_for(ws.recv(), timeout=timeout)
         reply = json.loads(raw)
-        if isinstance(reply, dict) and reply.get("type") == "error" and reply.get("code") == "version_mismatch":
+        if not isinstance(reply, dict):
+            raise ValueError(f"Unexpected non-object probe reply: {reply!r}")
+        if reply.get("type") == "error" and reply.get("code") == "version_mismatch":
             return PROTOCOL_VERSION
+        if reply.get("type") == "error" and reply.get("code") == "malformed":
+            raise ValueError(f"Server rejected version probe as malformed: {reply!r}")
         return "1.0"
 
 

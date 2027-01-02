@@ -35,12 +35,16 @@ class OutboundRecord:
 
     conn_id: str | None
     message: dict[str, Any]
+    expires_at_ms: int | None = None
 
 
 def validate_exposed_name(name: str) -> None:
     """Validate that an exposed局面 name is lowercase snake_case (Spec 8.1)."""
     if not isinstance(name, str) or not _SNAKE_CASE_RE.match(name):
         raise ValueError(f"exposed.name must be lowercase snake_case, got {name!r}")
+
+
+_MAX_STATE_DEPTH = 64
 
 
 def _scan_state_value(
@@ -50,11 +54,14 @@ def _scan_state_value(
     forbidden_keys: frozenset[str],
     forbidden_prefixes: tuple[str, ...],
     label: str,
+    depth: int = 0,
 ) -> None:
+    if depth > _MAX_STATE_DEPTH:
+        raise ValueError(f"Maximum state nesting depth ({_MAX_STATE_DEPTH}) exceeded at {path}")
     if isinstance(value, dict):
         for k, v in value.items():
             if not isinstance(k, str):
-                continue
+                raise ValueError(f"Non-string key {k!r} in {label} at {path}")
             if k in forbidden_keys or k.startswith(forbidden_prefixes):
                 raise ValueError(f"Forbidden key {k!r} in {label} at {path}.{k}")
             _scan_state_value(
@@ -63,6 +70,7 @@ def _scan_state_value(
                 forbidden_keys=forbidden_keys,
                 forbidden_prefixes=forbidden_prefixes,
                 label=label,
+                depth=depth + 1,
             )
     elif isinstance(value, (list, tuple)):
         for idx, item in enumerate(value):
@@ -72,6 +80,7 @@ def _scan_state_value(
                 forbidden_keys=forbidden_keys,
                 forbidden_prefixes=forbidden_prefixes,
                 label=label,
+                depth=depth + 1,
             )
 
 
@@ -84,7 +93,7 @@ def validate_player_state(state: dict[str, Any]) -> None:
         raise ValueError("frame.state must be an object")
     for k, v in state.items():
         if not isinstance(k, str):
-            continue
+            raise ValueError(f"Non-string key {k!r} in player state at state")
         if k == "untrusted":
             continue
         if k in FORBIDDEN_STATE_KEYS or k.startswith(FORBIDDEN_STATE_PREFIXES):
@@ -95,6 +104,7 @@ def validate_player_state(state: dict[str, Any]) -> None:
             forbidden_keys=FORBIDDEN_STATE_KEYS,
             forbidden_prefixes=FORBIDDEN_STATE_PREFIXES,
             label="player state",
+            depth=1,
         )
 
 
@@ -107,7 +117,7 @@ def validate_omniscient_state(state: dict[str, Any]) -> None:
         raise ValueError("frame.state must be an object")
     for k, v in state.items():
         if not isinstance(k, str):
-            continue
+            raise ValueError(f"Non-string key {k!r} in omniscient state at state")
         if k == "untrusted":
             continue
         if k in OMNISCIENT_FORBIDDEN_STATE_KEYS or k.startswith(OMNISCIENT_FORBIDDEN_STATE_PREFIXES):
@@ -118,6 +128,7 @@ def validate_omniscient_state(state: dict[str, Any]) -> None:
             forbidden_keys=OMNISCIENT_FORBIDDEN_STATE_KEYS,
             forbidden_prefixes=OMNISCIENT_FORBIDDEN_STATE_PREFIXES,
             label="omniscient state",
+            depth=1,
         )
 
 
@@ -138,11 +149,19 @@ class _WarnWindow:
 class OutPipeline:
     """Per-actor outbound queue enforcing Spec 8.4 warn aggregation & 8.6 ordering."""
 
-    def __init__(self, warn_window_ms: int = 1000, *, max_warn_windows: int = 256) -> None:
+    def __init__(
+        self,
+        warn_window_ms: int = 1000,
+        *,
+        max_warn_windows: int = 256,
+        max_omniscient_events: int = 4096,
+    ) -> None:
         if not isinstance(warn_window_ms, int) or isinstance(warn_window_ms, bool) or warn_window_ms <= 0:
             raise ValueError("warn_window_ms must be a positive integer")
         if not isinstance(max_warn_windows, int) or isinstance(max_warn_windows, bool) or max_warn_windows <= 0:
             raise ValueError("max_warn_windows must be a positive integer")
+        if not isinstance(max_omniscient_events, int) or isinstance(max_omniscient_events, bool) or max_omniscient_events <= 0:
+            raise ValueError("max_omniscient_events must be a positive integer")
         self._warn_window_ms = warn_window_ms
         self._max_warn_windows = max_warn_windows
         self._buckets: OrderedDict[str | None, _ActorOutBucket] = OrderedDict()
@@ -151,7 +170,7 @@ class OutPipeline:
         self._last_spectator_seq: int = 0
         self._omniscient_pending: OrderedDict[str | None, OutboundRecord] = OrderedDict()
         self._last_omniscient_seq: int = 0
-        self._omniscient_events: list[OutboundRecord] = []
+        self._omniscient_events: deque[OutboundRecord] = deque(maxlen=max_omniscient_events)
         # Keyed by (actor, action, code) so reconnect updates conn_id & latest recovery fields
         self._warn_windows: OrderedDict[tuple[str, str, str], _WarnWindow] = OrderedDict()
         # Isolated unauthorized warns keyed by (conn_id, actor, action, code) so spoofed keys cannot evict player warns
@@ -167,18 +186,38 @@ class OutPipeline:
         return bucket
 
     def rebind_actor_conn(self, actor: str, conn_id: str) -> None:
-        """Retarget any buffered outbound records and warn windows for `actor` after reconnect takeover."""
+        """Retarget buffered outbound records for `actor` after reconnect takeover.
+
+        Never retargets `actor_unauthorized` records or one-shot `handoff` tickets (drops stale handoffs).
+        """
         bucket = self._buckets.get(actor)
         if bucket is not None:
+            kept: list[OutboundRecord] = []
             for rec in bucket.non_frames:
+                if rec.message.get("type") == "handoff":
+                    continue
                 if rec.message.get("code") == "actor_unauthorized":
+                    kept.append(rec)
                     continue
                 rec.conn_id = conn_id
+                kept.append(rec)
+            bucket.non_frames = kept
             if bucket.pending_frame is not None:
                 bucket.pending_frame.conn_id = conn_id
         for key, win in self._warn_windows.items():
             if key[0] == actor:
                 win.conn_id = conn_id
+
+    def drop_actor_handoffs(self, actor: str) -> None:
+        """Remove any unsent `handoff` tickets queued for `actor` (e.g., on disconnect/leave/kick)."""
+        bucket = self._buckets.get(actor)
+        if bucket is not None and bucket.non_frames:
+            bucket.non_frames = [r for r in bucket.non_frames if r.message.get("type") != "handoff"]
+
+    def clear_omniscient_pending(self) -> None:
+        """Clear unsent omniscient spectator frames and thought events (used on `relock_omniscient`)."""
+        self._omniscient_pending.clear()
+        self._omniscient_events.clear()
 
     def enqueue_ack(self, conn_id: str | None, msg: dict[str, Any]) -> None:
         """Enqueue an `ack` and drop any unsent older frame for that actor (Spec 8.6)."""
@@ -212,11 +251,15 @@ class OutPipeline:
         conn_id: str | None,
         msg: dict[str, Any],
         actor: str | None = None,
+        *,
+        expires_at_ms: int | None = None,
     ) -> None:
         """Enqueue a non-frame control message (e.g., `handoff`) without dropping pending frames."""
         target_actor = actor if actor is not None else (msg.get("actor") if isinstance(msg.get("actor"), str) else None)
         bucket = self._bucket(target_actor)
-        bucket.non_frames.append(OutboundRecord(conn_id=conn_id, message=copy.deepcopy(msg)))
+        bucket.non_frames.append(
+            OutboundRecord(conn_id=conn_id, message=copy.deepcopy(msg), expires_at_ms=expires_at_ms)
+        )
 
     def enqueue_thought_event(self, conn_id: str | None, msg: dict[str, Any]) -> None:
         """Enqueue an omniscient spectator `thought_event` (never coalesced or dropped)."""
@@ -424,7 +467,10 @@ class OutPipeline:
         flushed: list[OutboundRecord] = []
         for actor, bucket in self._buckets.items():
             if bucket.non_frames:
-                flushed.extend(bucket.non_frames)
+                for rec in bucket.non_frames:
+                    if rec.expires_at_ms is not None and now_ms >= rec.expires_at_ms:
+                        continue
+                    flushed.append(rec)
             if bucket.pending_frame is not None:
                 if isinstance(actor, str):
                     self._last_sent_seq[actor] = int(bucket.pending_frame.message["seq"])

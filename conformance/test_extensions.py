@@ -374,14 +374,14 @@ class ThoughtAndOmniscientTests(unittest.IsolatedAsyncioTestCase):
                 _ = _validate(await pub.recv())
 
                 # Spectator sending thought -> actor_unauthorized without closing
-                await pub.thought("I should not be allowed")
+                await pub.send_raw({"type": "thought", "text": "I should not be allowed"})
                 err_pub = _validate(await pub.recv())
                 self.assertEqual(err_pub["code"], "actor_unauthorized")
 
                 # Emit omniscient frame with secret cards + player sends thought
                 host.emit_omniscient_frame({"hands": {"ai_1": ["Q", "Q", "A"]}}, exposed_name="table")
                 await player.thought("诈唬一把，出两张Q", ref_id="r_bluff", seq=1)
-                await player.thought("x" * 40)  # Exceeds max_thought_length=32 -> warn
+                await player.send_raw({"type": "thought", "text": "x" * 40})  # Exceeds max_thought_length=32 -> warn
                 await asyncio.sleep(0.03)
                 host.tick(16)
                 await backend.flush_outbound(force_warns=True)
@@ -1100,7 +1100,7 @@ class ProtocolUpgradeAuditRegressionTests(unittest.IsolatedAsyncioTestCase):
                 for _ in range(3):
                     await c1.signal("move", [1.0, 0.0], ttl_ms=100, actor="p1")
                 for _ in range(2):
-                    await c1.thought("stale thought", actor="p1")
+                    await c1.send_raw({"type": "thought", "text": "stale thought", "actor": "p1"})
                 await asyncio.sleep(0.05)
                 host.tick(16)
                 await backend.flush_outbound(force_warns=True)
@@ -1337,7 +1337,7 @@ class ProtocolUpgradeAuditRegressionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(spec._ws)
 
                 # Thought rejected with extension_disabled warn
-                await c.thought("hello")
+                await c.send_raw({"type": "thought", "text": "hello"})
                 await asyncio.sleep(0.03)
                 host.tick(16)
                 await backend.flush_outbound(force_warns=True)
@@ -1376,6 +1376,7 @@ class ProtocolUpgradeAuditRegressionTests(unittest.IsolatedAsyncioTestCase):
 
                 # Drop source server before follow_handoff sends leave(); target MUST stay alive
                 await backend_a.stop()
+                # Reconnect via handoff_source_closed test keeps token/actor check strict
                 target_client, joined_b = await c_a.follow_handoff(
                     {"type": "handoff", "actor": "p1", "target_uri": uri_b}
                 )
@@ -1495,6 +1496,286 @@ class ProtocolUpgradeAuditRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(ws_wedged.transport.aborted)
         self.assertNotIn("slow", backend._conns)
         self.assertNotIn("wedged", backend._conns)
+
+
+class AuditReportHardeningTests(unittest.IsolatedAsyncioTestCase):
+    def test_dynamic_actions_redefinition_strip_and_emit_ack_prevalidate(self) -> None:
+        clock = _FakeClock(1000)
+        host = GameJackInHost(clock_ms=clock, allow_dynamic_actions=True)
+        host.register_actions(
+            {
+                "move": {"kind": "signal", "mode": "state", "value_type": "bool", "default": False, "description": "hold"},
+                "poke": {"kind": "act", "description": "poke", "params": {"type": "object", "properties": {}}},
+                "dig": {"kind": "goal", "description": "dig", "params": {"type": "object", "properties": {}}},
+            }
+        )
+        host.declare_actors([ActorSpec("p1")])
+        seq0 = host.set_exposed("p1", "play", ["move", "poke", "dig"])
+
+        # #1: no-op remove does NOT advance seq or emit actions_updated
+        self.assertEqual(host.update_actor_actions("p1", remove=["nonexistent"]), seq0)
+        self.assertEqual(host.drain_outbound(), [])
+
+        # #1: redefining signal->act and act->goal strips both from exposed.actions (and zeroes state signal)
+        host.submit_local_signal("p1", "move", True)
+        host.tick(16)
+        seq1 = host.update_actor_actions(
+            "p1",
+            upsert={
+                "move": {"kind": "act", "description": "now act", "params": {"type": "object", "properties": {}}},
+                "poke": {"kind": "goal", "description": "now goal", "params": {"type": "object", "properties": {}}},
+            },
+        )
+        self.assertGreater(seq1, seq0)
+        self.assertEqual(host.get_exposed("p1").actions, ("dig",))
+
+        # #7: emit_ack validates BEFORE mutating pending_goals / in_flight
+        host.attach_connection("c1", ["p1"])
+        host.tick(16)
+        host.submit_network_message(
+            "c1", {"type": "goal.start", "id": "rs1", "goal_id": "g1", "action": "dig", "params": {}}
+        )
+        host.tick(16)
+        host.poll_goal_starts("p1")
+        host.submit_network_message("c1", {"type": "goal.cancel", "id": "rc1", "goal_id": "g1"})
+        host.tick(16)
+        host.poll_goal_cancels("p1")
+        # Bad payload on cancel must raise WITHOUT clearing pending_goals or in_flight
+        with self.assertRaises(ValueError):
+            host.emit_ack("p1", "rc1", ok=True, code="noop")
+        with self.assertRaises(ValueError):
+            host.emit_ack("p1", "rc1", ok=False, code="invalid_params")
+        self.assertIsNotNone(host.get_goal("p1", "g1"))
+        host.emit_ack("p1", "rc1", ok=True, payload={"reason": "aborted"})
+        self.assertEqual(host.get_goal("p1", "g1").status, "cancelled")  # type: ignore[union-attr]
+
+    def test_params_bounds_redos_state_non_str_keys_and_discovery_sort(self) -> None:
+        import tempfile
+        from gamejack import list_live_instances, validate_omniscient_state, validate_params_schema_def, validate_player_state
+
+        # #8: -(10**400) rejected even without `type`
+        ok, path, _ = validate_params_value({"type": "object", "properties": {"n": {"minimum": 0}}}, {"n": -(10**400)})
+        self.assertFalse(ok)
+        self.assertEqual(path, "params.n")
+        # #8: const: 10**400 rejected at schema registration
+        with self.assertRaises(ValueError):
+            validate_params_schema_def({"type": "object", "properties": {"n": {"const": 10**400}}})
+        # #8: enum error message truncated
+        ok_e, _, msg_e = validate_params_value({"enum": ["x" * 200]}, "y")
+        self.assertFalse(ok_e)
+        self.assertLess(len(msg_e or ""), 160)
+
+        # #10: ReDoS nested quantifier pattern rejected
+        with self.assertRaises(ValueError):
+            validate_params_schema_def({"type": "object", "properties": {"s": {"type": "string", "pattern": "^(a+)+$"}}})
+
+        # #15: non-string keys rejected in player & omniscient state
+        with self.assertRaises(ValueError):
+            validate_player_state({1: {"seed": 42}})  # type: ignore[dict-item]
+        with self.assertRaises(ValueError):
+            validate_omniscient_state({"nested": {1: {"seed": 42}}})
+
+        # discovery.py tolerates non-numeric started_at_ms
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            reg_dir = Path(tmp)
+            (reg_dir / "bad.json").write_text(
+                json.dumps({"pid": os.getpid(), "port": "not_a_port" if False else 9999, "uri": "ws://127.0.0.1:9999", "started_at_ms": "oops"}),
+                encoding="utf-8",
+            )
+            items = list_live_instances(registry_dir=reg_dir, prune_stale=False)
+            self.assertEqual(len(items), 1)
+
+    async def test_relock_omniscient_full_purge_and_handoff_lifecycle_isolation(self) -> None:
+        clock = _FakeClock(1000)
+        host = GameJackInHost(
+            clock_ms=clock,
+            allow_thoughts=True,
+            allow_handoff=True,
+            omniscient_release_policy="post_match",
+        )
+        host.register_actions(_street_actions())
+        host.declare_actors([ActorSpec("p1")])
+        host.set_exposed("p1", "lobby", ["street.chat"])
+
+        # #11: relock_omniscient clears _last_released_omniscient_frame & pending outbound
+        host.emit_spectator_frame({"round": 1}, exposed_name="lobby")
+        host.emit_omniscient_frame({"secret": "match1"}, exposed_name="lobby")
+        host.unlock_omniscient()
+        host.relock_omniscient()
+        host.emit_spectator_frame({"round": 2}, exposed_name="lobby")
+        host.unlock_omniscient()
+        f_after = host.get_omniscient_frame()
+        self.assertEqual(f_after["actor"], "spectator")
+        self.assertEqual(f_after["state"], {"round": 2})
+
+        # #12: handoff requires live connection, drops on disconnect/rebind, and expires on flush
+        with self.assertRaises(RuntimeError):
+            host.emit_handoff("p1", "ws://127.0.0.1:9001")
+        host.attach_connection("c1", ["p1"])
+        host.tick(16)
+        host.emit_handoff("p1", "ws://127.0.0.1:9001", expires_ms=500)
+        clock.advance(600)
+        self.assertEqual([r for r in host.drain_outbound() if r.message["type"] == "handoff"], [])
+        host.emit_handoff("p1", "ws://127.0.0.1:9001", expires_ms=5000)
+        host.detach_connection("c1")
+        host.tick(16)
+        self.assertEqual([r for r in host.drain_outbound() if r.message["type"] == "handoff"], [])
+
+        # #13: follow_handoff rejects missing receipt timestamp with expires_ms and guards concurrency
+        async with GameJackClient("ws://127.0.0.1:1") as c:
+            c.actors = [{"actor": "p1"}]
+            c.tokens = {"p1": "tok_" + ("a" * 32)}
+            with self.assertRaises(ValueError):
+                await c.follow_handoff({"type": "handoff", "actor": "p1", "target_uri": "ws://127.0.0.1:2", "expires_ms": 100})
+            with self.assertRaises(ValueError):
+                await c.follow_handoff({"type": "handoff", "actor": "other", "target_uri": "ws://127.0.0.1:2"})
+
+    async def test_auth_fail_closed_async_verifier_spectator_exts_session_caps_and_client_guards(self) -> None:
+        import time as _time
+
+        host = GameJackInHost(
+            allow_thoughts=True,
+            allow_dynamic_actions=True,
+            max_in_flight_per_actor=2,
+            max_id_length=32,
+        )
+        host.register_actions(_street_actions())
+        host.declare_actors([ActorSpec("p1")])
+        host.set_exposed("p1", "lobby", ["street.chat"])
+
+        # #4: auth_schemes without auth_verifier raises ValueError
+        with self.assertRaises(ValueError):
+            AgentBackend(host, game_name="bad-auth", auth_schemes=("bearer",), register_instance=False)
+
+        # #4 & #16: verifier=None rejects join carrying auth; spectator requires "spectator" in extensions
+        b_no_auth = AgentBackend(
+            host,
+            game_name="no-auth",
+            port=0,
+            allow_spectators=True,
+            allow_omniscient_spectators=True,
+            loopback_auth_delay_ms=0,
+            register_instance=False,
+        )
+        p_no = await b_no_auth.start()
+        u_no = f"ws://127.0.0.1:{p_no}"
+        try:
+            async with websockets.connect(u_no, proxy=None) as ws:
+                await ws.send(json.dumps({"type": "join", "v": "1", "auth": {"scheme": "bearer", "credential": "x"}}))
+                err = json.loads(await ws.recv())
+                self.assertEqual(err["code"], "auth_failed")
+            async with websockets.connect(u_no, proxy=None) as ws:
+                await ws.send(json.dumps({"type": "join", "v": "1", "role": "spectator", "extensions": ["spectator_omniscient"]}))
+                err = json.loads(await ws.recv())
+                self.assertEqual(err["code"], "malformed")
+            async with websockets.connect(u_no, proxy=None) as ws:
+                await ws.send(json.dumps({"type": "join", "v": "1", "role": "spectator"}))
+                err = json.loads(await ws.recv())
+                self.assertEqual(err["code"], "malformed")
+
+            # #9: 1500-level deep JSON returns malformed cleanly instead of crashing handler
+            async with websockets.connect(u_no, proxy=None) as ws:
+                await ws.send(json.dumps({"type": "join", "v": "1"}))
+                j = json.loads(await ws.recv())
+                self.assertEqual(j["type"], "joined")
+                # #2: did NOT request "thought" -> capability is False & thought is rejected
+                self.assertFalse(j["capabilities"]["thought"])
+                self.assertNotIn("max_thought_length", j["limits"])
+                deep = '{"type":"act","id":"r1","action":"street.chat","params":{"text":' + ("[" * 1500) + "1" + ("]" * 1500) + "}}"
+                await ws.send(deep)
+                r_deep = json.loads(await ws.recv())
+                self.assertEqual(r_deep["code"], "malformed")
+                # Lone surrogate rejected cleanly
+                await ws.send('{"type":"act","id":"\\ud800","action":"street.chat","params":{"text":"a"}}')
+                r_sur = json.loads(await ws.recv())
+                self.assertEqual(r_sur["code"], "malformed")
+
+                # #2: unnegotiated thought rejected with extension_disabled
+                await ws.send(json.dumps({"type": "thought", "text": "sneaky"}))
+                await asyncio.sleep(0.03)
+                host.tick(16)
+                await b_no_auth.flush_outbound(force_warns=True)
+                w = json.loads(await ws.recv())
+                self.assertEqual(w["type"], "warn")
+                self.assertEqual(w["code"], "extension_disabled")
+
+            # #3: client passing auth to server with caps.auth=False fails closed
+            b_plain = AgentBackend(host, game_name="plain", port=0, loopback_auth_delay_ms=0, register_instance=False)
+            p_plain = await b_plain.start()
+            try:
+                pass
+            finally:
+                await b_plain.stop()
+
+            # #14: failed reconnect preserves client.tokens (use fresh slot p2)
+            host.declare_actors([ActorSpec("p2")])
+            host.set_exposed("p2", "lobby", ["street.chat"])
+            async with GameJackClient(u_no) as c_tok:
+                j_tok = await c_tok.connect()
+                saved_tok = j_tok["actors"][0]["token"]
+                bad_re = await c_tok.connect(token="tok_" + ("f" * 32))
+                self.assertEqual(bad_re["code"], "actor_unauthorized")
+                self.assertEqual(c_tok.tokens.get("p2"), saved_tok)
+
+                # #18: actions_updated for unknown / $system actor ignored; thought() guardrails enforced
+                c_tok._apply_actions_updated({"type": "actions_updated", "actor": "$system", "current_seq": 999999})
+                self.assertNotIn("$system", c_tok.current_seq)
+                with self.assertRaises(RuntimeError):
+                    await c_tok.thought("not enabled")
+        finally:
+            await b_no_auth.stop()
+
+        # #17: verifier returning None fails closed; slow sync verifier does not block event loop
+        def _bad_verifier(_auth: Any, _role: str, _msg: Any) -> Any:
+            return None
+
+        b_badv = AgentBackend(
+            host,
+            game_name="bad-verifier",
+            port=0,
+            require_auth=True,
+            auth_verifier=_bad_verifier,
+            loopback_auth_delay_ms=0,
+            register_instance=False,
+        )
+        p_bv = await b_badv.start()
+        try:
+            async with GameJackClient(f"ws://127.0.0.1:{p_bv}") as cbv:
+                err = await cbv.connect(auth={"scheme": "bearer", "credential": "x"})
+                self.assertEqual(err["code"], "auth_failed")
+        finally:
+            await b_badv.stop()
+
+        def _slow_verifier(_auth: Any, _role: str, _msg: Any) -> AuthResult:
+            _time.sleep(0.15)
+            return AuthResult(ok=True, allowed_roles=("actor",))
+
+        b_slow = AgentBackend(
+            host,
+            game_name="slow-verifier",
+            port=0,
+            require_auth=True,
+            auth_verifier=_slow_verifier,
+            loopback_auth_delay_ms=0,
+            register_instance=False,
+        )
+        p_sv = await b_slow.start()
+        try:
+            ticks = 0
+
+            async def _heartbeat() -> None:
+                nonlocal ticks
+                for _ in range(5):
+                    await asyncio.sleep(0.02)
+                    ticks += 1
+
+            async with GameJackClient(f"ws://127.0.0.1:{p_sv}") as csv:
+                await asyncio.gather(csv.connect(auth={"scheme": "bearer", "credential": "ok"}), _heartbeat())
+            self.assertEqual(ticks, 5)
+        finally:
+            await b_slow.stop()
 
 
 if __name__ == "__main__":

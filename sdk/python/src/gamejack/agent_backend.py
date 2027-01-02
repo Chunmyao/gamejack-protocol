@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import inspect
 import json
 import secrets
 import threading
@@ -37,6 +38,7 @@ from .out_pipeline import OutboundRecord
 from .types import AuthResult
 
 PROTOCOL_VERSION = "1"
+MAX_JSON_DEPTH = 64
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1"})
 _FORWARDED_TYPES = frozenset({"act", "signal", "goal.start", "goal.cancel", "sync", "thought"})
 _AUTH_RATE_WINDOW_MS = 60_000
@@ -52,9 +54,41 @@ def _reject_json_constant(token: str) -> Any:
     raise ValueError(f"Non-finite JSON constant not allowed: {token}")
 
 
-def loads_strict(raw: str | bytes) -> Any:
-    """Parse JSON strictly, rejecting NaN / Infinity / -Infinity constants."""
-    return json.loads(raw, parse_constant=_reject_json_constant)
+def _validate_decoded_json(obj: Any, *, max_depth: int = MAX_JSON_DEPTH) -> None:
+    """Iteratively verify nesting depth and reject lone UTF-16 surrogates."""
+    stack: list[tuple[Any, int]] = [(obj, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        if isinstance(cur, str):
+            try:
+                cur.encode("utf-8")
+            except UnicodeEncodeError as exc:
+                raise ValueError("Lone UTF-16 surrogate not allowed") from exc
+        elif isinstance(cur, dict):
+            if depth >= max_depth:
+                raise ValueError(f"JSON nesting depth exceeds maximum ({max_depth})")
+            for k, v in cur.items():
+                if isinstance(k, str):
+                    try:
+                        k.encode("utf-8")
+                    except UnicodeEncodeError as exc:
+                        raise ValueError("Lone UTF-16 surrogate not allowed") from exc
+                stack.append((v, depth + 1))
+        elif isinstance(cur, list):
+            if depth >= max_depth:
+                raise ValueError(f"JSON nesting depth exceeds maximum ({max_depth})")
+            for item in cur:
+                stack.append((item, depth + 1))
+
+
+def loads_strict(raw: str | bytes, *, max_depth: int = MAX_JSON_DEPTH) -> Any:
+    """Parse JSON strictly: rejects NaN/Infinity, excessive nesting depth, and lone surrogates."""
+    try:
+        parsed = json.loads(raw, parse_constant=_reject_json_constant)
+    except RecursionError as exc:
+        raise ValueError(f"JSON nesting depth exceeds maximum ({max_depth})") from exc
+    _validate_decoded_json(parsed, max_depth=max_depth)
+    return parsed
 
 
 def _const_eq(a: Any, b: Any) -> bool:
@@ -75,6 +109,8 @@ class _ConnState:
     spectator: bool = False
     omniscient: bool = False
     authenticated: bool = False
+    thought_enabled: bool = False
+    enabled_extensions: set[str] = field(default_factory=set)
     actors: list[str] = field(default_factory=list)
     actor_gens: dict[str, int] = field(default_factory=dict)
 
@@ -108,6 +144,8 @@ class AgentBackend:
         auth_clock_ms: Callable[[], int] = _default_monotonic_ms,
         force_non_loopback_rate_limit: bool = False,
         max_tracked_peers: int = 4096,
+        max_pending_conns: int = 32,
+        handshake_timeout_s: float = 10.0,
         on_message_enqueued: Callable[[], None] | None = None,
         register_instance: bool = True,
         game_id: str | None = None,
@@ -124,6 +162,13 @@ class AgentBackend:
             )
         if require_auth and auth_verifier is None:
             raise ValueError("require_auth=True requires an auth_verifier callback")
+        _normalized_schemes = tuple(dict.fromkeys(s for s in auth_schemes if isinstance(s, str) and s))
+        if _normalized_schemes and auth_verifier is None:
+            raise ValueError("auth_schemes requires an auth_verifier callback")
+        if not _is_strict_int(max_pending_conns) or max_pending_conns <= 0:
+            raise ValueError("max_pending_conns must be a positive integer")
+        if not isinstance(handshake_timeout_s, (int, float)) or isinstance(handshake_timeout_s, bool) or handshake_timeout_s <= 0:
+            raise ValueError("handshake_timeout_s must be a positive number")
         if not _is_strict_int(max_message_size) or max_message_size <= 0:
             raise ValueError("max_message_size must be a positive integer")
         if not _is_strict_int(max_actors_per_join) or max_actors_per_join <= 0:
@@ -153,8 +198,10 @@ class AgentBackend:
         self._max_spectators = max_spectators
         self._retry_after_ms = retry_after_ms
         self._auth_verifier = auth_verifier
-        self._auth_schemes: tuple[str, ...] = tuple(dict.fromkeys(s for s in auth_schemes if isinstance(s, str) and s))
+        self._auth_schemes: tuple[str, ...] = _normalized_schemes
         self._require_auth = bool(require_auth)
+        self._max_pending_conns = max_pending_conns
+        self._handshake_timeout_s = float(handshake_timeout_s)
         self._loopback_auth_delay_ms = loopback_auth_delay_ms
         self._auth_clock_ms = auth_clock_ms
         self._force_non_loopback_rate_limit = bool(force_non_loopback_rate_limit)
@@ -283,32 +330,50 @@ class AgentBackend:
     # ── Outbound flushing ─────────────────────────────────────────────────
 
     async def send_records(self, records: Sequence[OutboundRecord]) -> int:
-        """Send a pre-drained sequence of ordered Host records to live WebSocket clients."""
-        sent = 0
+        """Send drained Host records preserving per-connection FIFO order with cross-peer concurrency."""
+        grouped: dict[str, list[OutboundRecord]] = {}
         for rec in records:
             if rec.conn_id is None:
                 continue
-            conn = self._conns.get(rec.conn_id)
-            if conn is None:
+            if rec.conn_id not in self._conns:
                 continue
-            try:
-                payload = json.dumps(rec.message, ensure_ascii=False, allow_nan=False)
-                await asyncio.wait_for(conn.ws.send(payload), timeout=5.0)
-                sent += 1
-            except asyncio.TimeoutError:
-                self._conns.pop(rec.conn_id, None)
+            grouped.setdefault(rec.conn_id, []).append(rec)
+        if not grouped:
+            return 0
+
+        async def _send_for_conn(conn_id: str, recs: list[OutboundRecord]) -> int:
+            conn = self._conns.get(conn_id)
+            if conn is None:
+                return 0
+            count = 0
+            for rec in recs:
                 try:
-                    await asyncio.wait_for(conn.ws.close(code=1011, reason="send timeout"), timeout=1.0)
-                except Exception:
-                    transport = getattr(conn.ws, "transport", None)
-                    if transport is not None:
-                        try:
-                            transport.abort()
-                        except Exception:
-                            pass
-            except (ConnectionClosed, OSError, TypeError, ValueError):
-                pass
-        return sent
+                    payload = json.dumps(rec.message, ensure_ascii=False, allow_nan=False)
+                    await asyncio.wait_for(conn.ws.send(payload), timeout=5.0)
+                    count += 1
+                except asyncio.TimeoutError:
+                    self._conns.pop(conn_id, None)
+                    try:
+                        await asyncio.wait_for(conn.ws.close(code=1011, reason="send timeout"), timeout=1.0)
+                    except Exception:
+                        transport = getattr(conn.ws, "transport", None)
+                        if transport is not None:
+                            try:
+                                transport.abort()
+                            except Exception:
+                                pass
+                    break
+                except (ConnectionClosed, OSError):
+                    break
+                except (TypeError, ValueError, UnicodeEncodeError):
+                    continue
+            return count
+
+        if len(grouped) == 1:
+            cid, recs = next(iter(grouped.items()))
+            return await _send_for_conn(cid, recs)
+        results = await asyncio.gather(*(_send_for_conn(cid, recs) for cid, recs in grouped.items()))
+        return sum(results)
 
     async def flush_outbound(self, *, force_warns: bool = False) -> int:
         """Drain ordered messages from Host and send each to its WebSocket connection."""
@@ -316,8 +381,9 @@ class AgentBackend:
 
     async def _send_json(self, ws: ServerConnection, msg: dict[str, Any]) -> None:
         try:
-            await ws.send(json.dumps(msg, ensure_ascii=False, allow_nan=False))
-        except ConnectionClosed:
+            payload = json.dumps(msg, ensure_ascii=False, allow_nan=False)
+            await asyncio.wait_for(ws.send(payload), timeout=5.0)
+        except (ConnectionClosed, asyncio.TimeoutError, OSError, TypeError, ValueError, UnicodeEncodeError):
             pass
 
     async def _send_error_and_close(
@@ -338,15 +404,41 @@ class AgentBackend:
     # ── Connection handler ────────────────────────────────────────────────
 
     async def _handle_connection(self, ws: ServerConnection) -> None:
+        pending_count = sum(1 for c in self._conns.values() if not c.joined)
+        if pending_count >= self._max_pending_conns:
+            await self._send_error_and_close(ws, "room_full", {"retry_after_ms": self._retry_after_ms})
+            return
+
         conn_id = f"conn_{secrets.token_hex(8)}"
         conn = _ConnState(conn_id=conn_id, ws=ws)
         self._conns[conn_id] = conn
         try:
+            # First frame MUST be `join` within handshake_timeout_s
+            try:
+                first_raw = await asyncio.wait_for(ws.recv(), timeout=self._handshake_timeout_s)
+            except asyncio.TimeoutError:
+                await self._send_error_and_close(ws, "malformed", {"message": "handshake timeout"})
+                return
+
+            if isinstance(first_raw, bytes):
+                await self._send_error_and_close(ws, "malformed")
+                return
+            if len(first_raw.encode("utf-8")) > self._max_message_size:
+                await self._send_error_and_close(ws, "message_too_large")
+                return
+            try:
+                first_msg = loads_strict(first_raw)
+            except (ValueError, TypeError):
+                await self._send_error_and_close(ws, "malformed")
+                return
+            if not isinstance(first_msg, dict):
+                await self._send_error_and_close(ws, "malformed")
+                return
+            if not await self._handle_join(conn, first_msg):
+                return
+
             async for raw in ws:
                 if isinstance(raw, bytes):
-                    if not conn.joined:
-                        await self._send_error_and_close(ws, "malformed")
-                        return
                     await self._send_json(ws, {"type": "error", "code": "malformed"})
                     continue
 
@@ -357,27 +449,16 @@ class AgentBackend:
                 try:
                     msg = loads_strict(raw)
                 except (ValueError, TypeError):
-                    if not conn.joined:
-                        await self._send_error_and_close(ws, "malformed")
-                        return
                     await self._send_json(ws, {"type": "error", "code": "malformed"})
                     continue
 
                 if not isinstance(msg, dict):
-                    if not conn.joined:
-                        await self._send_error_and_close(ws, "malformed")
-                        return
                     await self._send_json(ws, {"type": "error", "code": "malformed"})
                     continue
 
-                if not conn.joined:
-                    ok = await self._handle_join(conn, msg)
-                    if not ok:
-                        return
-                else:
-                    keep_open = await self._handle_joined_msg(conn, msg)
-                    if not keep_open:
-                        return
+                keep_open = await self._handle_joined_msg(conn, msg)
+                if not keep_open:
+                    return
         except ConnectionClosed:
             pass
         finally:
@@ -464,7 +545,13 @@ class AgentBackend:
             return _AUTH_RATE_BLOCK_MS
         return None
 
-    def _build_capabilities(self, *, omniscient_granted: bool | None = None) -> dict[str, bool]:
+    def _build_capabilities(
+        self,
+        *,
+        omniscient_granted: bool | None = None,
+        requested_extensions: Iterable[str] | None = None,
+    ) -> dict[str, bool]:
+        req = set(requested_extensions) if requested_extensions is not None else None
         return {
             "copilot": False,
             "spectator": self._allow_spectators,
@@ -474,19 +561,19 @@ class AgentBackend:
                 else bool(omniscient_granted)
             ),
             "auth": self._auth_verifier is not None or self._require_auth,
-            "thought": self.host.allow_thoughts,
-            "dynamic_actions": self.host.allow_dynamic_actions,
-            "handoff": self.host.allow_handoff,
+            "thought": self.host.allow_thoughts and (True if req is None else "thought" in req),
+            "dynamic_actions": self.host.allow_dynamic_actions and (True if req is None else "dynamic_actions" in req),
+            "handoff": self.host.allow_handoff and (True if req is None else "handoff" in req),
         }
 
-    def _build_limits(self) -> dict[str, int]:
+    def _build_limits(self, *, thought_enabled: bool | None = None) -> dict[str, int]:
         limits: dict[str, int] = {
             "max_message_size": self._max_message_size,
             "max_actors_per_join": self._max_actors_per_join,
         }
         if self._allow_spectators or self._allow_omniscient_spectators:
             limits["max_spectators"] = self._max_spectators
-        if self.host.allow_thoughts:
+        if self.host.allow_thoughts if thought_enabled is None else thought_enabled:
             limits["max_thought_length"] = self.host.max_thought_length
         return limits
 
@@ -554,11 +641,17 @@ class AgentBackend:
             await self._send_error_and_close(ws, "malformed")
             return False
 
-        # Auth extension verification (Spec 11.6)
+        # Auth extension verification (Spec 11.6) — fail-closed when auth payload supplied without verifier
         auth_verdict: AuthResult | None = None
         if self._require_auth and auth_payload is None:
             extra_req: dict[str, Any] | None = {"schemes": list(self._auth_schemes)} if self._auth_schemes else None
             await self._send_error_and_close(ws, "auth_required", extra_req)
+            return False
+
+        if auth_payload is not None and self._auth_verifier is None:
+            retry_ms = await self._apply_auth_failure_penalty(peer_host, is_loopback)
+            extra_fail = {"retry_after_ms": retry_ms} if retry_ms is not None else None
+            await self._send_error_and_close(ws, "auth_failed", extra_fail)
             return False
 
         if auth_payload is not None and self._auth_schemes and auth_payload["scheme"] not in self._auth_schemes:
@@ -567,7 +660,16 @@ class AgentBackend:
 
         if self._auth_verifier is not None and (self._require_auth or auth_payload is not None):
             try:
-                auth_verdict = self._auth_verifier(auth_payload, role, msg)
+                if inspect.iscoroutinefunction(self._auth_verifier):
+                    auth_verdict = await asyncio.wait_for(
+                        self._auth_verifier(auth_payload, role, msg), timeout=5.0
+                    )
+                else:
+                    auth_verdict = await asyncio.wait_for(
+                        asyncio.to_thread(self._auth_verifier, auth_payload, role, msg), timeout=5.0
+                    )
+                if not isinstance(auth_verdict, AuthResult):
+                    raise TypeError("auth_verifier must return AuthResult")
             except Exception:
                 retry_ms = await self._apply_auth_failure_penalty(peer_host, is_loopback)
                 extra_fail = {"retry_after_ms": retry_ms} if retry_ms is not None else None
@@ -591,6 +693,9 @@ class AgentBackend:
             conn.authenticated = True
 
         if role == "spectator":
+            if "spectator" not in ext_list:
+                await self._send_error_and_close(ws, "malformed")
+                return False
             wants_omniscient = "spectator_omniscient" in ext_list
             if wants_omniscient:
                 if not self._allow_omniscient_spectators:
@@ -627,8 +732,11 @@ class AgentBackend:
                 "game": {"name": self.game_name, "version": self.game_version},
                 "actors": [],
                 "action_defs": self.host.action_defs_wire,
-                "capabilities": self._build_capabilities(omniscient_granted=grant_omniscient),
-                "limits": self._build_limits(),
+                "capabilities": self._build_capabilities(
+                    omniscient_granted=grant_omniscient,
+                    requested_extensions=ext_list,
+                ),
+                "limits": self._build_limits(thought_enabled=False),
             }
             await self._send_json(ws, joined_spec)
             await self._send_json(ws, init_frame)
@@ -717,6 +825,8 @@ class AgentBackend:
             conn.actor_gens[actor] = gen
 
         conn.joined = True
+        conn.enabled_extensions = set(ext_list)
+        conn.thought_enabled = self.host.allow_thoughts and ("thought" in conn.enabled_extensions)
         self.host.attach_connection(conn.conn_id, actors, reconnected=reconnected)
 
         joined_actors = [
@@ -729,8 +839,8 @@ class AgentBackend:
             "game": {"name": self.game_name, "version": self.game_version},
             "actors": joined_actors,
             "action_defs": self.host.action_defs_wire,
-            "capabilities": self._build_capabilities(),
-            "limits": self._build_limits(),
+            "capabilities": self._build_capabilities(requested_extensions=ext_list),
+            "limits": self._build_limits(thought_enabled=conn.thought_enabled),
         }
         await self._send_json(ws, joined_msg)
         if self._on_message_enqueued is not None:
@@ -872,6 +982,23 @@ class AgentBackend:
                     await self._send_json(conn.ws, {"type": "error", "code": "actor_unauthorized"})
                 return True
 
+            if mtype == "thought" and not conn.thought_enabled:
+                target_actor = (
+                    raw_actor
+                    if isinstance(raw_actor, str) and raw_actor
+                    else (conn.actors[0] if len(conn.actors) == 1 else "$thought")
+                )
+                self.host.record_external_warn(
+                    conn.conn_id,
+                    target_actor,
+                    "$thought",
+                    "extension_disabled",
+                    {"message": "thought extension was not negotiated for this session"},
+                )
+                if self._on_message_enqueued is not None:
+                    self._on_message_enqueued()
+                return True
+
             self.host.submit_network_message(conn.conn_id, msg)
             if self._on_message_enqueued is not None:
                 self._on_message_enqueued()
@@ -919,6 +1046,8 @@ class ThreadedAgentBackend:
         self._start_error: BaseException | None = None
         self._started = threading.Event()
         self._stopped = threading.Event()
+        self._flush_lock = threading.Lock()
+        self._closing = False
 
     @property
     def bound_port(self) -> int | None:
@@ -947,13 +1076,15 @@ class ThreadedAgentBackend:
         self._started.clear()
         self._stopped.clear()
         self._start_error = None
+        with self._flush_lock:
+            self._closing = False
 
         def _runner() -> None:
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
             self._loop = loop
             try:
-                queue: asyncio.Queue[list[OutboundRecord] | None] = asyncio.Queue()
+                queue: asyncio.Queue[list[OutboundRecord] | None] = asyncio.Queue(maxsize=256)
                 self._queue = queue
 
                 async def _sender_loop() -> None:
@@ -1001,29 +1132,51 @@ class ThreadedAgentBackend:
 
     def flush_outbound(self, *, force_warns: bool = False) -> int:
         """Synchronously drain ordered Host records and enqueue them onto the sender loop."""
-        loop = self._loop
-        queue = self._queue
-        if loop is None or queue is None or loop.is_closed():
-            return 0
-        records = self.backend.host.drain_outbound(force_warns=force_warns)
-        if not records:
-            return 0
-        try:
-            loop.call_soon_threadsafe(queue.put_nowait, records)
-        except RuntimeError:
-            return 0
-        return len(records)
+        with self._flush_lock:
+            if self._closing:
+                return 0
+            loop = self._loop
+            queue = self._queue
+            if loop is None or queue is None or loop.is_closed():
+                return 0
+            records = self.backend.host.drain_outbound(force_warns=force_warns)
+            if not records:
+                return 0
+
+            def _enqueue() -> None:
+                try:
+                    if queue.full():
+                        try:
+                            queue.get_nowait()
+                        except asyncio.QueueEmpty:
+                            pass
+                    queue.put_nowait(records)
+                except asyncio.QueueFull:
+                    pass
+
+            try:
+                loop.call_soon_threadsafe(_enqueue)
+            except RuntimeError:
+                return 0
+            return len(records)
 
     def stop(self, timeout: float = 5.0) -> None:
         """Drain queued outbound messages, close server, and join the background thread."""
-        loop = self._loop
-        queue = self._queue
-        thread = self._thread
+        with self._flush_lock:
+            self._closing = True
+            loop = self._loop
+            queue = self._queue
+            thread = self._thread
         if loop is None or thread is None:
             return
 
         async def _shutdown() -> None:
             if queue is not None:
+                while queue.full():
+                    try:
+                        queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
                 queue.put_nowait(None)
             if self._sender_task is not None:
                 try:

@@ -232,11 +232,19 @@ def list_live_instances(
 
         instances.append(raw)
 
+    def _safe_int(val: Any) -> int:
+        if isinstance(val, bool) or val is None:
+            return 0
+        try:
+            return int(val)
+        except (TypeError, ValueError):
+            return 0
+
     instances.sort(
         key=lambda r: (
-            int(r.get("started_at_ms") or 0),
+            _safe_int(r.get("started_at_ms")),
             str(r.get("game_id") or ""),
-            int(r.get("port") or 0),
+            _safe_int(r.get("port")),
         )
     )
     return instances

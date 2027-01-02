@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 import websockets
 
 from .agent_backend import PROTOCOL_VERSION, loads_strict
+from .out_pipeline import RESERVED_ACTOR_NAMES
 
 _UNSET: Any = object()
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "::ffff:127.0.0.1"})
@@ -117,6 +118,7 @@ class GameJackClient:
         self._max_handoffs_per_minute = max(1, int(max_handoffs_per_minute))
         self._handoff_timestamps: list[float] = []
         self._handoff_received_at: dict[tuple[str, str], float] = {}
+        self._handoff_lock = asyncio.Lock()
 
     async def __aenter__(self) -> GameJackClient:
         return self
@@ -155,7 +157,7 @@ class GameJackClient:
         timeout: float = 5.0,
     ) -> dict[str, Any]:
         """Connect over WebSocket, perform `join` handshake, and return `joined` or `error`."""
-        await self.close()
+        await self._close_ws()
         ws_kwargs: dict[str, Any] = {}
         if _is_loopback_uri(self.uri):
             ws_kwargs["proxy"] = None
@@ -193,47 +195,85 @@ class GameJackClient:
             reply = loads_strict(await asyncio.wait_for(self._ws.recv(), timeout=timeout))
             if not isinstance(reply, dict):
                 raise ValueError("Expected JSON object in join reply")
-        except Exception:
-            await self.close()
-            raise
-        if reply.get("type") == "joined":
-            if reply.get("v") != PROTOCOL_VERSION:
-                await self.close()
-                raise ValueError(f"Unsupported joined protocol version: {reply.get('v')!r}")
-            reply_role = str(reply.get("role") or "actor")
-            reply_actors = list(reply.get("actors", ()))
-            if role == "spectator" and (reply_role != "spectator" or reply_actors):
-                await self.close()
-                raise ValueError(
-                    f"Server did not honor spectator join (role={reply_role!r}, actors={len(reply_actors)})"
-                )
-            if role != "spectator" and (reply_role == "spectator" or not reply_actors):
-                await self.close()
-                raise ValueError(
-                    f"Server returned invalid actor joined payload (role={reply_role!r}, actors={len(reply_actors)})"
-                )
-            self.session_id = reply.get("session_id")
-            self.role = reply_role
-            self.spectator_view = reply.get("spectator_view")
-            self.game = reply.get("game")
-            self.actors = reply_actors
-            self.action_defs = copy.deepcopy(dict(reply.get("action_defs", {})))
-            self.actor_action_defs = {}
-            for a in self.actors:
-                aname = a["actor"]
-                if isinstance(a.get("action_defs"), dict):
-                    self.actor_action_defs[aname] = copy.deepcopy(a["action_defs"])
+            if reply.get("type") == "joined":
+                if reply.get("v") != PROTOCOL_VERSION:
+                    raise ValueError(f"Unsupported joined protocol version: {reply.get('v')!r}")
+                raw_caps = reply.get("capabilities")
+                if raw_caps is None:
+                    caps: dict[str, bool] = {}
+                elif isinstance(raw_caps, dict):
+                    caps = {str(k): bool(v) for k, v in raw_caps.items()}
                 else:
-                    self.actor_action_defs[aname] = copy.deepcopy(self.action_defs)
-            if len(self.actors) == 1:
-                self.action_defs = copy.deepcopy(self.actor_action_defs[self.actors[0]["actor"]])
-            self.capabilities = dict(reply.get("capabilities", {}))
-            self.limits = dict(reply.get("limits", {}))
-            self.tokens = {a["actor"]: a["token"] for a in self.actors}
-            self.current_seq = {a["actor"]: int(a["current_seq"]) for a in self.actors}
-            self.last_frame = {}
-        else:
-            await self.close()
+                    raise ValueError("Invalid joined.capabilities")
+                if auth is not None and not caps.get("auth", False):
+                    raise ValueError("Server does not advertise auth capability for supplied credentials")
+
+                reply_role = str(reply.get("role") or "actor")
+                raw_actors = reply.get("actors")
+                if not isinstance(raw_actors, list):
+                    raise ValueError("Invalid joined.actors: expected array")
+                if role == "spectator" and (reply_role != "spectator" or raw_actors):
+                    raise ValueError(
+                        f"Server did not honor spectator join (role={reply_role!r}, actors={len(raw_actors)})"
+                    )
+                if role != "spectator" and (reply_role == "spectator" or not raw_actors):
+                    raise ValueError(
+                        f"Server returned invalid actor joined payload (role={reply_role!r}, actors={len(raw_actors)})"
+                    )
+
+                raw_adefs = reply.get("action_defs", {})
+                if not isinstance(raw_adefs, dict):
+                    raise ValueError("Invalid joined.action_defs")
+                base_adefs = copy.deepcopy(dict(raw_adefs))
+                actor_adefs: dict[str, dict[str, dict[str, Any]]] = {}
+                parsed_tokens: dict[str, str] = {}
+                parsed_seqs: dict[str, int] = {}
+                for a in raw_actors:
+                    if not isinstance(a, dict):
+                        raise ValueError("Invalid joined.actors[] entry: expected object")
+                    aname = a.get("actor")
+                    atok = a.get("token")
+                    aseq = a.get("current_seq")
+                    if (
+                        not isinstance(aname, str)
+                        or not aname
+                        or not isinstance(atok, str)
+                        or not atok
+                        or not isinstance(aseq, int)
+                        or isinstance(aseq, bool)
+                        or aseq < 0
+                    ):
+                        raise ValueError("Invalid joined.actors[] entry fields")
+                    if isinstance(a.get("action_defs"), dict):
+                        actor_adefs[aname] = copy.deepcopy(a["action_defs"])
+                    else:
+                        actor_adefs[aname] = copy.deepcopy(base_adefs)
+                    parsed_tokens[aname] = atok
+                    parsed_seqs[aname] = int(aseq)
+                if len(raw_actors) == 1:
+                    base_adefs = copy.deepcopy(actor_adefs[raw_actors[0]["actor"]])
+                raw_limits = reply.get("limits", {})
+                parsed_limits = dict(raw_limits) if isinstance(raw_limits, dict) else {}
+            else:
+                await self._close_ws()
+                return reply
+        except Exception:
+            await self._close_ws()
+            raise
+
+        self.session_id = reply.get("session_id")
+        self.role = reply_role
+        self.spectator_view = reply.get("spectator_view")
+        self.game = reply.get("game")
+        self.actors = list(raw_actors)
+        self.action_defs = base_adefs
+        self.actor_action_defs = actor_adefs
+        self.capabilities = caps
+        self.limits = parsed_limits
+        self.tokens = parsed_tokens
+        self.current_seq = parsed_seqs
+        self.last_frame = {}
+        self._handoff_received_at = {}
         return reply
 
     def get_action_defs(self, actor: str | None = None) -> dict[str, dict[str, Any]]:
@@ -245,8 +285,10 @@ class GameJackClient:
         return self.action_defs
 
     def _apply_actions_updated(self, msg: dict[str, Any]) -> None:
+        if self.role == "spectator":
+            return
         actor = msg.get("actor")
-        if not isinstance(actor, str) or not actor:
+        if not isinstance(actor, str) or not actor or actor in RESERVED_ACTOR_NAMES or actor not in self.tokens:
             return
         replace = bool(msg.get("replace", False))
         upsert = msg.get("upsert") if isinstance(msg.get("upsert"), dict) else {}
@@ -354,6 +396,19 @@ class GameJackClient:
         actor: str | None = None,
     ) -> None:
         """Send an upstream monologue (`thought` extension, no ack)."""
+        if self.role == "spectator":
+            raise RuntimeError("Spectator client cannot send thought messages")
+        if not self.capabilities.get("thought", False):
+            raise RuntimeError("thought extension is not enabled for this session")
+        if not isinstance(text, str) or not text:
+            raise ValueError("thought text must be a non-empty string")
+        max_len = self.limits.get("max_thought_length")
+        if isinstance(max_len, int) and len(text) > max_len:
+            raise ValueError(f"thought text exceeds max_thought_length ({max_len})")
+        if ref_id is not None and (not isinstance(ref_id, str) or not ref_id):
+            raise ValueError("ref_id must be a non-empty string")
+        if seq is not None and (not isinstance(seq, int) or isinstance(seq, bool) or seq < 0):
+            raise ValueError("seq must be a non-negative integer")
         msg: dict[str, Any] = {"type": "thought", "text": text}
         if actor is not None:
             msg["actor"] = actor
@@ -436,76 +491,87 @@ class GameJackClient:
         Connects to `target_uri` first; only sends `leave` to the current host after the
         target handshake succeeds with `joined`. On failure or expiry, the current connection stays intact.
         """
-        if handoff_msg.get("type") != "handoff":
-            raise ValueError("Expected a 'handoff' message")
-        target_uri = handoff_msg.get("target_uri")
-        actor = handoff_msg.get("actor")
-        if not isinstance(target_uri, str) or not isinstance(actor, str) or not actor:
-            raise ValueError("Invalid handoff message fields")
-        if self.actors and actor not in self.tokens:
-            raise ValueError(f"Handoff actor {actor!r} is not bound to this client session")
+        async with self._handoff_lock:
+            if handoff_msg.get("type") != "handoff":
+                raise ValueError("Expected a 'handoff' message")
+            target_uri = handoff_msg.get("target_uri")
+            actor = handoff_msg.get("actor")
+            if not isinstance(target_uri, str) or not isinstance(actor, str) or not actor:
+                raise ValueError("Invalid handoff message fields")
+            if not self.actors or actor not in self.tokens:
+                raise ValueError(f"Handoff actor {actor!r} is not bound to this client session")
 
-        if require_allowlist_for_remote and not _is_loopback_uri(self.uri) and allowed_hosts is None:
-            raise ValueError("Remote handoff requires explicit allowed_hosts")
+            if require_allowlist_for_remote and not _is_loopback_uri(self.uri) and allowed_hosts is None:
+                raise ValueError("Remote handoff requires explicit allowed_hosts")
 
-        expires_ms = handoff_msg.get("expires_ms")
-        if expires_ms is not None:
-            if not isinstance(expires_ms, int) or isinstance(expires_ms, bool) or expires_ms <= 0:
-                raise ValueError("Invalid handoff expires_ms")
-            rec_at = (
-                received_at_monotonic
-                if received_at_monotonic is not None
-                else self._handoff_received_at.get((actor, target_uri))
-            )
-            if rec_at is not None and (time.monotonic() - rec_at) * 1000.0 >= expires_ms:
-                raise TimeoutError(f"Handoff ticket expired after {expires_ms} ms")
+            expires_ms = handoff_msg.get("expires_ms")
+            rec_at: float | None = None
+            if expires_ms is not None:
+                if not isinstance(expires_ms, int) or isinstance(expires_ms, bool) or expires_ms <= 0:
+                    raise ValueError("Invalid handoff expires_ms")
+                rec_at = (
+                    received_at_monotonic
+                    if received_at_monotonic is not None
+                    else self._handoff_received_at.get((actor, target_uri))
+                )
+                if rec_at is None:
+                    raise ValueError("Cannot verify handoff expires_ms without receipt timestamp")
+                if (time.monotonic() - rec_at) * 1000.0 >= expires_ms:
+                    raise TimeoutError(f"Handoff ticket expired after {expires_ms} ms")
 
-        await asyncio.wait_for(
-            asyncio.to_thread(
-                validate_handoff_target,
-                self.uri,
-                target_uri,
-                allowed_hosts=allowed_hosts,
-                resolve_dns=resolve_dns,
-            ),
-            timeout=timeout,
-        )
+            now = time.monotonic()
+            self._handoff_timestamps = [t for t in self._handoff_timestamps if now - t < 60.0]
+            if len(self._handoff_timestamps) >= self._max_handoffs_per_minute:
+                raise RuntimeError(
+                    f"Handoff loop guard triggered: exceeded {self._max_handoffs_per_minute} handoffs in 60s"
+                )
 
-        now = time.monotonic()
-        self._handoff_timestamps = [t for t in self._handoff_timestamps if now - t < 60.0]
-        if len(self._handoff_timestamps) >= self._max_handoffs_per_minute:
-            raise RuntimeError(
-                f"Handoff loop guard triggered: exceeded {self._max_handoffs_per_minute} handoffs in 60s"
-            )
-
-        target_client = GameJackClient(target_uri, max_handoffs_per_minute=self._max_handoffs_per_minute)
-        target_client._handoff_timestamps = list(self._handoff_timestamps) + [now]
-        try:
-            reply = await target_client.connect(
-                client_info=client_info,
-                auth=handoff_msg.get("auth"),
-                extensions=extensions,
+            await asyncio.wait_for(
+                asyncio.to_thread(
+                    validate_handoff_target,
+                    self.uri,
+                    target_uri,
+                    allowed_hosts=allowed_hosts,
+                    resolve_dns=resolve_dns,
+                ),
                 timeout=timeout,
             )
-        except Exception:
-            await target_client.close()
-            raise
 
-        if reply.get("type") != "joined":
-            await target_client.close()
+            # Re-check expiry after DNS lookup before dialing
+            if expires_ms is not None and rec_at is not None and (time.monotonic() - rec_at) * 1000.0 >= expires_ms:
+                raise TimeoutError(f"Handoff ticket expired after {expires_ms} ms")
+
+            # Reserve slot before dialing so concurrent callers cannot overshoot max_handoffs_per_minute
+            attempt_ts = time.monotonic()
+            self._handoff_timestamps.append(attempt_ts)
+
+            target_client = GameJackClient(target_uri, max_handoffs_per_minute=self._max_handoffs_per_minute)
+            target_client._handoff_timestamps = list(self._handoff_timestamps)
+            try:
+                reply = await target_client.connect(
+                    client_info=client_info,
+                    auth=handoff_msg.get("auth"),
+                    extensions=extensions,
+                    timeout=timeout,
+                )
+            except Exception:
+                await target_client.close()
+                raise
+
+            if reply.get("type") != "joined":
+                await target_client.close()
+                return target_client, reply
+
+            if self._ws is not None:
+                try:
+                    await self.leave(actor=actor)
+                except (websockets.exceptions.ConnectionClosed, OSError):
+                    await self.close()
+                except Exception:
+                    await self.close()
             return target_client, reply
 
-        self._handoff_timestamps.append(now)
-        if self._ws is not None:
-            try:
-                await self.leave(actor=actor)
-            except (websockets.exceptions.ConnectionClosed, OSError):
-                await self.close()
-            except Exception:
-                await self.close()
-        return target_client, reply
-
-    async def close(self) -> None:
+    async def _close_ws(self) -> None:
         ws = self._ws
         self._ws = None
         if ws is not None:
@@ -513,4 +579,7 @@ class GameJackClient:
                 await ws.close()
             except Exception:
                 pass
+
+    async def close(self) -> None:
+        await self._close_ws()
         self._reset_session()

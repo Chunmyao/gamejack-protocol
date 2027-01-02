@@ -73,8 +73,45 @@ def _json_equal(a: Any, b: Any) -> bool:
     return a == b
 
 
-def validate_params_schema_def(schema: Any, path: str = "params") -> None:
+_MAX_PARAMS_DEPTH = 64
+_MAX_PATTERN_LEN = 256
+_REDOS_NESTED_QUANTIFIER_RE = re.compile(r"\([^()]*([+*]|\{[0-9,]+\})[^()]*\)[+*{]")
+
+
+def _format_repr(val: Any, limit: int = 120) -> str:
+    text = repr(val)
+    if len(text) > limit:
+        return text[:limit] + "...<truncated>"
+    return text
+
+
+def _validate_const_or_enum_value(val: Any, path: str, depth: int = 0) -> None:
+    if depth > _MAX_PARAMS_DEPTH:
+        raise ValueError(f"{path} exceeds maximum nesting depth ({_MAX_PARAMS_DEPTH})")
+    if isinstance(val, (int, float)) and not isinstance(val, bool) and not _is_number(val):
+        raise ValueError(f"{path} numeric literal is out of supported finite range")
+    if isinstance(val, list):
+        for idx, item in enumerate(val):
+            _validate_const_or_enum_value(item, f"{path}[{idx}]", depth + 1)
+    elif isinstance(val, dict):
+        for k, v in val.items():
+            if not isinstance(k, str):
+                raise ValueError(f"{path} contains non-string key")
+            _validate_const_or_enum_value(v, f"{path}.{k}", depth + 1)
+
+
+def _check_safe_regex(pattern: str, path: str) -> None:
+    if len(pattern) > _MAX_PATTERN_LEN:
+        raise ValueError(f"{path}.pattern exceeds max length ({_MAX_PATTERN_LEN})")
+    if _REDOS_NESTED_QUANTIFIER_RE.search(pattern) is not None:
+        raise ValueError(f"{path}.pattern rejected: nested quantifiers risk catastrophic backtracking")
+    re.compile(pattern)
+
+
+def validate_params_schema_def(schema: Any, path: str = "params", _depth: int = 0) -> None:
     """Validate that an action_defs `params` schema conforms to Spec 6.3."""
+    if _depth > _MAX_PARAMS_DEPTH:
+        raise ValueError(f"{path} schema exceeds maximum nesting depth ({_MAX_PARAMS_DEPTH})")
     if not isinstance(schema, dict):
         raise ValueError(f"{path} schema must be an object")
 
@@ -103,10 +140,15 @@ def validate_params_schema_def(schema: Any, path: str = "params") -> None:
         if len(set(req)) != len(req):
             raise ValueError(f"{path}.required must not contain duplicate property names")
 
+    if "const" in schema:
+        _validate_const_or_enum_value(schema["const"], f"{path}.const", _depth + 1)
+
     if "enum" in schema:
         enum_vals = schema["enum"]
         if not isinstance(enum_vals, list) or len(enum_vals) == 0:
             raise ValueError(f"{path}.enum must be a non-empty array")
+        for idx, item in enumerate(enum_vals):
+            _validate_const_or_enum_value(item, f"{path}.enum[{idx}]", _depth + 1)
 
     for int_bound in ("minLength", "maxLength", "minItems", "maxItems"):
         if int_bound in schema:
@@ -129,22 +171,22 @@ def validate_params_schema_def(schema: Any, path: str = "params") -> None:
         if not isinstance(props, dict):
             raise ValueError(f"{path}.properties must be an object")
         for key, sub in props.items():
-            validate_params_schema_def(sub, f"{path}.properties.{key}")
+            validate_params_schema_def(sub, f"{path}.properties.{key}", _depth + 1)
 
     if "items" in schema:
-        validate_params_schema_def(schema["items"], f"{path}.items")
+        validate_params_schema_def(schema["items"], f"{path}.items", _depth + 1)
 
     if "additionalProperties" in schema:
         ap = schema["additionalProperties"]
         if isinstance(ap, dict):
-            validate_params_schema_def(ap, f"{path}.additionalProperties")
+            validate_params_schema_def(ap, f"{path}.additionalProperties", _depth + 1)
         elif not isinstance(ap, bool):
             raise ValueError(f"{path}.additionalProperties must be a boolean or schema object")
 
     if "pattern" in schema:
         if not isinstance(schema["pattern"], str):
             raise ValueError(f"{path}.pattern must be a string")
-        re.compile(schema["pattern"])
+        _check_safe_regex(schema["pattern"], path)
 
 
 def _check_type(expected: str, value: Any) -> bool:
@@ -169,11 +211,19 @@ def validate_params_value(
     schema: dict[str, Any],
     value: Any,
     path: str = "params",
+    _depth: int = 0,
 ) -> tuple[bool, str | None, str | None]:
     """Validate `value` against a restricted params schema.
 
     Returns (ok, param_path, message).
     """
+    if _depth > _MAX_PARAMS_DEPTH:
+        return False, path, f"maximum nesting depth ({_MAX_PARAMS_DEPTH}) exceeded"
+
+    # Reject non-finite or oversized numbers unconditionally, even when schema omits `type`
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and not _is_number(value):
+        return False, path, "numeric value out of supported finite range"
+
     expected_type = schema.get("type")
     if isinstance(expected_type, str):
         if not _check_type(expected_type, value):
@@ -184,11 +234,11 @@ def validate_params_value(
 
     if "const" in schema:
         if not _json_equal(value, schema["const"]):
-            return False, path, f"must equal {schema['const']!r}"
+            return False, path, f"must equal {_format_repr(schema['const'])}"
 
     if "enum" in schema:
         if not any(_json_equal(value, item) for item in schema["enum"]):
-            return False, path, f"must be one of {schema['enum']!r}"
+            return False, path, f"must be one of {_format_repr(schema['enum'])}"
 
     if isinstance(value, str):
         if "minLength" in schema and len(value) < schema["minLength"]:
@@ -215,7 +265,7 @@ def validate_params_value(
             return False, path, f"must have at most {schema['maxItems']} items"
         if "items" in schema and isinstance(schema["items"], dict):
             for idx, item in enumerate(value):
-                ok, err_path, msg = validate_params_value(schema["items"], item, f"{path}[{idx}]")
+                ok, err_path, msg = validate_params_value(schema["items"], item, f"{path}[{idx}]", _depth + 1)
                 if not ok:
                     return False, err_path, msg
 
@@ -231,13 +281,13 @@ def validate_params_value(
         for key, prop_val in value.items():
             sub_path = f"{path}.{key}"
             if key in props:
-                ok, err_path, msg = validate_params_value(props[key], prop_val, sub_path)
+                ok, err_path, msg = validate_params_value(props[key], prop_val, sub_path, _depth + 1)
                 if not ok:
                     return False, err_path, msg
             elif additional is False:
                 return False, sub_path, f"unexpected property {key!r}"
             elif isinstance(additional, dict):
-                ok, err_path, msg = validate_params_value(additional, prop_val, sub_path)
+                ok, err_path, msg = validate_params_value(additional, prop_val, sub_path, _depth + 1)
                 if not ok:
                     return False, err_path, msg
 
