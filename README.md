@@ -1,14 +1,18 @@
 English | [简体中文](README.zh-CN.md)
 
-# GameJack (GJ) v1.0 Draft
+# GameJack (GJ) v2
 
 > [!IMPORTANT]
 > **Naming & Non-Affiliation**: This project (`gamejack-protocol`) is a **non-visual, semantic-native game peripheral protocol**. It is **not affiliated** with the GameJack disc-imaging software by Engelmann Software.
 
 > [!NOTE]
-> **Branch Status**: `v1` holds the unfinalized **v1.0 (`1.0.0-alpha.1`) draft**, independent of `v0.4` on `main`.
+> **Branch Status**: `main` now carries **GameJack v2** (wire protocol draft `v="2"`, UX/Host/AX split architecture, reference Python SDK, auto-discovery, and `examples/2048_v2/`). The frozen **v1.0** compatibility layer remains preserved under `spec/` / `examples/2048/` and on branch `v1` for existing v1 mods.
 
-**GameJack (GJ)** is a **non-visual, semantic-native peripheral protocol** for games and step-driven interactive environments: a **WebSocket control plane** (6 core messages: push-frame + command/ack) paired with an optional **same-port HTTP data plane** (`/health`, `/assets/<id>`, `/query/<topic>`, `/replay`, and optional `POST /debug/state`).
+**GameJack (GJ)** is a **non-visual, semantic-native peripheral protocol** designed with a clean **UX / Host / AX** three-layer architecture serving **AI Agents, accessibility screen readers, and automated terminals**:
+
+- **UX Layer**: Local human UI/window, menu navigation, physical controllers (e.g., DualSense), and dual-motor haptics — zero JSON overhead.
+- **Host Layer (`GameJackInHost`)**: Shared `GJ API` kernel unifying local and network inputs in a single FIFO inbox, per-frame `exposed.actions` exposure gate, parameter validation, per-actor `current_seq`, and `OutPipeline` ordering/coalescing.
+- **AX Layer (`GameJack Protocol` v2)**: Language-agnostic WebSocket JSON wire protocol with three primitives — **`act`** (discrete commands), **`signal`** (continuous/delta input with lease `ttl_ms` auto-zeroing), and **`goal`** (persistent high-level goals).
 
 ---
 
@@ -16,70 +20,83 @@ English | [简体中文](README.zh-CN.md)
 
 ```text
 gamejack-protocol/
-├── spec/
-│   ├── RFC-1.0.md                  # One-page core specification (English)
-│   ├── RFC-1.0.zh-CN.md            # One-page core specification (Simplified Chinese)
-│   ├── gamejack-1.0.schema.json    # Single source of truth (Draft 2020-12)
-│   ├── adapter-guide.md            # Genre modeling & engine adapter guide (English)
-│   └── adapter-guide.zh-CN.md      # Genre modeling & engine adapter guide (Simplified Chinese)
+├── v2/                             # GameJack v2 docs, schema & fixtures
+│   ├── README.md                   # Reading guide (UX / Host / AX)
+│   ├── architecture.zh-CN.md       # Three-layer architecture overview
+│   ├── gj-api.zh-CN.md             # Game-side GJ API guide (In / Out)
+│   ├── backend-api.zh-CN.md        # Backend / driver plugin guide
+│   ├── protocol.zh-CN.md           # Normative GameJack Protocol v2 spec
+│   ├── integration.zh-CN.md        # Engine integration & packaging guide
+│   ├── schema/protocol.schema.json # Machine-readable v2 JSON Schema
+│   └── conformance/                # Language-agnostic v2 valid/ & invalid/ fixtures
+├── sdk/python/src/gamejack/
+│   ├── v2/                         # v2 reference SDK
+│   │   ├── host_in.py              # Unified In/Out Host kernel & haptic bypass
+│   │   ├── out_pipeline.py         # Ordering barriers, frame coalescing, warn aggregation
+│   │   ├── params.py               # Restricted JSON Schema parameter validator
+│   │   ├── agent_backend.py        # Loopback WS AgentBackend & ThreadedAgentBackend
+│   │   ├── client.py               # Async GameJackV2Client (`act`/`signal`/`goal`)
+│   │   └── discovery.py            # Local secret-free instance auto-discovery
+│   └── *.py                        # (v1.0 legacy) adapter, server, client, check, mcp, cli
 ├── conformance/
-│   ├── fixtures/                   # Language-agnostic valid/ & invalid/ JSON fixtures
-│   ├── test_schema.py              # Fixture validation & SDK schema parity check
-│   └── test_core.py                # End-to-end server, HTTP, MCP, and CLI tests
-├── sdk/
-│   └── python/                     # Installable `gamejack` Python SDK (`src/` layout)
-│       ├── pyproject.toml          # websockets>=14.0; bundles schema
-│       └── src/gamejack/
-│           ├── protocol.py         # Constants, param validation, frame normalization
-│           ├── adapter.py          # GameAdapter base class
-│           ├── server.py           # Same-port WS + HTTP reference server
-│           ├── client.py           # Async WS + HTTP client (`async with` supported)
-│           ├── check.py            # Black-box conformance checker (with schema validation)
-│           ├── mcp.py              # Thin v1.0 stdio MCP bridge (5 tools)
-│           └── cli.py              # `gj check` / `gj mcp`
-└── examples/
-    ├── guess.py                    # Minimal single-player example
-    ├── mini_poker.py               # Minimal 2-player hidden-card + HTTP data-plane example
-    ├── 2048/                       # Isolated 2048 example (default ports 8765/8766)
-    │   ├── game_2048.py            # Zero-dependency 2048 v1.0 adapter (HTTP stats/replay/debug)
-    │   ├── ai_driver_2048.py       # Built-in LLM driver for 2048 Web UI
-    │   ├── game_2048.html          # Single-file dark 2048 Web UI & v1.0 protocol inspector
-    │   └── start_2048.bat          # Windows one-click launcher
-    └── undercover/                 # Isolated Who is the Undercover example (default ports 8775/8776)
-        ├── undercover.py           # 4-8 player adapter (Blank, tie-break PK, thoughts)
-        ├── ai_driver_undercover.py # Built-in multi-bot LLM driver for Undercover Web UI
-        ├── undercover_words.json   # Curated Chinese word pairs
-        ├── undercover.html         # Single-file dark Web UI & spectator console
-        └── start_undercover.bat    # Windows one-click launcher
+│   ├── test_v2_schema.py           # Official v2 JSON Schema fixture validation
+│   ├── test_v2_in.py               # v2 In kernel tests
+│   ├── test_v2_out.py              # v2 Out pipeline & haptic bypass tests
+│   ├── test_v2_session.py          # Live WS handshake, reconnect, origin & modes tests
+│   ├── test_v2_discovery.py        # Auto-discovery & client goal wire-shape tests
+│   └── test_{schema,core,in_processor}.py  # (v1.0 legacy) conformance tests
+├── examples/
+│   ├── 2048_v2/                    # Complete v2 reference game (gui/headless/watch/assist)
+│   │   ├── board_2048.py           # AX-compliant 2048 engine & GameSettings
+│   │   ├── dualsense_backend.py    # SDL2 GameController UX backend + haptics
+│   │   ├── play_dualsense.py       # Single-exe runner with live mode switching
+│   │   ├── demo_bot.py             # Minimal v2 WebSocket demo bot
+│   │   ├── ai_console.{py,html}    # Standalone v2 AI console (semantic view + LLM driver)
+│   │   └── start_*.bat             # Windows quick-launchers
+│   ├── 2048/                       # (v1.0 legacy) 2048 web example
+│   ├── undercover/                 # (v1.0 legacy) Who is the Undercover example
+│   ├── guess.py                    # (v1.0 legacy) minimal single-player example
+│   └── mini_poker.py               # (v1.0 legacy) minimal 2-player example
+└── spec/                           # (v1.0 legacy) frozen v1.0 specs & schema
 ```
 
 ---
 
-## Quick Start
+## Quick Start (v2)
 
 ```bash
 # Install the Python SDK with dev validation dependencies
 python -m pip install -e "./sdk/python[dev]"
 
-# Run schema fixtures and end-to-end conformance tests
+# Run v2 conformance suite
+python -m unittest conformance/test_v2_schema.py conformance/test_v2_in.py conformance/test_v2_out.py conformance/test_v2_session.py conformance/test_v2_discovery.py -v
+
+# Run 2048 v2 engine & standalone AI console self-tests
+python examples/2048_v2/board_2048.py
+python examples/2048_v2/ai_console.py --self-test
+
+# Start headless 2048 v2 server + demo bot (two terminals)
+python examples/2048_v2/play_dualsense.py --mode headless --port 8765
+python examples/2048_v2/demo_bot.py --uri ws://127.0.0.1:8765 --steps 30 --restart-on-over
+
+# (Optional) Install pygame-ce for windowed GUI / DualSense watch & assist modes
+python -m pip install pygame-ce
+python examples/2048_v2/play_dualsense.py --mode gui
+```
+
+### Legacy v1.0 Checks
+
+```bash
 python conformance/test_schema.py
 python conformance/test_core.py
-
-# Run an example server
-python examples/guess.py
-
-# Black-box check any server implementation (language-agnostic)
-gj check ws://127.0.0.1:8765 --players 1
-
-# Start the stdio MCP bridge for any MCP-compatible agent
-gj mcp --uri ws://127.0.0.1:8765
+python conformance/test_in_processor.py
 ```
 
 ---
 
-## Protocol Summary
+## Protocol Summary (v2)
 
-- **Specification**: [spec/RFC-1.0.md](spec/RFC-1.0.md) and [spec/gamejack-1.0.schema.json](spec/gamejack-1.0.schema.json).
-- **6 Core WS Messages**: `join`, `joined`, `frame`, `action`, `ack`, `error` (plus optional `sync`, `reset`).
-- **5 Action Error Codes**: `stale_frame`, `illegal_action`, `invalid_params`, `not_your_turn`, `seat_invalid`.
-- **Security Invariants**: Loopback bind by default, `Host`/`Origin` validation, `Authorization: Bearer` only (query `?token=` rejected), no CORS header by default, hard per-seat hidden-state isolation, and default-off `POST /debug/state` guarded by an independent `debug_token`.
+- **Normative Specification**: [v2/protocol.zh-CN.md](v2/protocol.zh-CN.md) and [v2/schema/protocol.schema.json](v2/schema/protocol.schema.json).
+- **Three Input Primitives**: `act` (discrete command + `ack`), `signal` (continuous/delta with lease `ttl_ms` auto-zeroing), and `goal` (`goal.start` / `goal.cancel` + `goal_event`).
+- **Exposure Gate & Recovery**: Every frame declares `exposed.name` and strictly legal `exposed.actions`; `strict_seq` rejections include `current_seq` recovery hints.
+- **Security Invariants**: Loopback-only bind by default, fail-closed `Origin` whitelist, 128-bit `tok_<32 hex>` reconnect tokens with constant-time comparison, and secret-free local discovery records.

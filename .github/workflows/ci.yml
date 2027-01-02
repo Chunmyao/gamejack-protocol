@@ -2,7 +2,7 @@ name: Conformance CI
 
 on:
   push:
-    branches: [ main, master, v1 ]
+    branches: [ main, master, v1, v2-docs ]
   pull_request:
 
 jobs:
@@ -19,5 +19,13 @@ jobs:
         run: python conformance/test_schema.py
       - name: Run v1.0 core, HTTP, MCP, and CLI conformance tests
         run: python conformance/test_core.py
+      - name: Run v1.x InProcessor kernel tests
+        run: python conformance/test_in_processor.py
+      - name: Run v2 schema, In/Out, session, and discovery conformance tests
+        run: python -m unittest conformance/test_v2_schema.py conformance/test_v2_in.py conformance/test_v2_out.py conformance/test_v2_session.py conformance/test_v2_discovery.py -v
+      - name: Run v2 2048 engine and AI console self-tests
+        run: |
+          python examples/2048_v2/board_2048.py
+          python examples/2048_v2/ai_console.py --self-test
       - name: Syntax-check examples
-        run: python -m py_compile examples/guess.py examples/mini_poker.py examples/2048/game_2048.py examples/2048/ai_driver_2048.py examples/undercover/undercover.py examples/undercover/ai_driver_undercover.py
+        run: python -m py_compile examples/guess.py examples/mini_poker.py examples/2048/game_2048.py examples/2048/ai_driver_2048.py examples/undercover/undercover.py examples/undercover/ai_driver_undercover.py examples/2048_v2/board_2048.py examples/2048_v2/demo_bot.py examples/2048_v2/ai_console.py examples/2048_v2/dualsense_backend.py examples/2048_v2/play_dualsense.py
