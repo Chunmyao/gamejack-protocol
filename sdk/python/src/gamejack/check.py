@@ -160,6 +160,40 @@ async def _expect_error_and_close(
         raise AssertionError(f"{label}: expected server to close connection after handshake error")
 
 
+def _sample_params_from_schema(schema: dict[str, Any] | None) -> dict[str, Any]:
+    """Synthesize minimal schema-valid params for required properties."""
+    if not isinstance(schema, dict):
+        return {}
+    props = schema.get("properties")
+    required = schema.get("required")
+    if not isinstance(props, dict) or not isinstance(required, list):
+        return {}
+    sample: dict[str, Any] = {}
+    for key in required:
+        pspec = props.get(key)
+        if not isinstance(pspec, dict):
+            continue
+        if isinstance(pspec.get("enum"), list) and pspec["enum"]:
+            sample[key] = pspec["enum"][0]
+            continue
+        ptype = pspec.get("type")
+        if ptype == "integer":
+            minimum = pspec.get("minimum")
+            sample[key] = int(minimum) if _is_strict_int(minimum) else 0
+        elif ptype == "number":
+            minimum = pspec.get("minimum")
+            sample[key] = minimum if isinstance(minimum, (int, float)) and not isinstance(minimum, bool) else 0
+        elif ptype == "string":
+            sample[key] = ""
+        elif ptype == "boolean":
+            sample[key] = False
+        elif ptype == "array":
+            sample[key] = []
+        elif ptype == "object":
+            sample[key] = {}
+    return sample
+
+
 async def _recv_matching(
     client: GameJackClient,
     target_type: str,
@@ -179,12 +213,15 @@ async def _recv_matching(
         msg = await client.recv(timeout=remaining)
         mtype = msg.get("type")
         if mtype == "frame":
-            validate_frame(msg, action_defs=action_defs, expected_actor=expected_actor, label="pushed frame")
-            last_frame = msg
+            validate_frame(msg, action_defs=action_defs, label="pushed frame")
+            if expected_actor is None or msg.get("actor") == expected_actor:
+                last_frame = msg
         elif mtype in ("ack", "error", "warn", "goal_event"):
             _validate_schema(msg, f"msg:{mtype}")
 
         if mtype == target_type:
+            if target_type == "frame" and expected_actor is not None and msg.get("actor") != expected_actor:
+                continue
             if req_id is None or msg.get("id") == req_id:
                 return msg, last_frame
 
@@ -342,7 +379,8 @@ async def run_conformance(
         if strict_act is not None:
             stale_seq = (int(cur_frame["seq"]) - 1) if int(cur_frame["seq"]) > 0 else 999999
             stale_id = f"gjc_stale_{uuid.uuid4().hex[:8]}"
-            await client.act(strict_act, {}, req_id=stale_id, actor=primary_actor, state_seq=stale_seq)
+            stale_params = _sample_params_from_schema(action_defs[strict_act].get("params"))
+            await client.act(strict_act, stale_params, req_id=stale_id, actor=primary_actor, state_seq=stale_seq)
             stale_ack, maybe_f = await _recv_matching(
                 client,
                 "ack",

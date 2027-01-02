@@ -194,6 +194,58 @@ class TestBlackBoxChecker(unittest.IsolatedAsyncioTestCase):
         self.assertIn("list", proc_help.stdout)
         self.assertNotIn("mcp", proc_help.stdout)
 
+    async def test_run_conformance_seq_stale_with_required_enum_param(self) -> None:
+        from gamejack import ActorSpec
+
+        host = GameJackInHost()
+        host.declare_actors([ActorSpec(actor="player_1", allowed_backends="agent")])
+        host.register_actions(
+            {
+                "pick_cup": {
+                    "kind": "act",
+                    "description": "Pick a cup",
+                    "params": {
+                        "type": "object",
+                        "properties": {"cup": {"type": "string", "enum": ["left", "mid", "right"]}},
+                        "required": ["cup"],
+                    },
+                    "strict_seq": True,
+                },
+            }
+        )
+        host.set_exposed("player_1", "playing", ["pick_cup"])
+        bridge = ThreadedAgentBackend(
+            AgentBackend(
+                host,
+                game_name="enum-param-demo",
+                game_version="0.1.0",
+                bind_host="127.0.0.1",
+                port=0,
+                register_instance=False,
+            )
+        )
+        bridge.start()
+        stop_ev = threading.Event()
+
+        def _ticker() -> None:
+            while not stop_ev.is_set():
+                host.tick(16)
+                for ev in host.poll_actor_events():
+                    if ev.actor == "player_1" and ev.type in ("joined", "reconnected", "sync_requested"):
+                        host.emit_frame("player_1", {"ok": True})
+                bridge.flush_outbound()
+                stop_ev.wait(0.015)
+
+        t = threading.Thread(target=_ticker, name="enum-param-ticker", daemon=True)
+        t.start()
+        try:
+            res = await run_conformance(f"ws://127.0.0.1:{bridge.bound_port}", actors=1, read_only=True)
+            self.assertIn("seq_stale", " | ".join(res["passed"]))
+        finally:
+            stop_ev.set()
+            t.join(timeout=2.0)
+            bridge.stop()
+
 
 if __name__ == "__main__":
     unittest.main()
