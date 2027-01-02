@@ -177,6 +177,50 @@ class GameJackV2Client:
             msg["actor"] = actor
         await self.send_raw(msg)
 
+    async def goal_start(
+        self,
+        action: str,
+        params: dict[str, Any] | None = None,
+        *,
+        goal_id: str | None = None,
+        req_id: str | None = None,
+        actor: str | None = None,
+        state_seq: int | None = None,
+    ) -> tuple[str, str]:
+        rid = req_id or f"r_{uuid.uuid4().hex[:10]}"
+        gid = goal_id or f"g_{uuid.uuid4().hex[:10]}"
+        msg: dict[str, Any] = {
+            "type": "goal.start",
+            "id": rid,
+            "goal_id": gid,
+            "action": action,
+            "params": {} if params is None else params,
+        }
+        if actor is not None:
+            msg["actor"] = actor
+        if state_seq is not None:
+            msg["state_seq"] = state_seq
+        await self.send_raw(msg)
+        return rid, gid
+
+    async def goal_cancel(
+        self,
+        goal_id: str,
+        *,
+        req_id: str | None = None,
+        actor: str | None = None,
+    ) -> str:
+        rid = req_id or f"r_{uuid.uuid4().hex[:10]}"
+        msg: dict[str, Any] = {
+            "type": "goal.cancel",
+            "id": rid,
+            "goal_id": goal_id,
+        }
+        if actor is not None:
+            msg["actor"] = actor
+        await self.send_raw(msg)
+        return rid
+
     async def leave(self, actor: str | None = None) -> None:
         msg: dict[str, Any] = {"type": "leave"}
         if actor is not None:

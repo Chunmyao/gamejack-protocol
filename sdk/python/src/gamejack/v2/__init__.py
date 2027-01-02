@@ -2,6 +2,13 @@
 
 from .agent_backend import AgentBackend, PROTOCOL_MAJOR_V2, ThreadedAgentBackend, loads_strict
 from .client import GameJackV2Client
+from .discovery import (
+    default_registry_dir,
+    is_pid_alive,
+    list_live_instances,
+    register_instance,
+    unregister_instance,
+)
 from .host_in import GameJackInHost
 from .out_pipeline import OutPipeline, OutboundRecord, validate_exposed_name, validate_player_state
 from .params import ALLOWED_SCHEMA_KEYWORDS, validate_params_schema_def, validate_params_value
@@ -39,7 +46,12 @@ __all__ = [
     "OutPipeline",
     "OutboundRecord",
     "ThreadedAgentBackend",
+    "default_registry_dir",
+    "is_pid_alive",
+    "list_live_instances",
     "loads_strict",
+    "register_instance",
+    "unregister_instance",
     "validate_exposed_name",
     "validate_params_schema_def",
     "validate_params_value",

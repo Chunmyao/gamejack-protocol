@@ -185,6 +185,7 @@ class _LiveModeManager:
                 bind_host=self.host_addr,
                 port=self.preferred_port,
                 allowed_origins=self.origins,
+                runtime_mode=self.mode,
             )
             bridge = ThreadedAgentBackend(agent_backend)
             bound_port = bridge.start()
@@ -196,6 +197,7 @@ class _LiveModeManager:
                 bind_host=self.host_addr,
                 port=0,
                 allowed_origins=self.origins,
+                runtime_mode=self.mode,
             )
             bridge = ThreadedAgentBackend(agent_backend)
             bound_port = bridge.start()
@@ -211,6 +213,8 @@ class _LiveModeManager:
 
         if new_mode in ("watch", "assist"):
             self._start_ws_bridge()
+            if self.ws_bridge is not None:
+                self.ws_bridge.update_discovery_meta(mode=new_mode)
         elif self.ws_bridge is not None:
             self.ws_bridge.stop()
             self.ws_bridge = None
@@ -530,6 +534,7 @@ async def _run_headless(
         bind_host=host_addr,
         port=port,
         allowed_origins=origins,
+        runtime_mode="headless",
         on_message_enqueued=lambda: loop.call_soon_threadsafe(wakeup.set),
     )
     bound_port = await backend.start()
@@ -1036,6 +1041,13 @@ def _run_self_test() -> int:
 
 
 def main() -> int:
+    default_port = 8765
+    env_port = os.environ.get("GJ_PORT", "").strip()
+    if env_port:
+        try:
+            default_port = int(env_port)
+        except ValueError:
+            pass
     parser = argparse.ArgumentParser(description="GameJack v2 2048 (gui / headless / watch / assist)")
     parser.add_argument(
         "--mode",
@@ -1044,7 +1056,12 @@ def main() -> int:
         help="Runtime mode (default: gui)",
     )
     parser.add_argument("--host", default="127.0.0.1", help="WebSocket bind host (default: 127.0.0.1)")
-    parser.add_argument("--port", type=int, default=8765, help="WebSocket bind port (default: 8765)")
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=default_port,
+        help=f"WebSocket bind port (default: {default_port}, or GJ_PORT env)",
+    )
     parser.add_argument(
         "--origin",
         action="append",

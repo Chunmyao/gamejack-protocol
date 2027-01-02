@@ -13,11 +13,14 @@ Implements the network plug attached to `GameJackInHost`:
 from __future__ import annotations
 
 import asyncio
+import atexit
 import json
 import secrets
 import threading
+import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import websockets
@@ -26,6 +29,8 @@ from websockets.datastructures import Headers
 from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request, Response
 
+from .discovery import register_instance as _register_instance
+from .discovery import unregister_instance as _unregister_instance
 from .host_in import GameJackInHost
 from .out_pipeline import OutboundRecord
 
@@ -79,6 +84,10 @@ class AgentBackend:
         allow_non_loopback: bool = False,
         retry_after_ms: int = 1000,
         on_message_enqueued: Callable[[], None] | None = None,
+        register_instance: bool = True,
+        game_id: str | None = None,
+        runtime_mode: str | None = None,
+        registry_dir: Path | str | None = None,
     ) -> None:
         if bind_host not in _LOOPBACK_HOSTS and not allow_non_loopback:
             raise ValueError(
@@ -104,6 +113,13 @@ class AgentBackend:
         self._max_actors_per_join = max_actors_per_join
         self._retry_after_ms = retry_after_ms
         self._on_message_enqueued = on_message_enqueued
+        self._register_instance = bool(register_instance)
+        self._game_id = game_id
+        self._runtime_mode = runtime_mode
+        self._registry_dir = registry_dir
+        self._registered_path: Path | None = None
+        self._started_at_ms: int | None = None
+        self._atexit_registered = False
 
         self._server: Server | None = None
         self._conns: dict[str, _ConnState] = {}
@@ -129,7 +145,56 @@ class AgentBackend:
         if not sockets:
             raise RuntimeError("WebSocket server started without bound sockets")
         self.bound_port = int(sockets[0].getsockname()[1])
+        self._started_at_ms = int(time.time() * 1000)
+        if self._register_instance:
+            self._write_discovery_record()
+            if not self._atexit_registered:
+                atexit.register(self._atexit_unregister)
+                self._atexit_registered = True
         return self.bound_port
+
+    def _write_discovery_record(self) -> None:
+        if self.bound_port is None or not self._register_instance:
+            return
+        try:
+            self._registered_path = _register_instance(
+                session_id=self.session_id,
+                game_name=self.game_name,
+                game_version=self.game_version,
+                bind_host=self.bind_host,
+                port=self.bound_port,
+                game_id=self._game_id,
+                mode=self._runtime_mode,
+                started_at_ms=self._started_at_ms,
+                registry_dir=self._registry_dir,
+            )
+        except OSError:
+            pass
+
+    def _remove_discovery_record(self) -> None:
+        try:
+            _unregister_instance(self.session_id, registry_dir=self._registry_dir)
+        except OSError:
+            pass
+        self._registered_path = None
+
+    def _atexit_unregister(self) -> None:
+        if self._registered_path is not None:
+            self._remove_discovery_record()
+
+    def update_discovery_meta(
+        self,
+        *,
+        mode: str | None = None,
+        game_id: str | None = None,
+    ) -> None:
+        """Update live discovery metadata (e.g., runtime mode switch) in place."""
+        if mode is not None:
+            self._runtime_mode = mode
+        if game_id is not None:
+            self._game_id = game_id
+        if self.bound_port is not None and self._register_instance:
+            self._write_discovery_record()
 
     async def stop(self) -> None:
         """Close all client connections and shut down the WebSocket server."""
@@ -143,6 +208,7 @@ class AgentBackend:
             await self._server.wait_closed()
             self._server = None
         self.bound_port = None
+        self._remove_discovery_record()
 
     def _process_request(self, connection: ServerConnection, request: Request) -> Response | None:
         _ = connection
@@ -482,6 +548,15 @@ class ThreadedAgentBackend:
     @property
     def session_id(self) -> str:
         return self.backend.session_id
+
+    def update_discovery_meta(
+        self,
+        *,
+        mode: str | None = None,
+        game_id: str | None = None,
+    ) -> None:
+        """Forward live discovery metadata updates to the underlying `AgentBackend`."""
+        self.backend.update_discovery_meta(mode=mode, game_id=game_id)
 
     def start(self, timeout: float = 5.0) -> int:
         """Start the background asyncio server thread and return the bound TCP port."""
