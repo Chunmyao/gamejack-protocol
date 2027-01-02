@@ -155,6 +155,7 @@ class OutPipeline:
         *,
         max_warn_windows: int = 256,
         max_omniscient_events: int = 4096,
+        max_non_frames_per_actor: int = 1024,
     ) -> None:
         if not isinstance(warn_window_ms, int) or isinstance(warn_window_ms, bool) or warn_window_ms <= 0:
             raise ValueError("warn_window_ms must be a positive integer")
@@ -162,8 +163,15 @@ class OutPipeline:
             raise ValueError("max_warn_windows must be a positive integer")
         if not isinstance(max_omniscient_events, int) or isinstance(max_omniscient_events, bool) or max_omniscient_events <= 0:
             raise ValueError("max_omniscient_events must be a positive integer")
+        if (
+            not isinstance(max_non_frames_per_actor, int)
+            or isinstance(max_non_frames_per_actor, bool)
+            or max_non_frames_per_actor <= 0
+        ):
+            raise ValueError("max_non_frames_per_actor must be a positive integer")
         self._warn_window_ms = warn_window_ms
         self._max_warn_windows = max_warn_windows
+        self._max_non_frames_per_actor = max_non_frames_per_actor
         self._buckets: OrderedDict[str | None, _ActorOutBucket] = OrderedDict()
         self._last_sent_seq: dict[str, int] = {}
         self._spectator_pending: OrderedDict[str | None, OutboundRecord] = OrderedDict()
@@ -219,12 +227,27 @@ class OutPipeline:
         self._omniscient_pending.clear()
         self._omniscient_events.clear()
 
+    def _append_non_frame(self, bucket: _ActorOutBucket, rec: OutboundRecord) -> None:
+        if len(bucket.non_frames) >= self._max_non_frames_per_actor:
+            evict_idx: int | None = None
+            for idx, existing in enumerate(bucket.non_frames):
+                if existing.message.get("type") == "warn":
+                    evict_idx = idx
+                    break
+            if evict_idx is not None:
+                bucket.non_frames.pop(evict_idx)
+            elif rec.message.get("type") == "warn":
+                return
+            else:
+                bucket.non_frames.pop(0)
+        bucket.non_frames.append(rec)
+
     def enqueue_ack(self, conn_id: str | None, msg: dict[str, Any]) -> None:
         """Enqueue an `ack` and drop any unsent older frame for that actor (Spec 8.6)."""
         actor = msg.get("actor")
         bucket = self._bucket(actor if isinstance(actor, str) else None)
         bucket.pending_frame = None
-        bucket.non_frames.append(OutboundRecord(conn_id=conn_id, message=copy.deepcopy(msg)))
+        self._append_non_frame(bucket, OutboundRecord(conn_id=conn_id, message=copy.deepcopy(msg)))
 
     def enqueue_goal_event(self, conn_id: str | None, msg: dict[str, Any]) -> None:
         """Enqueue a `goal_event`; terminal events drop unsent older frames (Spec 8.6)."""
@@ -232,7 +255,7 @@ class OutPipeline:
         bucket = self._bucket(actor if isinstance(actor, str) else None)
         if msg.get("status") in TERMINAL_GOAL_STATUSES:
             bucket.pending_frame = None
-        bucket.non_frames.append(OutboundRecord(conn_id=conn_id, message=copy.deepcopy(msg)))
+        self._append_non_frame(bucket, OutboundRecord(conn_id=conn_id, message=copy.deepcopy(msg)))
 
     def enqueue_barrier_event(
         self,
@@ -244,7 +267,7 @@ class OutPipeline:
         target_actor = actor if actor is not None else (msg.get("actor") if isinstance(msg.get("actor"), str) else None)
         bucket = self._bucket(target_actor)
         bucket.pending_frame = None
-        bucket.non_frames.append(OutboundRecord(conn_id=conn_id, message=copy.deepcopy(msg)))
+        self._append_non_frame(bucket, OutboundRecord(conn_id=conn_id, message=copy.deepcopy(msg)))
 
     def enqueue_non_frame(
         self,
@@ -257,8 +280,9 @@ class OutPipeline:
         """Enqueue a non-frame control message (e.g., `handoff`) without dropping pending frames."""
         target_actor = actor if actor is not None else (msg.get("actor") if isinstance(msg.get("actor"), str) else None)
         bucket = self._bucket(target_actor)
-        bucket.non_frames.append(
-            OutboundRecord(conn_id=conn_id, message=copy.deepcopy(msg), expires_at_ms=expires_at_ms)
+        self._append_non_frame(
+            bucket,
+            OutboundRecord(conn_id=conn_id, message=copy.deepcopy(msg), expires_at_ms=expires_at_ms),
         )
 
     def enqueue_thought_event(self, conn_id: str | None, msg: dict[str, Any]) -> None:
@@ -273,7 +297,7 @@ class OutPipeline:
     ) -> None:
         """Enqueue a protocol `error` (never dropped)."""
         bucket = self._bucket(actor)
-        bucket.non_frames.append(OutboundRecord(conn_id=conn_id, message=copy.deepcopy(msg)))
+        self._append_non_frame(bucket, OutboundRecord(conn_id=conn_id, message=copy.deepcopy(msg)))
 
     def enqueue_spectator_frame(self, conn_id: str | None, msg: dict[str, Any]) -> None:
         """Validate and coalesce a public read-only spectator frame."""
@@ -425,7 +449,7 @@ class OutPipeline:
         }
         if win.extra:
             warn_msg.update(win.extra)
-        self._bucket(actor).non_frames.append(OutboundRecord(conn_id=win.conn_id, message=warn_msg))
+        self._append_non_frame(self._bucket(actor), OutboundRecord(conn_id=win.conn_id, message=warn_msg))
 
     def _flush_unauth_warn_key(
         self,

@@ -100,6 +100,26 @@ def _validate_const_or_enum_value(val: Any, path: str, depth: int = 0) -> None:
             _validate_const_or_enum_value(v, f"{path}.{k}", depth + 1)
 
 
+def _validate_finite_tree(value: Any, path: str, depth: int = 0) -> tuple[bool, str | None, str | None]:
+    if depth > _MAX_PARAMS_DEPTH:
+        return False, path, f"maximum nesting depth ({_MAX_PARAMS_DEPTH}) exceeded"
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and not _is_number(value):
+        return False, path, "numeric value out of supported finite range"
+    if isinstance(value, list):
+        for idx, item in enumerate(value):
+            ok, err_path, msg = _validate_finite_tree(item, f"{path}[{idx}]", depth + 1)
+            if not ok:
+                return False, err_path, msg
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            if not isinstance(k, str):
+                return False, path, "object contains non-string key"
+            ok, err_path, msg = _validate_finite_tree(v, f"{path}.{k}", depth + 1)
+            if not ok:
+                return False, err_path, msg
+    return True, None, None
+
+
 def _check_safe_regex(pattern: str, path: str) -> None:
     if len(pattern) > _MAX_PATTERN_LEN:
         raise ValueError(f"{path}.pattern exceeds max length ({_MAX_PATTERN_LEN})")
@@ -163,8 +183,15 @@ def validate_params_schema_def(schema: Any, path: str = "params", _depth: int = 
     if "description" in schema and not isinstance(schema["description"], str):
         raise ValueError(f"{path}.description must be a string")
 
-    if "examples" in schema and not isinstance(schema["examples"], list):
-        raise ValueError(f"{path}.examples must be an array")
+    if "default" in schema:
+        _validate_const_or_enum_value(schema["default"], f"{path}.default", _depth + 1)
+
+    if "examples" in schema:
+        examples_vals = schema["examples"]
+        if not isinstance(examples_vals, list):
+            raise ValueError(f"{path}.examples must be an array")
+        for idx, item in enumerate(examples_vals):
+            _validate_const_or_enum_value(item, f"{path}.examples[{idx}]", _depth + 1)
 
     if "properties" in schema:
         props = schema["properties"]
@@ -268,6 +295,11 @@ def validate_params_value(
                 ok, err_path, msg = validate_params_value(schema["items"], item, f"{path}[{idx}]", _depth + 1)
                 if not ok:
                     return False, err_path, msg
+        else:
+            for idx, item in enumerate(value):
+                ok, err_path, msg = _validate_finite_tree(item, f"{path}[{idx}]", _depth + 1)
+                if not ok:
+                    return False, err_path, msg
 
     if isinstance(value, dict):
         props: dict[str, Any] = schema.get("properties", {})
@@ -288,6 +320,10 @@ def validate_params_value(
                 return False, sub_path, f"unexpected property {key!r}"
             elif isinstance(additional, dict):
                 ok, err_path, msg = validate_params_value(additional, prop_val, sub_path, _depth + 1)
+                if not ok:
+                    return False, err_path, msg
+            elif additional is True:
+                ok, err_path, msg = _validate_finite_tree(prop_val, sub_path, _depth + 1)
                 if not ok:
                     return False, err_path, msg
 

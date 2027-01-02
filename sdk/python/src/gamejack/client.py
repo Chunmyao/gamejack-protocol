@@ -9,6 +9,7 @@ import json
 import socket
 import time
 import uuid
+from collections import OrderedDict
 from collections.abc import Iterable
 from typing import Any
 from urllib.parse import urlparse
@@ -65,6 +66,11 @@ def validate_handoff_target(
         raise ValueError(f"Invalid handoff target_uri: {target_uri!r}")
 
     target_host = parsed_target.hostname.lower()
+    if allowed_hosts is not None:
+        whitelist = {h.lower() for h in allowed_hosts}
+        if target_host not in whitelist:
+            raise ValueError(f"Handoff target host {target_host!r} is not in allowed_hosts")
+
     source_is_loopback = _is_loopback_uri(source_uri)
 
     if not source_is_loopback:
@@ -91,11 +97,6 @@ def validate_handoff_target(
                 resolved_ip = ipaddress.ip_address(resolved_ip_str)
                 _assert_public_global_ip(resolved_ip, target_uri)
 
-    if allowed_hosts is not None:
-        whitelist = {h.lower() for h in allowed_hosts}
-        if target_host not in whitelist:
-            raise ValueError(f"Handoff target host {target_host!r} is not in allowed_hosts")
-
 
 class GameJackClient:
     """Async WebSocket client speaking GameJack Protocol."""
@@ -117,7 +118,7 @@ class GameJackClient:
         self.last_frame: dict[str, dict[str, Any]] = {}
         self._max_handoffs_per_minute = max(1, int(max_handoffs_per_minute))
         self._handoff_timestamps: list[float] = []
-        self._handoff_received_at: dict[tuple[str, str], float] = {}
+        self._handoff_received_at: OrderedDict[tuple[str, str], float] = OrderedDict()
         self._handoff_lock = asyncio.Lock()
 
     async def __aenter__(self) -> GameJackClient:
@@ -140,7 +141,7 @@ class GameJackClient:
         self.tokens = {}
         self.current_seq = {}
         self.last_frame = {}
-        self._handoff_received_at = {}
+        self._handoff_received_at = OrderedDict()
 
     async def connect(
         self,
@@ -202,7 +203,11 @@ class GameJackClient:
                 if raw_caps is None:
                     caps: dict[str, bool] = {}
                 elif isinstance(raw_caps, dict):
-                    caps = {str(k): bool(v) for k, v in raw_caps.items()}
+                    caps = {}
+                    for k, v in raw_caps.items():
+                        if not isinstance(k, str) or not isinstance(v, bool):
+                            raise ValueError("Invalid joined.capabilities: keys must be str and values must be bool")
+                        caps[k] = v
                 else:
                     raise ValueError("Invalid joined.capabilities")
                 if auth is not None and not caps.get("auth", False):
@@ -244,6 +249,8 @@ class GameJackClient:
                         or aseq < 0
                     ):
                         raise ValueError("Invalid joined.actors[] entry fields")
+                    if aname in parsed_tokens:
+                        raise ValueError(f"Duplicate actor name in joined.actors: {aname!r}")
                     if isinstance(a.get("action_defs"), dict):
                         actor_adefs[aname] = copy.deepcopy(a["action_defs"])
                     else:
@@ -273,7 +280,7 @@ class GameJackClient:
         self.tokens = parsed_tokens
         self.current_seq = parsed_seqs
         self.last_frame = {}
-        self._handoff_received_at = {}
+        self._handoff_received_at = OrderedDict()
         return reply
 
     def get_action_defs(self, actor: str | None = None) -> dict[str, dict[str, Any]]:
@@ -290,6 +297,14 @@ class GameJackClient:
         actor = msg.get("actor")
         if not isinstance(actor, str) or not actor or actor in RESERVED_ACTOR_NAMES or actor not in self.tokens:
             return
+        has_seq = "current_seq" in msg and msg["current_seq"] is not None
+        seq = msg.get("current_seq")
+        if has_seq:
+            if not isinstance(seq, int) or isinstance(seq, bool) or seq < 0 or seq > 10**18:
+                return
+            prev = self.current_seq.get(actor)
+            if prev is not None and seq < prev:
+                return
         replace = bool(msg.get("replace", False))
         upsert = msg.get("upsert") if isinstance(msg.get("upsert"), dict) else {}
         remove = msg.get("remove") if isinstance(msg.get("remove"), list) else []
@@ -302,11 +317,8 @@ class GameJackClient:
             if isinstance(name, str) and isinstance(definition, dict):
                 current[name] = copy.deepcopy(definition)
         self.actor_action_defs[actor] = current
-        seq = msg.get("current_seq")
-        if isinstance(seq, int) and not isinstance(seq, bool) and seq >= 0:
-            prev = self.current_seq.get(actor)
-            if prev is None or seq >= prev:
-                self.current_seq[actor] = seq
+        if has_seq:
+            self.current_seq[actor] = seq
         if len(self.actors) == 1 and self.actors[0].get("actor") == actor:
             self.action_defs = copy.deepcopy(current)
 
@@ -339,7 +351,11 @@ class GameJackClient:
                 actor = msg.get("actor")
                 t_uri = msg.get("target_uri")
                 if isinstance(actor, str) and isinstance(t_uri, str):
-                    self._handoff_received_at[(actor, t_uri)] = time.monotonic()
+                    key = (actor, t_uri)
+                    if key not in self._handoff_received_at and len(self._handoff_received_at) >= 256:
+                        self._handoff_received_at.popitem(last=False)
+                    self._handoff_received_at[key] = time.monotonic()
+                    self._handoff_received_at.move_to_end(key)
             return msg
 
     async def send_raw(self, payload: dict[str, Any] | str) -> None:
@@ -525,6 +541,8 @@ class GameJackClient:
                 raise RuntimeError(
                     f"Handoff loop guard triggered: exceeded {self._max_handoffs_per_minute} handoffs in 60s"
                 )
+            # Reserve slot before DNS validation/dialing so failed DNS attempts still count toward rate limit
+            self._handoff_timestamps.append(now)
 
             await asyncio.wait_for(
                 asyncio.to_thread(
@@ -540,10 +558,6 @@ class GameJackClient:
             # Re-check expiry after DNS lookup before dialing
             if expires_ms is not None and rec_at is not None and (time.monotonic() - rec_at) * 1000.0 >= expires_ms:
                 raise TimeoutError(f"Handoff ticket expired after {expires_ms} ms")
-
-            # Reserve slot before dialing so concurrent callers cannot overshoot max_handoffs_per_minute
-            attempt_ts = time.monotonic()
-            self._handoff_timestamps.append(attempt_ts)
 
             target_client = GameJackClient(target_uri, max_handoffs_per_minute=self._max_handoffs_per_minute)
             target_client._handoff_timestamps = list(self._handoff_timestamps)
@@ -562,6 +576,8 @@ class GameJackClient:
                 await target_client.close()
                 return target_client, reply
 
+            self._handoff_received_at.pop((actor, target_uri), None)
+
             if self._ws is not None:
                 try:
                     await self.leave(actor=actor)
@@ -569,6 +585,12 @@ class GameJackClient:
                     await self.close()
                 except Exception:
                     await self.close()
+                else:
+                    self.tokens.pop(actor, None)
+                    self.actors = [a for a in self.actors if a.get("actor") != actor]
+                    self.actor_action_defs.pop(actor, None)
+                    self.current_seq.pop(actor, None)
+                    self.last_frame.pop(actor, None)
             return target_client, reply
 
     async def _close_ws(self) -> None:

@@ -1777,6 +1777,373 @@ class AuditReportHardeningTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await b_slow.stop()
 
+    async def test_per_session_dynamic_handoff_enforcement_and_post_drain_recheck(self) -> None:
+        from gamejack.out_pipeline import OutboundRecord
+
+        clock = _FakeClock(1000)
+        host = GameJackInHost(clock_ms=clock, allow_dynamic_actions=True, allow_handoff=True)
+        host.register_actions(_street_actions())
+        host.declare_actors([ActorSpec("p1"), ActorSpec("p2")])
+        host.set_exposed("p1", "lobby", ["street.chat"])
+        host.set_exposed("p2", "lobby", ["street.chat"])
+
+        backend = AgentBackend(
+            host,
+            game_name="caps-gate-demo",
+            port=0,
+            loopback_auth_delay_ms=0,
+            register_instance=False,
+        )
+        port = await backend.start()
+        uri = f"ws://127.0.0.1:{port}"
+        try:
+            async with GameJackClient(uri) as c_plain, GameJackClient(uri) as c_optin:
+                j_plain = _validate(await c_plain.connect())
+                j_optin = _validate(await c_optin.connect(extensions=["dynamic_actions", "handoff"]))
+                self.assertFalse(j_plain["capabilities"]["dynamic_actions"])
+                self.assertFalse(j_plain["capabilities"]["handoff"])
+                self.assertTrue(j_optin["capabilities"]["dynamic_actions"])
+                self.assertTrue(j_optin["capabilities"]["handoff"])
+                a_plain = j_plain["actors"][0]["actor"]
+                a_optin = j_optin["actors"][0]["actor"]
+                tok_optin = j_optin["actors"][0]["token"]
+                host.tick(16)
+
+                # Unnegotiated client must NOT receive actions_updated or handoff
+                host.update_actor_actions(a_plain, upsert=_cartridge_actions())
+                host.emit_handoff(
+                    a_plain,
+                    uri,
+                    auth={"scheme": "handoff_ticket", "credential": "secret_plain"},
+                    expires_ms=5000,
+                )
+                host.update_actor_actions(a_optin, upsert=_cartridge_actions())
+                host.emit_handoff(
+                    a_optin,
+                    uri,
+                    auth={"scheme": "handoff_ticket", "credential": "secret_optin"},
+                    expires_ms=5000,
+                )
+                await backend.flush_outbound()
+
+                with self.assertRaises(asyncio.TimeoutError):
+                    await c_plain.recv(timeout=0.1)
+
+                m1 = _validate(await c_optin.recv(timeout=1.0))
+                m2 = _validate(await c_optin.recv(timeout=1.0))
+                self.assertEqual([m1["type"], m2["type"]], ["actions_updated", "handoff"])
+
+                # Post-drain expired handoff MUST NOT be sent by send_records()
+                conn_id_optin = next(cid for cid, c in backend._conns.items() if a_optin in c.actors)
+                expired_rec = OutboundRecord(
+                    conn_id=conn_id_optin,
+                    message={
+                        "type": "handoff",
+                        "actor": a_optin,
+                        "target_uri": uri,
+                        "auth": {"scheme": "handoff_ticket", "credential": "expired_cred"},
+                    },
+                    expires_at_ms=clock() - 1,
+                )
+                self.assertEqual(await backend.send_records([expired_rec]), 0)
+
+                # Post-drain stale-ownership handoff MUST NOT be sent after reconnect takeover
+                stale_rec = OutboundRecord(
+                    conn_id=conn_id_optin,
+                    message={
+                        "type": "handoff",
+                        "actor": a_optin,
+                        "target_uri": uri,
+                        "auth": {"scheme": "handoff_ticket", "credential": "stale_cred"},
+                    },
+                    expires_at_ms=clock() + 60_000,
+                )
+                async with GameJackClient(uri) as c_new:
+                    await c_new.connect(token=tok_optin, extensions=["handoff"])
+                    self.assertEqual(await backend.send_records([stale_rec]), 0)
+
+                    # Concurrent send_records() on same connection serialize cleanly
+                    conn_id_new = next(cid for cid, c in backend._conns.items() if a_optin in c.actors)
+                    r1 = OutboundRecord(
+                        conn_id=conn_id_new,
+                        message={"type": "frame", "actor": a_optin, "seq": 10, "exposed": {"name": "lobby", "actions": []}, "state": {"n": 1}},
+                    )
+                    r2 = OutboundRecord(
+                        conn_id=conn_id_new,
+                        message={"type": "frame", "actor": a_optin, "seq": 11, "exposed": {"name": "lobby", "actions": []}, "state": {"n": 2}},
+                    )
+                    res = await asyncio.gather(backend.send_records([r1]), backend.send_records([r2]))
+                    self.assertEqual(sum(res), 2)
+                    seqs = [(await c_new.recv())["seq"], (await c_new.recv())["seq"]]
+                    self.assertEqual(sorted(seqs), [10, 11])
+        finally:
+            await backend.stop()
+
+    async def test_non_frames_cap_inbox_signaling_and_threaded_backpressure(self) -> None:
+        from gamejack import OutPipeline, ThreadedAgentBackend
+
+        # OutPipeline non_frames cap evicts warns before acks
+        out = OutPipeline(warn_window_ms=10, max_non_frames_per_actor=4)
+        for i in range(5):
+            out.record_warn("c1", "p1", f"sig_{i}", "rate_limited", now_ms=0)
+        out.enqueue_ack("c1", {"type": "ack", "actor": "p1", "id": "r1", "ok": True})
+        flushed = out.flush(now_ms=100)
+        self.assertEqual(len(flushed), 4)
+        self.assertTrue(any(r.message["type"] == "ack" and r.message["id"] == "r1" for r in flushed))
+
+        # Inbox full signals act with action_failed ack, while goal.cancel / sync still enter via headroom
+        host = GameJackInHost(max_inbox_size=2)
+        host.register_actions(
+            {
+                "step": {"kind": "act", "description": "step", "params": {"type": "object", "properties": {}}},
+                "dig": {"kind": "goal", "description": "dig", "params": {"type": "object", "properties": {}}},
+            }
+        )
+        host.declare_actors([ActorSpec("p1")])
+        host.set_exposed("p1", "play", ["step", "dig"])
+        backend = AgentBackend(host, game_name="inbox-full-demo", port=0, loopback_auth_delay_ms=0, register_instance=False)
+        port = await backend.start()
+        uri = f"ws://127.0.0.1:{port}"
+        try:
+            async with GameJackClient(uri) as c:
+                await c.connect()
+                # Host has not ticked yet, so attach_conn occupies 1 slot; fill 2nd slot
+                self.assertTrue(host.submit_network_message("dummy", {"type": "sync"}))
+                # Act now overflows max_inbox_size=2 and must get explicit ack(ok=False, code="action_failed")
+                await c.act("step", {}, req_id="r_full", actor="p1")
+                ack_full = _validate(await c.recv())
+                self.assertEqual(ack_full["type"], "ack")
+                self.assertFalse(ack_full["ok"])
+                self.assertEqual(ack_full["code"], "action_failed")
+                # Reserved headroom still accepts goal.cancel & sync
+                self.assertTrue(host.submit_network_message("dummy", {"type": "goal.cancel", "id": "rc1", "goal_id": "g1"}))
+                self.assertTrue(host.submit_network_message("dummy", {"type": "sync"}))
+        finally:
+            await backend.stop()
+
+        # ThreadedAgentBackend backpressure returns 0 BEFORE draining OutPipeline
+        host_t = GameJackInHost()
+        host_t.register_actions(_street_actions())
+        host_t.declare_actors([ActorSpec("p1")])
+        host_t.set_exposed("p1", "lobby", ["street.chat"])
+        backend_t = AgentBackend(host_t, game_name="threaded-bp", port=0, loopback_auth_delay_ms=0, register_instance=False)
+        tbackend = ThreadedAgentBackend(backend_t, max_queued_batches=1)
+        tport = tbackend.start()
+        turi = f"ws://127.0.0.1:{tport}"
+        try:
+            async with GameJackClient(turi) as ct:
+                await ct.connect()
+                host_t.tick(16)
+                await ct.act("street.chat", {"text": "hi"}, req_id="r_bp")
+                await asyncio.sleep(0.03)
+                host_t.tick(16)
+                acts = host_t.poll_acts("p1")
+                host_t.emit_ack("p1", acts[0].req_id, ok=True)
+                # Simulate full sender queue before flush_outbound()
+                with tbackend._flush_lock:
+                    tbackend._pending_batches = 1
+                self.assertEqual(tbackend.flush_outbound(), 0)
+                with tbackend._flush_lock:
+                    tbackend._pending_batches = 0
+                # Record MUST still be waiting in OutPipeline and delivered on next flush
+                self.assertEqual(tbackend.flush_outbound(), 1)
+                ack_t = _validate(await ct.recv(timeout=2.0))
+                self.assertEqual(ack_t["type"], "ack")
+                self.assertTrue(ack_t["ok"])
+        finally:
+            tbackend.stop()
+
+    async def test_emit_ack_auth_result_params_and_client_strict_hygiene(self) -> None:
+        from gamejack import validate_handoff_target, validate_params_schema_def
+
+        # emit_ack hardening
+        host = GameJackInHost(allow_dynamic_actions=True)
+        host.register_actions(
+            {
+                "step": {"kind": "act", "description": "step", "params": {"type": "object", "properties": {}}},
+                "dig": {"kind": "goal", "description": "dig", "params": {"type": "object", "properties": {}}},
+            }
+        )
+        host.declare_actors([ActorSpec("p1")])
+        host.set_exposed("p1", "play", ["step", "dig"])
+        host.attach_connection("c1", ["p1"])
+        host.tick(16)
+        host.submit_network_message("c1", {"type": "act", "id": "r1", "action": "step", "params": {}})
+        host.tick(16)
+        host.poll_acts("p1")
+        with self.assertRaises(ValueError):
+            host.emit_ack("p1", "r1", ok=True, payload="not-a-dict")  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            host.emit_ack("p1", "r1", ok=True, payload={"goal_status": "succeeded"})
+        with self.assertRaises(ValueError):
+            host.emit_ack("p1", "r1", ok=True, payload={"goal_id": "g_fake"})
+        with self.assertRaises(ValueError):
+            host.emit_ack("p1", "r1", ok=False, code="seq_stale", payload={"current_seq": 10**400})
+        host.emit_ack("p1", "r1", ok=True)
+        with self.assertRaises(ValueError):
+            host.emit_ack("p1", "r1", ok=False, code="action_failed")
+
+        # params: untyped array, additionalProperties: True, default/examples
+        self.assertFalse(validate_params_value({"type": "array"}, [10**400])[0])
+        self.assertFalse(validate_params_value({"type": "object", "additionalProperties": True}, {"x": {"y": 10**400}})[0])
+        with self.assertRaises(ValueError):
+            validate_params_schema_def({"type": "object", "properties": {"n": {"default": 10**400}}})
+        with self.assertRaises(ValueError):
+            validate_params_schema_def({"type": "object", "properties": {"n": {"examples": [10**400]}}})
+
+        # AuthResult field validation & async callable object
+        class _AsyncCallableVerifier:
+            async def __call__(self, _auth: Any, _role: str, _msg: Any) -> AuthResult:
+                return AuthResult(ok=True, allowed_roles=("actor",))
+
+        b_ac = AgentBackend(
+            host,
+            game_name="async-callable",
+            port=0,
+            require_auth=True,
+            auth_verifier=_AsyncCallableVerifier(),
+            loopback_auth_delay_ms=0,
+            register_instance=False,
+        )
+        p_ac = await b_ac.start()
+        try:
+            async with GameJackClient(f"ws://127.0.0.1:{p_ac}") as cac:
+                j_ac = await cac.connect(auth={"scheme": "bearer", "credential": "ok"})
+                self.assertEqual(j_ac["type"], "joined")
+        finally:
+            await b_ac.stop()
+
+        for bad_res in (
+            AuthResult(ok="no", allowed_roles=("actor",)),  # type: ignore[arg-type]
+            AuthResult(ok=True, allowed_roles=None),  # type: ignore[arg-type]
+        ):
+            def _make_bad(res: AuthResult) -> Any:
+                return lambda _a, _r, _m: res
+
+            host_b = GameJackInHost()
+            host_b.register_actions(_street_actions())
+            host_b.declare_actors([ActorSpec("p1")])
+            b_bad = AgentBackend(
+                host_b,
+                game_name="bad-auth-fields",
+                port=0,
+                require_auth=True,
+                auth_verifier=_make_bad(bad_res),
+                loopback_auth_delay_ms=0,
+                register_instance=False,
+            )
+            p_bad = await b_bad.start()
+            try:
+                async with GameJackClient(f"ws://127.0.0.1:{p_bad}") as cbad:
+                    err = await cbad.connect(auth={"scheme": "bearer", "credential": "x"})
+                    self.assertEqual(err["code"], "auth_failed")
+            finally:
+                await b_bad.stop()
+
+        # validate_handoff_target checks allowed_hosts BEFORE DNS
+        with self.assertRaisesRegex(ValueError, "allowed_hosts"):
+            validate_handoff_target(
+                "wss://origin.example:443",
+                "wss://nonexistent.invalid.example:443",
+                allowed_hosts=("good.example",),
+                resolve_dns=True,
+            )
+
+        # Client strict capabilities bool & duplicate actors check
+        async def _fake_server_bad_caps(ws: Any) -> None:
+            _ = await ws.recv()
+            await ws.send(
+                json.dumps(
+                    {
+                        "type": "joined",
+                        "v": "1",
+                        "session_id": "ses_1",
+                        "game": {"name": "x", "version": "1"},
+                        "actors": [{"actor": "p1", "token": "tok_" + ("a" * 32), "current_seq": 0, "exposed": {"name": "lobby", "actions": []}}],
+                        "action_defs": {},
+                        "capabilities": {"auth": "false"},
+                    }
+                )
+            )
+
+        async def _fake_server_dup_actors(ws: Any) -> None:
+            _ = await ws.recv()
+            await ws.send(
+                json.dumps(
+                    {
+                        "type": "joined",
+                        "v": "1",
+                        "session_id": "ses_1",
+                        "game": {"name": "x", "version": "1"},
+                        "actors": [
+                            {"actor": "p1", "token": "tok_" + ("a" * 32), "current_seq": 0, "exposed": {"name": "lobby", "actions": []}},
+                            {"actor": "p1", "token": "tok_" + ("b" * 32), "current_seq": 0, "exposed": {"name": "lobby", "actions": []}},
+                        ],
+                        "action_defs": {},
+                        "capabilities": {},
+                    }
+                )
+            )
+
+        s1 = await websockets.asyncio.server.serve(_fake_server_bad_caps, "127.0.0.1", 0)
+        s2 = await websockets.asyncio.server.serve(_fake_server_dup_actors, "127.0.0.1", 0)
+        try:
+            async with GameJackClient(f"ws://127.0.0.1:{s1.sockets[0].getsockname()[1]}") as c1:
+                with self.assertRaises(ValueError):
+                    await c1.connect()
+            async with GameJackClient(f"ws://127.0.0.1:{s2.sockets[0].getsockname()[1]}") as c2:
+                with self.assertRaises(ValueError):
+                    await c2.connect()
+        finally:
+            s1.close()
+            s2.close()
+            await s1.wait_closed()
+            await s2.wait_closed()
+
+        # _apply_actions_updated drops stale seq and oversized seq
+        c_upd = GameJackClient("ws://127.0.0.1:1")
+        c_upd.actors = [{"actor": "p1"}]
+        c_upd.tokens = {"p1": "tok_" + ("a" * 32)}
+        c_upd.current_seq = {"p1": 5}
+        c_upd.actor_action_defs = {"p1": {"keep": {"kind": "act"}}}
+        c_upd._apply_actions_updated({"type": "actions_updated", "actor": "p1", "current_seq": 4, "replace": True, "upsert": {}})
+        c_upd._apply_actions_updated({"type": "actions_updated", "actor": "p1", "current_seq": 10**400, "replace": True, "upsert": {}})
+        self.assertIn("keep", c_upd.actor_action_defs["p1"])
+        self.assertEqual(c_upd.current_seq["p1"], 5)
+
+        # follow_handoff consumes ticket & clears source actor token (replay fails)
+        h_src = GameJackInHost(allow_handoff=True)
+        h_src.register_actions(_street_actions())
+        h_src.declare_actors([ActorSpec("p1")])
+        h_src.set_exposed("p1", "lobby", ["street.chat"])
+        h_dst = GameJackInHost()
+        h_dst.register_actions(_street_actions())
+        h_dst.declare_actors([ActorSpec("p2")])
+        h_dst.set_exposed("p2", "lobby", ["street.chat"])
+        b_src = AgentBackend(h_src, game_name="src", port=0, loopback_auth_delay_ms=0, register_instance=False)
+        b_dst = AgentBackend(h_dst, game_name="dst", port=0, loopback_auth_delay_ms=0, register_instance=False)
+        p_src = await b_src.start()
+        p_dst = await b_dst.start()
+        try:
+            async with GameJackClient(f"ws://127.0.0.1:{p_src}") as c_src:
+                await c_src.connect(extensions=["handoff"])
+                h_src.tick(16)
+                dst_uri = f"ws://127.0.0.1:{p_dst}"
+                h_src.emit_handoff("p1", dst_uri, expires_ms=10_000)
+                await b_src.flush_outbound()
+                h_msg = await c_src.recv()
+                c_dst, j_dst = await c_src.follow_handoff(h_msg)
+                try:
+                    self.assertEqual(j_dst["type"], "joined")
+                    self.assertNotIn("p1", c_src.tokens)
+                    with self.assertRaises(ValueError):
+                        await c_src.follow_handoff(h_msg)
+                finally:
+                    await c_dst.close()
+        finally:
+            await b_src.stop()
+            await b_dst.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

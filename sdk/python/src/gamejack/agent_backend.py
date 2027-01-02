@@ -110,9 +110,12 @@ class _ConnState:
     omniscient: bool = False
     authenticated: bool = False
     thought_enabled: bool = False
+    dynamic_actions_enabled: bool = False
+    handoff_enabled: bool = False
     enabled_extensions: set[str] = field(default_factory=set)
     actors: list[str] = field(default_factory=list)
     actor_gens: dict[str, int] = field(default_factory=dict)
+    send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 AuthVerifier = Callable[[dict[str, Any] | None, str, dict[str, Any]], AuthResult]
@@ -346,27 +349,51 @@ class AgentBackend:
             if conn is None:
                 return 0
             count = 0
-            for rec in recs:
-                try:
-                    payload = json.dumps(rec.message, ensure_ascii=False, allow_nan=False)
-                    await asyncio.wait_for(conn.ws.send(payload), timeout=5.0)
-                    count += 1
-                except asyncio.TimeoutError:
-                    self._conns.pop(conn_id, None)
+            async with conn.send_lock:
+                if self._conns.get(conn_id) is not conn:
+                    return 0
+                for rec in recs:
+                    if rec.expires_at_ms is not None and self.host._clock_ms() >= rec.expires_at_ms:
+                        continue
+                    mtype = rec.message.get("type")
+                    if mtype == "handoff":
+                        target_actor = rec.message.get("actor")
+                        if (
+                            not conn.handoff_enabled
+                            or not isinstance(target_actor, str)
+                            or target_actor not in conn.actors
+                            or conn.actor_gens.get(target_actor) != self._actor_gen.get(target_actor)
+                        ):
+                            continue
+                    elif mtype == "actions_updated":
+                        target_actor = rec.message.get("actor")
+                        if not conn.dynamic_actions_enabled:
+                            continue
+                        if isinstance(target_actor, str) and (
+                            target_actor not in conn.actors
+                            or conn.actor_gens.get(target_actor) != self._actor_gen.get(target_actor)
+                        ):
+                            continue
                     try:
-                        await asyncio.wait_for(conn.ws.close(code=1011, reason="send timeout"), timeout=1.0)
-                    except Exception:
-                        transport = getattr(conn.ws, "transport", None)
-                        if transport is not None:
-                            try:
-                                transport.abort()
-                            except Exception:
-                                pass
-                    break
-                except (ConnectionClosed, OSError):
-                    break
-                except (TypeError, ValueError, UnicodeEncodeError):
-                    continue
+                        payload = json.dumps(rec.message, ensure_ascii=False, allow_nan=False)
+                        await asyncio.wait_for(conn.ws.send(payload), timeout=5.0)
+                        count += 1
+                    except asyncio.TimeoutError:
+                        self._conns.pop(conn_id, None)
+                        try:
+                            await asyncio.wait_for(conn.ws.close(code=1011, reason="send timeout"), timeout=1.0)
+                        except Exception:
+                            transport = getattr(conn.ws, "transport", None)
+                            if transport is not None:
+                                try:
+                                    transport.abort()
+                                except Exception:
+                                    pass
+                        break
+                    except (ConnectionClosed, OSError):
+                        break
+                    except (TypeError, ValueError, UnicodeEncodeError):
+                        continue
             return count
 
         if len(grouped) == 1:
@@ -554,7 +581,7 @@ class AgentBackend:
         req = set(requested_extensions) if requested_extensions is not None else None
         return {
             "copilot": False,
-            "spectator": self._allow_spectators,
+            "spectator": self._allow_spectators or bool(omniscient_granted),
             "spectator_omniscient": (
                 self._allow_omniscient_spectators
                 if omniscient_granted is None
@@ -660,16 +687,43 @@ class AgentBackend:
 
         if self._auth_verifier is not None and (self._require_auth or auth_payload is not None):
             try:
-                if inspect.iscoroutinefunction(self._auth_verifier):
+                is_async_callable = inspect.iscoroutinefunction(self._auth_verifier) or inspect.iscoroutinefunction(
+                    getattr(self._auth_verifier, "__call__", None)
+                )
+                if is_async_callable:
                     auth_verdict = await asyncio.wait_for(
                         self._auth_verifier(auth_payload, role, msg), timeout=5.0
                     )
                 else:
-                    auth_verdict = await asyncio.wait_for(
+                    raw_res = await asyncio.wait_for(
                         asyncio.to_thread(self._auth_verifier, auth_payload, role, msg), timeout=5.0
                     )
+                    if inspect.isawaitable(raw_res):
+                        auth_verdict = await asyncio.wait_for(raw_res, timeout=5.0)
+                    else:
+                        auth_verdict = raw_res
                 if not isinstance(auth_verdict, AuthResult):
                     raise TypeError("auth_verifier must return AuthResult")
+                if not isinstance(auth_verdict.ok, bool):
+                    raise TypeError("AuthResult.ok must be a bool")
+                if not isinstance(auth_verdict.allow_omniscient, bool):
+                    raise TypeError("AuthResult.allow_omniscient must be a bool")
+                if not isinstance(auth_verdict.allowed_roles, (tuple, list, set, frozenset)) or not all(
+                    isinstance(r, str) for r in auth_verdict.allowed_roles
+                ):
+                    raise TypeError("AuthResult.allowed_roles must be a collection of strings")
+                if auth_verdict.actors is not None and (
+                    not isinstance(auth_verdict.actors, (tuple, list, set, frozenset))
+                    or not all(isinstance(a, str) and a for a in auth_verdict.actors)
+                ):
+                    raise TypeError("AuthResult.actors must be None or a collection of non-empty strings")
+                if auth_verdict.schemes is not None and (
+                    not isinstance(auth_verdict.schemes, (tuple, list, set, frozenset))
+                    or not all(isinstance(s, str) and s for s in auth_verdict.schemes)
+                ):
+                    raise TypeError("AuthResult.schemes must be None or a collection of non-empty strings")
+                if auth_verdict.code is not None and not isinstance(auth_verdict.code, str):
+                    raise TypeError("AuthResult.code must be None or a string")
             except Exception:
                 retry_ms = await self._apply_auth_failure_penalty(peer_host, is_loopback)
                 extra_fail = {"retry_after_ms": retry_ms} if retry_ms is not None else None
@@ -717,6 +771,7 @@ class AgentBackend:
             conn.joined = True
             conn.spectator = True
             conn.omniscient = grant_omniscient
+            conn.enabled_extensions = set(ext_list)
             self._spectator_conns.add(conn.conn_id)
             if grant_omniscient:
                 init_frame = self.host.attach_omniscient_spectator(conn.conn_id)
@@ -827,6 +882,10 @@ class AgentBackend:
         conn.joined = True
         conn.enabled_extensions = set(ext_list)
         conn.thought_enabled = self.host.allow_thoughts and ("thought" in conn.enabled_extensions)
+        conn.dynamic_actions_enabled = self.host.allow_dynamic_actions and (
+            "dynamic_actions" in conn.enabled_extensions
+        )
+        conn.handoff_enabled = self.host.allow_handoff and ("handoff" in conn.enabled_extensions)
         self.host.attach_connection(conn.conn_id, actors, reconnected=reconnected)
 
         joined_actors = [
@@ -999,7 +1058,50 @@ class AgentBackend:
                     self._on_message_enqueued()
                 return True
 
-            self.host.submit_network_message(conn.conn_id, msg)
+            accepted = self.host.submit_network_message(conn.conn_id, msg)
+            if not accepted:
+                target_actor = (
+                    raw_actor
+                    if isinstance(raw_actor, str) and raw_actor
+                    else (conn.actors[0] if len(conn.actors) == 1 else None)
+                )
+                req_id = msg.get("id")
+                if (
+                    mtype in ("act", "goal.start", "goal.cancel")
+                    and target_actor is not None
+                    and isinstance(req_id, str)
+                    and req_id
+                ):
+                    await self._send_json(
+                        conn.ws,
+                        {
+                            "type": "ack",
+                            "actor": target_actor,
+                            "id": req_id,
+                            "ok": False,
+                            "code": "action_failed",
+                            "message": "host inbox full",
+                        },
+                    )
+                elif mtype == "signal" and target_actor is not None and isinstance(msg.get("action"), str) and msg["action"]:
+                    self.host.record_external_warn(
+                        conn.conn_id, target_actor, msg["action"], "rate_limited", {"message": "host inbox full"}
+                    )
+                elif mtype == "thought" and target_actor is not None:
+                    self.host.record_external_warn(
+                        conn.conn_id, target_actor, "$thought", "rate_limited", {"message": "host inbox full"}
+                    )
+                else:
+                    await self._send_json(
+                        conn.ws,
+                        {
+                            "type": "error",
+                            "code": "rate_limited",
+                            "retry_after_ms": self._retry_after_ms,
+                            "message": "host inbox full",
+                        },
+                    )
+                return True
             if self._on_message_enqueued is not None:
                 self._on_message_enqueued()
             return True
@@ -1037,8 +1139,12 @@ class ThreadedAgentBackend:
     port without blocking rendering or risking out-of-order concurrent sends.
     """
 
-    def __init__(self, backend: AgentBackend) -> None:
+    def __init__(self, backend: AgentBackend, *, max_queued_batches: int = 256) -> None:
+        if not _is_strict_int(max_queued_batches) or max_queued_batches <= 0:
+            raise ValueError("max_queued_batches must be a positive integer")
         self.backend = backend
+        self._max_queued_batches = max_queued_batches
+        self._pending_batches = 0
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self._queue: asyncio.Queue[list[OutboundRecord] | None] | None = None
@@ -1078,13 +1184,14 @@ class ThreadedAgentBackend:
         self._start_error = None
         with self._flush_lock:
             self._closing = False
+            self._pending_batches = 0
 
         def _runner() -> None:
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
             self._loop = loop
             try:
-                queue: asyncio.Queue[list[OutboundRecord] | None] = asyncio.Queue(maxsize=256)
+                queue: asyncio.Queue[list[OutboundRecord] | None] = asyncio.Queue()
                 self._queue = queue
 
                 async def _sender_loop() -> None:
@@ -1092,7 +1199,11 @@ class ThreadedAgentBackend:
                         batch = await queue.get()
                         if batch is None:
                             return
-                        await self.backend.send_records(batch)
+                        try:
+                            await self.backend.send_records(batch)
+                        finally:
+                            with self._flush_lock:
+                                self._pending_batches = max(0, self._pending_batches - 1)
 
                 loop.run_until_complete(self.backend.start())
                 self._sender_task = loop.create_task(_sender_loop())
@@ -1131,7 +1242,11 @@ class ThreadedAgentBackend:
         return self.backend.bound_port
 
     def flush_outbound(self, *, force_warns: bool = False) -> int:
-        """Synchronously drain ordered Host records and enqueue them onto the sender loop."""
+        """Synchronously drain ordered Host records and enqueue them onto the sender loop.
+
+        Checks backpressure before draining so records remain in `OutPipeline` (frames coalesce,
+        control messages stay intact) and returns `0` when the sender queue is full.
+        """
         with self._flush_lock:
             if self._closing:
                 return 0
@@ -1139,24 +1254,16 @@ class ThreadedAgentBackend:
             queue = self._queue
             if loop is None or queue is None or loop.is_closed():
                 return 0
+            if self._pending_batches >= self._max_queued_batches:
+                return 0
             records = self.backend.host.drain_outbound(force_warns=force_warns)
             if not records:
                 return 0
-
-            def _enqueue() -> None:
-                try:
-                    if queue.full():
-                        try:
-                            queue.get_nowait()
-                        except asyncio.QueueEmpty:
-                            pass
-                    queue.put_nowait(records)
-                except asyncio.QueueFull:
-                    pass
-
+            self._pending_batches += 1
             try:
-                loop.call_soon_threadsafe(_enqueue)
+                loop.call_soon_threadsafe(queue.put_nowait, records)
             except RuntimeError:
+                self._pending_batches = max(0, self._pending_batches - 1)
                 return 0
             return len(records)
 
@@ -1172,11 +1279,6 @@ class ThreadedAgentBackend:
 
         async def _shutdown() -> None:
             if queue is not None:
-                while queue.full():
-                    try:
-                        queue.get_nowait()
-                    except asyncio.QueueEmpty:
-                        break
                 queue.put_nowait(None)
             if self._sender_task is not None:
                 try:

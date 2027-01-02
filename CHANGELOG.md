@@ -15,7 +15,16 @@
   - 新增 [`docs/adr/0003-versioning-and-extension-policy.md`](docs/adr/0003-versioning-and-extension-policy.md) 固化 `v="1"` Core 冻结与 `capabilities` 演进规则；重写 [`GLOSSARY.md`](GLOSSARY.md) 修正 `Actor` 漂移并补全序列号与扩展术语。
   - 新增 14 份官方 Schema 样本（后续复核补充 3 份非法样本，总计 33 合法 + 30 非法 = 63 份）与 `conformance/test_extensions.py`（全套件 62 项测试全绿；参考 SDK 所有可选扩展默认关闭，需宿主显式开启）。
 
+### Breaking Changes (SDK Defaults & Strict Handshake)
+- **可选扩展默认关闭（strict opt-in）**：`AgentBackend` 的 `allow_spectators` / `allow_omniscient_spectators` 与 `GameJackInHost` 的 `allow_thoughts` / `allow_dynamic_actions` / `allow_handoff` 均默认 `False`，宿主须显式开启。
+- **裸协议客户端严格握手**：以 `role: "spectator"` 连接的非 SDK 客户端必须在 `join.extensions` 中显式声明 `"spectator"`；未配置 `auth_verifier` 的服务端收到 `join.auth` 一律以 `auth_failed` fail-closed 拒绝，且声明 `auth_schemes` 必须同时提供 `auth_verifier`。
+- **下游适配器联动升级**：`pukey-goddess-gj-mod` 与 `helltaker-gj-mod` 已同步补齐 `allow_spectators=True`，需与 `gamejack-protocol` 同批推送/升级以避免观战连接被拒。
+
 ### Fixed & Changed
+- **第三轮复审收口（推送前加固）**：
+  - 按连接强制执行 `dynamic_actions` 与 `handoff` 能力协商，未协商连接不再收到 `actions_updated` 或含凭证的 `handoff`；`send_records()` 发送前复查 `handoff` 的当前归属代次与过期时间戳，并增加每连接 `send_lock` 保证并发发送顺序。
+  - `OutPipeline` 增加 `max_non_frames_per_actor`（默认 `1024`，超限优先淘汰 `warn`）；`GameJackInHost.submit_network_message()` 返回 `bool` 并为 `goal.cancel`/`sync` 预留 `256` 槽位，`AgentBackend` 在 inbox 满时明确回 `ack(action_failed)` / `warn(rate_limited)` / `error(rate_limited)`；`ThreadedAgentBackend` 改为在 `drain_outbound()` 前检查背压，满载返回 `0` 且不丢弃 `ack`/`handoff`。
+  - 补强 `emit_ack`（校验 `payload` 为 `dict | None`、拒绝非 goal 注入与重复覆盖 `dedup`、限制 `seq_stale.current_seq <= 10**18`）、`AuthResult` 字段校验与 async callable 对象支持、`params.py` 无类型数组与 `additionalProperties: true` 嵌套大整数拦截以及 `default`/`examples` 注册校验、`GameJackClient` 的 `allowed_hosts` 前置校验 / 消费后清理 ticket / 严格 `bool` `capabilities` 与重复 actor 拦截 / 过期与超大 `actions_updated.current_seq` 过滤。
 - **Core 地基修复（B1–B6）与 Schema 收紧**：
   - `host_in.py`：默认 `exposed.name` 改为合法 `"waiting"`；`set_exposed` 重置相同 `deadline_ms` 时强制刷新截止时刻并推进 `current_seq`；`emit_spectator_frame` 缓存前强制执行防泄漏校验；`emit_ack` 优先路由至重连后的活跃连接。
   - `agent_backend.py`：补齐第 10.2 节回环鉴权失败 1 秒延迟与非回环 1 分钟 5 次失败封禁 60 秒机制。

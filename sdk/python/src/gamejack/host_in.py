@@ -235,6 +235,7 @@ class GameJackInHost:
         max_in_flight_per_actor: int = 256,
         max_active_goals_per_actor: int = 256,
         max_id_length: int = 128,
+        max_non_frames_per_actor: int = 1024,
     ) -> None:
         if not isinstance(max_thought_length, int) or isinstance(max_thought_length, bool) or max_thought_length <= 0:
             raise ValueError("max_thought_length must be a positive integer")
@@ -247,6 +248,7 @@ class GameJackInHost:
             ("max_in_flight_per_actor", max_in_flight_per_actor),
             ("max_active_goals_per_actor", max_active_goals_per_actor),
             ("max_id_length", max_id_length),
+            ("max_non_frames_per_actor", max_non_frames_per_actor),
         ):
             if not isinstance(val, int) or isinstance(val, bool) or val <= 0:
                 raise ValueError(f"{label} must be a positive integer")
@@ -284,6 +286,7 @@ class GameJackInHost:
             warn_window_ms=warn_window_ms,
             max_warn_windows=max_warn_windows,
             max_omniscient_events=max_omniscient_queue + 16,
+            max_non_frames_per_actor=max_non_frames_per_actor,
         )
         self._spectator_conns: set[str] = set()
         self._spectator_seq: int = 0
@@ -713,12 +716,19 @@ class GameJackInHost:
 
     # ── Backend API: Input Submission (Unified FIFO) ──────────────────────
 
-    def submit_network_message(self, conn_id: str, msg: dict[str, Any]) -> None:
-        """Enqueue a raw network input message from Agent Backend (bounded by `max_inbox_size`)."""
+    def submit_network_message(self, conn_id: str, msg: dict[str, Any]) -> bool:
+        """Enqueue a raw network input message from Agent Backend (bounded by `max_inbox_size`).
+
+        Returns `True` if accepted or `False` if dropped due to backpressure.
+        `goal.cancel` and `sync` receive 256 reserved headroom slots above `max_inbox_size`.
+        """
         with self._lock:
-            if len(self._inbox) >= self._max_inbox_size:
-                return
+            mtype = msg.get("type") if isinstance(msg, dict) else None
+            limit = self._max_inbox_size + 256 if mtype in ("goal.cancel", "sync") else self._max_inbox_size
+            if len(self._inbox) >= limit:
+                return False
             self._inbox.append(("net_msg", (conn_id, copy.deepcopy(msg))))
+            return True
 
     def submit_local_act(
         self,
@@ -887,10 +897,20 @@ class GameJackInHost:
             inflight = slot.in_flight.get(req_id)
 
             # Pre-validate K4 wire schema invariants BEFORE mutating goal/in_flight state
+            if payload is not None and not isinstance(payload, dict):
+                raise ValueError("ack payload must be a dict or None")
+            if inflight is None and req_id in slot.dedup:
+                raise ValueError(f"Duplicate emit_ack for already-completed req_id {req_id!r}")
             effective_code = (code or "action_failed") if not ok else code
             merged_payload = payload or {}
             if (not ok or effective_code == "noop") and "goal_status" in merged_payload:
                 raise ValueError("ack.goal_status MUST NOT be present when ok=False or code='noop' (Spec 8.2)")
+            if "goal_status" in merged_payload:
+                raise ValueError("ack.goal_status is managed by host goal state")
+            if (inflight is None or inflight.kind not in ("goal.start", "goal.cancel")) and (
+                "goal_status" in merged_payload or "goal_id" in merged_payload
+            ):
+                raise ValueError("payload must not inject goal_status/goal_id on non-goal ack")
             if (
                 inflight is not None
                 and inflight.kind == "goal.cancel"
@@ -902,8 +922,8 @@ class GameJackInHost:
                 raise ValueError("Cannot emit code='noop' for an existing pending or active goal")
             if effective_code == "seq_stale":
                 cseq = merged_payload.get("current_seq")
-                if not isinstance(cseq, int) or isinstance(cseq, bool) or cseq < 0:
-                    raise ValueError("ack with code='seq_stale' requires non-negative integer 'current_seq'")
+                if not isinstance(cseq, int) or isinstance(cseq, bool) or cseq < 0 or cseq > 10**18:
+                    raise ValueError("ack with code='seq_stale' requires integer 'current_seq' in [0, 10**18]")
             elif effective_code == "not_controllable":
                 if (
                     not isinstance(merged_payload.get("exposed_name"), str)
@@ -1244,7 +1264,10 @@ class GameJackInHost:
                         self._out.enqueue_thought_event(cid, copy.deepcopy(ev))
 
     def relock_omniscient(self) -> None:
-        """Re-arm `post_match` lock between matches and purge cached/queued omniscient state."""
+        """Re-arm `post_match` lock between matches and purge cached/queued omniscient state.
+
+        This is a no-op when `omniscient_release_policy` is `"live"` or `"delayed"`.
+        """
         with self._lock:
             if self._omniscient_release_policy == "post_match":
                 self._omniscient_unlocked = False
@@ -1324,7 +1347,10 @@ class GameJackInHost:
         expires_ms: int | None = None,
         reason: str | None = None,
     ) -> None:
-        """Send a Make-Before-Break `handoff` directive without retiring the actor slot."""
+        """Send a Make-Before-Break `handoff` directive without retiring the actor slot.
+
+        `host.tick()` must drain `attach_connection()` before calling `emit_handoff()`.
+        """
         if not self._allow_handoff:
             raise RuntimeError("handoff extension is disabled on this host")
         if not isinstance(target_uri, str) or not (
