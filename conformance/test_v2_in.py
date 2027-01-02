@@ -432,7 +432,7 @@ class TestV2InKernel(unittest.TestCase):
         self.assertEqual(len(msgs), 1)
         self.assertEqual(msgs[0]["type"], "frame")
         self.assertEqual(msgs[0]["exposed"]["name"], "playing")
-        self.assertNotIn("restart", msgs[0]["exposed"]["actions"])
+        self.assertIn("restart", msgs[0]["exposed"]["actions"])
         seq1 = msgs[0]["seq"]
 
         # Valid move advances current_seq even when exposed action set stays identical

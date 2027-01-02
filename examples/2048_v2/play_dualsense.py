@@ -294,7 +294,8 @@ def _dispatch_controller_event(
 
     def _authorized_restart() -> None:
         menu.close()
-        game.restart_authorized(host)
+        game.set_paused(host, False)
+        dualsense.trigger_restart()
 
     dualsense.handle_event(
         event,
@@ -369,7 +370,7 @@ def _run_self_test() -> int:
     game.sync_exposed(host)
     exp = host.get_exposed("player_1")
     assert exp.name == "playing"
-    assert "up" not in exp.actions and "left" in exp.actions and "restart" not in exp.actions
+    assert "up" not in exp.actions and "left" in exp.actions and "restart" in exp.actions
 
     # 1. Valid merge advances current_seq and MUST NOT rumble
     seq_before = host.get_current_seq("player_1")

@@ -36,7 +36,7 @@ ACTION_DEFS_2048: dict[str, dict[str, Any]] = {
     },
     "restart": {
         "kind": "act",
-        "description": "清空当前棋盘并开始新的一局 2048。",
+        "description": "放弃当前对局与分数并清空棋盘重新开始，仅在确认无望或需要开新局时使用。",
         "params": dict(_EMPTY_PARAMS),
     },
     "set_rumble": {
@@ -275,9 +275,9 @@ class Board2048:
             return "won", (["restart", "set_rumble"] if self.allow_settings else ["restart"])
         if self.game_over:
             return "game_over", (["restart", "set_rumble"] if self.allow_settings else ["restart"])
-        actions = self.valid_directions()
+        actions = [*self.valid_directions(), "restart"]
         if self.allow_settings:
-            actions.extend(["restart", "set_rumble"])
+            actions.append("set_rumble")
         return "playing", actions
 
     def gj_state(self) -> dict[str, Any]:
