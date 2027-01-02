@@ -1,14 +1,17 @@
 # GameJack v2
 
-GameJack 协议线版本为 `"2"`。本目录包含一份主规范、一份非规范性集成指南、机器可读定义与一致性样本。
+GameJack 协议线版本为 `"2"`。本目录按读者角色与 **UX / Host / AX 三层边界** 拆分文档，包含架构总览、游戏侧接口、后端插件接口、网络线主规范、集成指南、机器可读 Schema 与一致性样本。
 
-| 内容 | 性质 | 位置 |
-|---|---|---|
-| 主规范 | 规范性 | [protocol.zh-CN.md](protocol.zh-CN.md) |
-| 集成指南 | 非规范性 | [integration.zh-CN.md](integration.zh-CN.md) |
-| JSON Schema | 机器可读定义 | [schema/protocol.schema.json](schema/protocol.schema.json) |
-| 一致性样本 | 实现测试 | [conformance/README.md](conformance/README.md) |
+| 内容 | 面向读者 | 性质 | 位置 |
+|---|---|---|---|
+| 架构总览 | 全体 / 架构设计 | 非规范性 | [architecture.zh-CN.md](architecture.zh-CN.md) |
+| GJ API（合并 In / Out） | 游戏开发者 | 非规范性 | [gj-api.zh-CN.md](gj-api.zh-CN.md) |
+| Backend API | 后端 / 驱动开发者 | 非规范性 | [backend-api.zh-CN.md](backend-api.zh-CN.md) |
+| 主规范（网络线协议） | Agent / `gj-mcp` 开发者 | **规范性** | [protocol.zh-CN.md](protocol.zh-CN.md) |
+| 集成指南 | 引擎接入与打包者 | 非规范性 | [integration.zh-CN.md](integration.zh-CN.md) |
+| JSON Schema | 机器校验 | 机器可读定义 | [schema/protocol.schema.json](schema/protocol.schema.json) |
+| 一致性样本 | 实现测试 | 测试集 | [conformance/README.md](conformance/README.md) |
 
-主规范是唯一规范性文本。集成指南只说明建议的 Host、Client、适配器与引擎接入方式，不增加协议要求。Schema 与一致性样本用于机器校验和实现测试；与主规范冲突时，以主规范为准。
+主规范是唯一规范性文本。架构总览、GJ API、Backend API 与集成指南用于指导 `GameJack Host`、外设后端及引擎接入，不增加额外的线协议要求。Schema 与一致性样本与主规范冲突时，以主规范为准。
 
-当前状态：Core 已冻结，2027-01-01 冻结后澄清设备模型与按住语义。实现状态与待定事项见主规范第 12.4 节与附录 B。
+当前状态：草案演进中（未冻结），2027-01-01 澄清设备模型与按住语义，并拆分 UX / Host / AX 文档边界。实现状态与待定事项见主规范第 12.4 节与附录 B。
