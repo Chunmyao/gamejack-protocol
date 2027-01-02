@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "protocol.schema.json",
-  "title": "GameJack Protocol v2",
+  "title": "GJ AX Protocol v2",
   "description": "Machine-readable message definitions for the GameJack protocol specification. Unknown fields are ignored per specification section 2.5, so additionalProperties is true throughout, except joined.current_seq which must not appear (current_seq is per-actor). State-dependent rules are defined in the specification text and are not encoded here.",
   "oneOf": [
     {

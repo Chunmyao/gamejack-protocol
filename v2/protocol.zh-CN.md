@@ -1,8 +1,8 @@
-# GameJack 协议规范
+# GJ AX Protocol 规范
 
 | 项目 | 内容 |
 |---|---|
-| 协议名称 | GameJack |
+| 协议名称 | GJ AX Protocol（GameJack AX 线协议） |
 | 线版本 | `"2"`（仅主版本） |
 | 文档状态 | 草案演进中（未冻结）；2027-01-01 澄清设备模型与按住语义（待定事项见附录 B） |
 | 机器可读定义 | [`schema/protocol.schema.json`](schema/protocol.schema.json) |

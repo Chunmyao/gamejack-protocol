@@ -7,7 +7,7 @@
 **所有与具体输入源/硬件相关的 UX 细节，全部留在 `Backend` 内部消化**：
 
 - 物理手柄的硬件轮询、摇杆死区与响应曲线、按键防抖、组合键（Chord）、`Action Set` / `Action Layer` 层叠、按住/切换（Hold/Toggle）偏好、游戏内改键与本地 `bindings.json` 持久化，均属于本地外设 `Backend` 的内部职责。
-- 上述细节不进入 `GameJack Protocol` 线格式，也不污染 `GJ API` 的核心规则接口；进入 Host 统一 FIFO 队列的只有标准语义原语（`act` / `signal` / `goal`）。
+- 上述细节不进入 `GJ AX Protocol` 线格式，也不污染 `GJ API` 的核心规则接口；进入 Host 统一 FIFO 队列的只有标准语义原语（`act` / `signal` / `goal`）。
 
 ## 2. Backend 最小插件接口
 

@@ -7,7 +7,7 @@ GameJack 协议线版本为 `"2"`。本目录按读者角色与 **UX / Host / AX
 | 架构总览 | 全体 / 架构设计 | 非规范性 | [architecture.zh-CN.md](architecture.zh-CN.md) |
 | GJ API（合并 In / Out） | 游戏开发者 | 非规范性 | [gj-api.zh-CN.md](gj-api.zh-CN.md) |
 | Backend API | 后端 / 驱动开发者 | 非规范性 | [backend-api.zh-CN.md](backend-api.zh-CN.md) |
-| 主规范（网络线协议） | Agent / `gj-mcp` 开发者 | **规范性** | [protocol.zh-CN.md](protocol.zh-CN.md) |
+| GJ AX Protocol（网络线主规范） | Agent / `gj-mcp` 开发者 | **规范性** | [protocol.zh-CN.md](protocol.zh-CN.md) |
 | 集成指南 | 引擎接入与打包者 | 非规范性 | [integration.zh-CN.md](integration.zh-CN.md) |
 | JSON Schema | 机器校验 | 机器可读定义 | [schema/protocol.schema.json](schema/protocol.schema.json) |
 | 一致性样本 | 实现测试 | 测试集 | [conformance/README.md](conformance/README.md) |
