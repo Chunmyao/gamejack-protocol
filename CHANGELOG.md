@@ -13,7 +13,7 @@
   - **`handoff`**：先建后断（Make-Before-Break）跨服/跨实例移交指令与客户端 `follow_handoff()` / `validate_handoff_target()` 防 SSRF（拦截远程向回环/私网/明文 `ws://` 降级）与连续跳转死循环保护。
 - **治理与一致性资产**：
   - 新增 [`docs/adr/0003-versioning-and-extension-policy.md`](docs/adr/0003-versioning-and-extension-policy.md) 固化 `v="1"` Core 冻结与 `capabilities` 演进规则；重写 [`GLOSSARY.md`](GLOSSARY.md) 修正 `Actor` 漂移并补全序列号与扩展术语。
-  - 新增 14 份官方 Schema 样本（后续复核补充 3 份非法样本，总计 33 合法 + 30 非法 = 63 份）与 `conformance/test_extensions.py`（全套件 55 项测试全绿）。
+  - 新增 14 份官方 Schema 样本（后续复核补充 3 份非法样本，总计 33 合法 + 30 非法 = 63 份）与 `conformance/test_extensions.py`（全套件 56 项测试全绿；参考 SDK 所有可选扩展默认关闭，需宿主显式开启）。
 
 ### Fixed & Changed
 - **Core 地基修复（B1–B6）与 Schema 收紧**：

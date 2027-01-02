@@ -185,6 +185,7 @@ class _LiveModeManager:
                 bind_host=self.host_addr,
                 port=self.preferred_port,
                 allowed_origins=self.origins,
+                allow_spectators=True,
                 runtime_mode=self.mode,
             )
             bridge = ThreadedAgentBackend(agent_backend)
@@ -197,6 +198,7 @@ class _LiveModeManager:
                 bind_host=self.host_addr,
                 port=0,
                 allowed_origins=self.origins,
+                allow_spectators=True,
                 runtime_mode=self.mode,
             )
             bridge = ThreadedAgentBackend(agent_backend)
@@ -534,6 +536,7 @@ async def _run_headless(
         bind_host=host_addr,
         port=port,
         allowed_origins=origins,
+        allow_spectators=True,
         runtime_mode="headless",
         on_message_enqueued=lambda: loop.call_soon_threadsafe(wakeup.set),
     )

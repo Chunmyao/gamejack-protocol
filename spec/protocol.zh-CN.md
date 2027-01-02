@@ -967,7 +967,7 @@ Co-Pilot 是多台终端抢控同一 Actor 槽位的可选扩展，当前状态�
 
 ### 12.4 当前实现状态
 
-截至 `2027-01-03`（Python 参考 SDK `1.0.0a2`），本规范的 Core 全部要求与 6 项可选扩展均已完成参考实现、JSON Schema 校验与一致性测试（63 份官方单消息样本 + 55 项单元与端到端行为测试全量通过）：
+截至 `2027-01-03`（Python 参考 SDK `1.0.0a2`），本规范的 Core 全部要求与 6 项可选扩展均已完成参考实现、JSON Schema 校验与一致性测试（63 份官方单消息样本 + 56 项单元与端到端行为测试全量通过）。参考 SDK 中所有可选扩展默认关闭（`False`），需由宿主按需显式开启（opt-in）：
 
 - **Core（`v="1"` 冻结基线）**：按 Actor 独立维护 `current_seq` / 暴露门控 / 去重窗口 / 任务集合；`goal.cancel` 免门控；`leave` / 断线 / 踢除与 `actor` 同 Session 不复用；`action_defs` 参数模式校验与破坏性动作默认不暴露；`OutPipeline` 排序屏障与 `warn` 窗口聚合；`state` 信息对等与 `state.untrusted` 隔离；本地设备与网络终端共用 FIFO 门控；boolean 按住归零；回环 1s 鉴权延迟与非回环 5 次/60s 限频。
 - **已实现扩展**：`spectator`（§11.5）、`auth`（§11.6）、`thought` 与 `spectator_omniscient`（§11.7）、`dynamic_actions`（§11.8）、`handoff`（§11.9）。

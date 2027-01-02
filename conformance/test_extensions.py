@@ -233,6 +233,7 @@ class AuthExtensionTests(unittest.IsolatedAsyncioTestCase):
             require_auth=True,
             auth_schemes=("passport_ed25519",),
             auth_verifier=verifier,
+            allow_spectators=True,
             allow_omniscient_spectators=True,
             auth_clock_ms=clock,
             force_non_loopback_rate_limit=True,
@@ -338,6 +339,7 @@ class ThoughtAndOmniscientTests(unittest.IsolatedAsyncioTestCase):
             host,
             game_name="liars-bar",
             port=0,
+            allow_spectators=True,
             allow_omniscient_spectators=True,
             auth_verifier=verifier,
             loopback_auth_delay_ms=0,
@@ -428,7 +430,7 @@ class ThoughtAndOmniscientTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_post_match_omniscient_unlock(self) -> None:
         clock = _FakeClock(1000)
-        host = GameJackInHost(clock_ms=clock, omniscient_release_policy="post_match")
+        host = GameJackInHost(clock_ms=clock, allow_thoughts=True, omniscient_release_policy="post_match")
         host.register_actions(_street_actions())
         host.declare_actors([ActorSpec("ai_1")])
         host.set_exposed("ai_1", "table", ["street.chat"])
@@ -479,7 +481,7 @@ class ThoughtAndOmniscientTests(unittest.IsolatedAsyncioTestCase):
 class DynamicActionsAndHandoffTests(unittest.IsolatedAsyncioTestCase):
     async def test_per_actor_dynamic_actions_barrier_signal_zeroing_and_reconnect(self) -> None:
         clock = _FakeClock(2000)
-        host = GameJackInHost(clock_ms=clock)
+        host = GameJackInHost(clock_ms=clock, allow_dynamic_actions=True)
         host.register_actions(_street_actions())
         host.declare_actors([ActorSpec("a_street"), ActorSpec("b_table")])
         host.set_exposed("a_street", "street", ["street.chat", "street.move"])
@@ -584,7 +586,7 @@ class DynamicActionsAndHandoffTests(unittest.IsolatedAsyncioTestCase):
         )
 
         # Two live servers: Island A hands off to Island B with ticket auth
-        host_a = GameJackInHost()
+        host_a = GameJackInHost(allow_handoff=True)
         host_a.register_actions(_street_actions())
         host_a.declare_actors([ActorSpec("traveler")])
         host_a.set_exposed("traveler", "station", ["street.chat"])
@@ -730,7 +732,7 @@ class KernelAxAuditRegressionTests(unittest.IsolatedAsyncioTestCase):
                 self.rejected.append((actor, action, code))
 
         # K2 + K7 + K9 + K13
-        host = GameJackInHost(clock_ms=clock, allow_thoughts=False, max_warn_windows=2)
+        host = GameJackInHost(clock_ms=clock, allow_thoughts=False, allow_dynamic_actions=True, max_warn_windows=2)
         host.register_actions(
             {
                 "safe": {
@@ -1146,7 +1148,7 @@ class ProtocolUpgradeAuditRegressionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_client_reconnect_syncs_action_defs_params_big_int_and_bool_default(self) -> None:
         # P2-8: state signal with omitted value_type and default=True MUST be rejected
-        host = GameJackInHost()
+        host = GameJackInHost(allow_dynamic_actions=True)
         with self.assertRaises(ValueError):
             host.register_actions(
                 {"bad_hold": {"kind": "signal", "mode": "state", "default": True, "description": "bad"}}
@@ -1282,6 +1284,64 @@ class ProtocolUpgradeAuditRegressionTests(unittest.IsolatedAsyncioTestCase):
             sorted((r.conn_id, r.message["count"]) for r in flushed_c),
             [("bad_1", 2), ("bad_2", 2)],
         )
+
+    async def test_all_optional_extensions_default_off_and_limits_gated(self) -> None:
+        host = GameJackInHost()
+        host.register_actions(_street_actions())
+        host.declare_actors([ActorSpec("p1")])
+        host.set_exposed("p1", "lobby", ["street.chat"])
+
+        # Disabled host-side extension APIs fail closed
+        with self.assertRaises(RuntimeError):
+            host.update_actor_actions("p1", upsert=_cartridge_actions())
+        with self.assertRaises(RuntimeError):
+            host.emit_handoff("p1", "ws://127.0.0.1:9999")
+
+        backend = AgentBackend(
+            host,
+            game_name="core-only",
+            port=0,
+            loopback_auth_delay_ms=0,
+            register_instance=False,
+        )
+        port = await backend.start()
+        uri = f"ws://127.0.0.1:{port}"
+        try:
+            async with GameJackClient(uri) as c, GameJackClient(uri) as spec:
+                joined = _validate(await c.connect())
+                self.assertEqual(
+                    joined["capabilities"],
+                    {
+                        "copilot": False,
+                        "spectator": False,
+                        "spectator_omniscient": False,
+                        "auth": False,
+                        "thought": False,
+                        "dynamic_actions": False,
+                        "handoff": False,
+                    },
+                )
+                self.assertNotIn("max_spectators", joined["limits"])
+                self.assertNotIn("max_thought_length", joined["limits"])
+
+                # Spectator join rejected when not opted in
+                spec_err = _validate(await spec.connect(role="spectator"))
+                self.assertEqual(spec_err["type"], "error")
+                self.assertEqual(spec_err["code"], "room_full")
+
+                # Thought rejected with extension_disabled warn
+                await c.thought("hello")
+                await asyncio.sleep(0.03)
+                host.tick(16)
+                await backend.flush_outbound(force_warns=True)
+                warn = _validate(await c.recv())
+                if warn["type"] == "frame":
+                    warn = _validate(await c.recv())
+                self.assertEqual(warn["type"], "warn")
+                self.assertEqual(warn["action"], "$thought")
+                self.assertEqual(warn["code"], "extension_disabled")
+        finally:
+            await backend.stop()
 
 
 if __name__ == "__main__":

@@ -96,7 +96,7 @@ class AgentBackend:
         allowed_origins: Iterable[str] = (),
         max_message_size: int = 1048576,
         max_actors_per_join: int = 8,
-        allow_spectators: bool = True,
+        allow_spectators: bool = False,
         allow_omniscient_spectators: bool = False,
         max_spectators: int = 16,
         allow_non_loopback: bool = False,
@@ -472,8 +472,9 @@ class AgentBackend:
         limits: dict[str, int] = {
             "max_message_size": self._max_message_size,
             "max_actors_per_join": self._max_actors_per_join,
-            "max_spectators": self._max_spectators,
         }
+        if self._allow_spectators or self._allow_omniscient_spectators:
+            limits["max_spectators"] = self._max_spectators
         if self.host.allow_thoughts:
             limits["max_thought_length"] = self.host.max_thought_length
         return limits
