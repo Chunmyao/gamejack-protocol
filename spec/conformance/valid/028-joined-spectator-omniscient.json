@@ -1,0 +1,50 @@
+{
+  "type": "joined",
+  "v": "1",
+  "role": "spectator",
+  "spectator_view": {
+    "mode": "omniscient",
+    "release_policy": "delayed",
+    "delay_ms": 15000
+  },
+  "session_id": "ses_9f8e7d6c5b4a3928",
+  "game": {
+    "name": "werewolf",
+    "version": "0.1.0"
+  },
+  "actors": [],
+  "action_defs": {
+    "vote": {
+      "kind": "act",
+      "strict_seq": true,
+      "description": "投票给指定玩家",
+      "params": {
+        "type": "object",
+        "required": [
+          "target"
+        ],
+        "properties": {
+          "target": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "capabilities": {
+    "copilot": false,
+    "spectator": true,
+    "spectator_omniscient": true,
+    "auth": true,
+    "thought": true,
+    "dynamic_actions": true,
+    "handoff": true
+  },
+  "limits": {
+    "max_message_size": 1048576,
+    "max_actors_per_join": 8,
+    "max_spectators": 32,
+    "max_thought_length": 4096
+  }
+}

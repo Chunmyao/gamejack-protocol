@@ -1,6 +1,6 @@
 # gamejack (Python SDK)
 
-Official Python SDK for the **GameJack (GJ)** protocol (`1.0.0a1`, wire protocol `"1"`).
+Official Python SDK for the **GameJack (GJ)** protocol (`1.0.0a2`, wire protocol `"1"`).
 
 Includes:
 - `GameJackInHost` & `OutPipeline` (shared Host In/Out kernel, exposure gate, parameter validation, ordering barriers, frame coalescing, and UX haptic bypass)

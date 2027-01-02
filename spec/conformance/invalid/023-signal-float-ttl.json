@@ -1,0 +1,9 @@
+{
+  "type": "signal",
+  "action": "locomotion.move",
+  "value": [
+    0.0,
+    1.0
+  ],
+  "ttl_ms": 0.5
+}

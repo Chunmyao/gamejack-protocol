@@ -1,0 +1,14 @@
+{
+  "type": "join",
+  "v": "1",
+  "auth": {
+    "scheme": "passport_ed25519",
+    "credential": "sig_demo_01"
+  },
+  "extensions": [
+    "auth",
+    "thought",
+    "dynamic_actions",
+    "handoff"
+  ]
+}

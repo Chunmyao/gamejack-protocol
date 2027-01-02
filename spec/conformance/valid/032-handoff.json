@@ -1,0 +1,11 @@
+{
+  "type": "handoff",
+  "actor": "ai_1",
+  "target_uri": "wss://island-b.example/gj",
+  "auth": {
+    "scheme": "handoff_ticket",
+    "credential": "tkt_abc123"
+  },
+  "expires_ms": 30000,
+  "reason": "rail_transfer"
+}

@@ -33,10 +33,18 @@ from .discovery import register_instance as _register_instance
 from .discovery import unregister_instance as _unregister_instance
 from .host_in import GameJackInHost
 from .out_pipeline import OutboundRecord
+from .types import AuthResult
 
 PROTOCOL_VERSION = "1"
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
-_FORWARDED_TYPES = frozenset({"act", "signal", "goal.start", "goal.cancel", "sync"})
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1"})
+_FORWARDED_TYPES = frozenset({"act", "signal", "goal.start", "goal.cancel", "sync", "thought"})
+_AUTH_RATE_WINDOW_MS = 60_000
+_AUTH_RATE_MAX_FAILURES = 5
+_AUTH_RATE_BLOCK_MS = 60_000
+
+
+def _default_monotonic_ms() -> int:
+    return time.monotonic_ns() // 1_000_000
 
 
 def _reject_json_constant(token: str) -> Any:
@@ -64,8 +72,13 @@ class _ConnState:
     ws: ServerConnection
     joined: bool = False
     spectator: bool = False
+    omniscient: bool = False
+    authenticated: bool = False
     actors: list[str] = field(default_factory=list)
     actor_gens: dict[str, int] = field(default_factory=dict)
+
+
+AuthVerifier = Callable[[dict[str, Any] | None, str, dict[str, Any]], AuthResult]
 
 
 class AgentBackend:
@@ -83,9 +96,16 @@ class AgentBackend:
         max_message_size: int = 1048576,
         max_actors_per_join: int = 8,
         allow_spectators: bool = True,
+        allow_omniscient_spectators: bool = False,
         max_spectators: int = 16,
         allow_non_loopback: bool = False,
         retry_after_ms: int = 1000,
+        auth_verifier: AuthVerifier | None = None,
+        auth_schemes: Iterable[str] = (),
+        require_auth: bool = False,
+        loopback_auth_delay_ms: int = 1000,
+        auth_clock_ms: Callable[[], int] = _default_monotonic_ms,
+        force_non_loopback_rate_limit: bool = False,
         on_message_enqueued: Callable[[], None] | None = None,
         register_instance: bool = True,
         game_id: str | None = None,
@@ -96,6 +116,12 @@ class AgentBackend:
             raise ValueError(
                 f"Refusing to bind non-loopback host {bind_host!r} without allow_non_loopback=True (Spec 3.4)"
             )
+        if bind_host not in _LOOPBACK_HOSTS and allow_omniscient_spectators and auth_verifier is None:
+            raise ValueError(
+                "Refusing to enable omniscient spectators on non-loopback host without auth_verifier (Spec 11.7)"
+            )
+        if require_auth and auth_verifier is None:
+            raise ValueError("require_auth=True requires an auth_verifier callback")
         if not _is_strict_int(max_message_size) or max_message_size <= 0:
             raise ValueError("max_message_size must be a positive integer")
         if not _is_strict_int(max_actors_per_join) or max_actors_per_join <= 0:
@@ -104,6 +130,8 @@ class AgentBackend:
             raise ValueError("max_spectators must be a non-negative integer")
         if not _is_strict_int(retry_after_ms) or retry_after_ms < 0:
             raise ValueError("retry_after_ms must be a non-negative integer")
+        if not _is_strict_int(loopback_auth_delay_ms) or loopback_auth_delay_ms < 0:
+            raise ValueError("loopback_auth_delay_ms must be a non-negative integer")
 
         self.host = host
         self.game_name = game_name
@@ -117,8 +145,15 @@ class AgentBackend:
         self._max_message_size = max_message_size
         self._max_actors_per_join = max_actors_per_join
         self._allow_spectators = bool(allow_spectators)
+        self._allow_omniscient_spectators = bool(allow_omniscient_spectators)
         self._max_spectators = max_spectators
         self._retry_after_ms = retry_after_ms
+        self._auth_verifier = auth_verifier
+        self._auth_schemes: tuple[str, ...] = tuple(dict.fromkeys(s for s in auth_schemes if isinstance(s, str) and s))
+        self._require_auth = bool(require_auth)
+        self._loopback_auth_delay_ms = loopback_auth_delay_ms
+        self._auth_clock_ms = auth_clock_ms
+        self._force_non_loopback_rate_limit = bool(force_non_loopback_rate_limit)
         self._on_message_enqueued = on_message_enqueued
         self._register_instance = bool(register_instance)
         self._game_id = game_id
@@ -135,6 +170,8 @@ class AgentBackend:
         self._allocated_actors: set[str] = set()
         self._actor_gen: dict[str, int] = {}
         self._spectator_conns: set[str] = set()
+        self._auth_failures: dict[str, list[int]] = {}
+        self._auth_blocked_until: dict[str, int] = {}
 
     # ── Lifecycle ─────────────────────────────────────────────────────────
 
@@ -343,8 +380,81 @@ class AgentBackend:
                 other_conn.actors.remove(actor)
                 other_conn.actor_gens.pop(actor, None)
 
+    def _peer_key(self, ws: ServerConnection) -> tuple[str, bool]:
+        remote = ws.remote_address
+        host = str(remote[0]) if isinstance(remote, tuple) and remote else "unknown"
+        is_loopback = (host in _LOOPBACK_HOSTS) and (not self._force_non_loopback_rate_limit)
+        return host, is_loopback
+
+    def _check_auth_rate_block(self, peer_host: str, is_loopback: bool) -> int | None:
+        if is_loopback:
+            return None
+        now = self._auth_clock_ms()
+        blocked_until = self._auth_blocked_until.get(peer_host)
+        if blocked_until is not None and now < blocked_until:
+            return max(1, blocked_until - now)
+        if blocked_until is not None and now >= blocked_until:
+            self._auth_blocked_until.pop(peer_host, None)
+        return None
+
+    async def _apply_auth_failure_penalty(
+        self,
+        peer_host: str,
+        is_loopback: bool,
+        *,
+        exempt_rate_limit: bool = False,
+    ) -> int | None:
+        """Apply Spec 10.2 auth failure delay (loopback) or rate limit (non-loopback)."""
+        if is_loopback:
+            if self._loopback_auth_delay_ms > 0:
+                await asyncio.sleep(self._loopback_auth_delay_ms / 1000.0)
+            return None
+        if exempt_rate_limit:
+            return None
+        now = self._auth_clock_ms()
+        cutoff = now - _AUTH_RATE_WINDOW_MS
+        recent = [ts for ts in self._auth_failures.get(peer_host, ()) if ts >= cutoff]
+        recent.append(now)
+        self._auth_failures[peer_host] = recent
+        if len(recent) >= _AUTH_RATE_MAX_FAILURES:
+            self._auth_blocked_until[peer_host] = now + _AUTH_RATE_BLOCK_MS
+            self._auth_failures[peer_host] = []
+            return _AUTH_RATE_BLOCK_MS
+        return None
+
+    def _build_capabilities(self, *, omniscient_granted: bool | None = None) -> dict[str, bool]:
+        return {
+            "copilot": False,
+            "spectator": self._allow_spectators,
+            "spectator_omniscient": (
+                self._allow_omniscient_spectators
+                if omniscient_granted is None
+                else bool(omniscient_granted)
+            ),
+            "auth": self._auth_verifier is not None or self._require_auth,
+            "thought": self.host.allow_thoughts,
+            "dynamic_actions": self.host.allow_dynamic_actions,
+            "handoff": self.host.allow_handoff,
+        }
+
+    def _build_limits(self) -> dict[str, int]:
+        limits: dict[str, int] = {
+            "max_message_size": self._max_message_size,
+            "max_actors_per_join": self._max_actors_per_join,
+            "max_spectators": self._max_spectators,
+        }
+        if self.host.allow_thoughts:
+            limits["max_thought_length"] = self.host.max_thought_length
+        return limits
+
     async def _handle_join(self, conn: _ConnState, msg: dict[str, Any]) -> bool:
         ws = conn.ws
+        peer_host, is_loopback = self._peer_key(ws)
+        retry_blocked_ms = self._check_auth_rate_block(peer_host, is_loopback)
+        if retry_blocked_ms is not None:
+            await self._send_error_and_close(ws, "auth_failed", {"retry_after_ms": retry_blocked_ms})
+            return False
+
         if msg.get("type") != "join":
             await self._send_error_and_close(ws, "malformed")
             return False
@@ -363,11 +473,27 @@ class AgentBackend:
                 await self._send_error_and_close(ws, "malformed")
                 return False
 
+        ext_list: list[str] = []
         if "extensions" in msg:
             ext = msg["extensions"]
-            if not isinstance(ext, list) or not all(isinstance(item, str) for item in ext):
+            if not isinstance(ext, list) or not all(isinstance(item, str) and item for item in ext):
                 await self._send_error_and_close(ws, "malformed")
                 return False
+            ext_list = list(ext)
+
+        auth_payload: dict[str, Any] | None = None
+        if "auth" in msg:
+            raw_auth = msg["auth"]
+            if (
+                not isinstance(raw_auth, dict)
+                or not isinstance(raw_auth.get("scheme"), str)
+                or not raw_auth["scheme"]
+                or not isinstance(raw_auth.get("credential"), str)
+                or not raw_auth["credential"]
+            ):
+                await self._send_error_and_close(ws, "malformed")
+                return False
+            auth_payload = raw_auth
 
         has_token = "token" in msg
         has_tokens = "tokens" in msg
@@ -381,31 +507,79 @@ class AgentBackend:
             await self._send_error_and_close(ws, "malformed")
             return False
 
-        if role == "spectator":
-            if has_token or has_tokens or has_count:
-                await self._send_error_and_close(ws, "malformed")
+        if role == "spectator" and (has_token or has_tokens or has_count):
+            await self._send_error_and_close(ws, "malformed")
+            return False
+
+        # Auth extension verification (Spec 11.6)
+        auth_verdict: AuthResult | None = None
+        if self._require_auth and auth_payload is None:
+            extra_req: dict[str, Any] | None = {"schemes": list(self._auth_schemes)} if self._auth_schemes else None
+            await self._send_error_and_close(ws, "auth_required", extra_req)
+            return False
+
+        if auth_payload is not None and self._auth_schemes and auth_payload["scheme"] not in self._auth_schemes:
+            await self._send_error_and_close(ws, "auth_required", {"schemes": list(self._auth_schemes)})
+            return False
+
+        if self._auth_verifier is not None and (self._require_auth or auth_payload is not None):
+            auth_verdict = self._auth_verifier(auth_payload, role, msg)
+            if not auth_verdict.ok:
+                if auth_verdict.code == "auth_required":
+                    schemes = list(auth_verdict.schemes) if auth_verdict.schemes else list(self._auth_schemes)
+                    extra_verdict = {"schemes": schemes} if schemes else None
+                    await self._send_error_and_close(ws, "auth_required", extra_verdict)
+                    return False
+                retry_ms = await self._apply_auth_failure_penalty(peer_host, is_loopback)
+                extra_fail = {"retry_after_ms": retry_ms} if retry_ms is not None else None
+                await self._send_error_and_close(ws, "auth_failed", extra_fail)
                 return False
-            if not self._allow_spectators or len(self._spectator_conns) >= self._max_spectators:
+            if role not in auth_verdict.allowed_roles:
+                retry_ms = await self._apply_auth_failure_penalty(peer_host, is_loopback)
+                extra_fail = {"retry_after_ms": retry_ms} if retry_ms is not None else None
+                await self._send_error_and_close(ws, "auth_failed", extra_fail)
+                return False
+            conn.authenticated = True
+
+        if role == "spectator":
+            wants_omniscient = "spectator_omniscient" in ext_list
+            if wants_omniscient:
+                if not self._allow_omniscient_spectators:
+                    grant_omniscient = False
+                elif self._auth_verifier is not None:
+                    grant_omniscient = bool(auth_verdict is not None and auth_verdict.allow_omniscient)
+                else:
+                    grant_omniscient = True
+            else:
+                grant_omniscient = False
+
+            if not self._allow_spectators and not grant_omniscient:
                 await self._send_error_and_close(ws, "room_full", {"retry_after_ms": self._retry_after_ms})
                 return False
+            if len(self._spectator_conns) >= self._max_spectators:
+                await self._send_error_and_close(ws, "room_full", {"retry_after_ms": self._retry_after_ms})
+                return False
+
             conn.joined = True
             conn.spectator = True
+            conn.omniscient = grant_omniscient
             self._spectator_conns.add(conn.conn_id)
-            init_frame = self.host.attach_spectator(conn.conn_id)
+            if grant_omniscient:
+                init_frame = self.host.attach_omniscient_spectator(conn.conn_id)
+            else:
+                init_frame = self.host.attach_spectator(conn.conn_id)
+
             joined_spec: dict[str, Any] = {
                 "type": "joined",
                 "v": PROTOCOL_VERSION,
                 "role": "spectator",
+                "spectator_view": self.host.spectator_view(omniscient=grant_omniscient).to_wire(),
                 "session_id": self.session_id,
                 "game": {"name": self.game_name, "version": self.game_version},
                 "actors": [],
                 "action_defs": self.host.action_defs_wire,
-                "capabilities": {"copilot": False, "spectator": self._allow_spectators},
-                "limits": {
-                    "max_message_size": self._max_message_size,
-                    "max_actors_per_join": self._max_actors_per_join,
-                    "max_spectators": self._max_spectators,
-                },
+                "capabilities": self._build_capabilities(omniscient_granted=grant_omniscient),
+                "limits": self._build_limits(),
             }
             await self._send_json(ws, joined_spec)
             await self._send_json(ws, init_frame)
@@ -413,6 +587,9 @@ class AgentBackend:
 
         reconnected = False
         actors: list[str] = []
+        allowed_actor_set: set[str] | None = (
+            set(auth_verdict.actors) if (auth_verdict is not None and auth_verdict.actors is not None) else None
+        )
 
         if has_token:
             raw_tok = msg["token"]
@@ -420,8 +597,13 @@ class AgentBackend:
                 await self._send_error_and_close(ws, "malformed")
                 return False
             actor = self._lookup_token_actor(raw_tok)
-            if actor is None:
-                # Spec 9.4: actor_unauthorized carries NO recovery fields for single token
+            if actor is None or (allowed_actor_set is not None and actor not in allowed_actor_set):
+                # Spec 9.4 & 10.2: actor_unauthorized carries NO recovery fields for single token
+                await self._apply_auth_failure_penalty(
+                    peer_host,
+                    is_loopback,
+                    exempt_rate_limit=conn.authenticated,
+                )
                 await self._send_error_and_close(ws, "actor_unauthorized")
                 return False
             actors = [actor]
@@ -441,8 +623,13 @@ class AgentBackend:
                 return False
             for idx, tok in enumerate(raw_tokens):
                 actor = self._lookup_token_actor(tok)
-                if actor is None:
-                    # Spec 5.1 & 9.4: token_index is the sole exception on actor_unauthorized
+                if actor is None or (allowed_actor_set is not None and actor not in allowed_actor_set):
+                    # Spec 5.1 & 9.4 & 11.6: token_index is sole exception; valid auth exempts restart ban
+                    await self._apply_auth_failure_penalty(
+                        peer_host,
+                        is_loopback,
+                        exempt_rate_limit=conn.authenticated,
+                    )
                     await self._send_error_and_close(ws, "actor_unauthorized", {"token_index": idx})
                     return False
                 actors.append(actor)
@@ -457,7 +644,9 @@ class AgentBackend:
                 await self._send_error_and_close(ws, "room_full", {"retry_after_ms": self._retry_after_ms})
                 return False
             available = [
-                a for a in self.host.list_declared_agent_actors() if a not in self._allocated_actors
+                a
+                for a in self.host.list_declared_agent_actors()
+                if a not in self._allocated_actors and (allowed_actor_set is None or a in allowed_actor_set)
             ]
             if len(available) < count:
                 await self._send_error_and_close(ws, "room_full", {"retry_after_ms": self._retry_after_ms})
@@ -491,12 +680,8 @@ class AgentBackend:
             "game": {"name": self.game_name, "version": self.game_version},
             "actors": joined_actors,
             "action_defs": self.host.action_defs_wire,
-            "capabilities": {"copilot": False, "spectator": self._allow_spectators},
-            "limits": {
-                "max_message_size": self._max_message_size,
-                "max_actors_per_join": self._max_actors_per_join,
-                "max_spectators": self._max_spectators,
-            },
+            "capabilities": self._build_capabilities(),
+            "limits": self._build_limits(),
         }
         await self._send_json(ws, joined_msg)
         if self._on_message_enqueued is not None:
@@ -512,17 +697,21 @@ class AgentBackend:
 
         if conn.spectator:
             if mtype == "sync":
-                await self._send_json(conn.ws, self.host.get_spectator_frame())
+                frame = self.host.get_omniscient_frame() if conn.omniscient else self.host.get_spectator_frame()
+                await self._send_json(conn.ws, frame)
                 return True
             if mtype == "leave":
                 self._spectator_conns.discard(conn.conn_id)
-                self.host.detach_spectator(conn.conn_id)
+                if conn.omniscient:
+                    self.host.detach_omniscient_spectator(conn.conn_id)
+                else:
+                    self.host.detach_spectator(conn.conn_id)
                 try:
                     await conn.ws.close()
                 except Exception:
                     pass
                 return False
-            if mtype in ("act", "signal", "goal.start", "goal.cancel"):
+            if mtype in ("act", "signal", "goal.start", "goal.cancel", "thought"):
                 await self._send_json(conn.ws, {"type": "error", "code": "actor_unauthorized"})
                 return True
             await self._send_json(conn.ws, {"type": "error", "code": "malformed"})
@@ -576,7 +765,10 @@ class AgentBackend:
             return
         if conn.spectator:
             self._spectator_conns.discard(conn.conn_id)
-            self.host.detach_spectator(conn.conn_id)
+            if conn.omniscient:
+                self.host.detach_omniscient_spectator(conn.conn_id)
+            else:
+                self.host.detach_spectator(conn.conn_id)
             return
         notified = False
         for actor in list(conn.actors):

@@ -1,10 +1,12 @@
-"""GameJack Out pipeline (Spec sections 8.1, 8.4, 8.6, 10.1).
+"""GameJack Out pipeline (Spec sections 8.1, 8.4, 8.6, 10.1, 11.5–11.9).
 
 Handles:
-- Player state isolation guard (forbids seed, god_view, debug_*, _internal_*)
+- Player & public spectator state isolation guard (forbids seed, god_view, debug_*, _internal_*, omniscient_*)
+- Omniscient spectator state isolation guard (forbids seed, device_id, device_instance_id, debug_*, _internal_*)
 - Exposed phase name validation (lowercase snake_case)
 - Per-actor unsent frame coalescing with monotonic seq guarantee
-- Ordering barrier on `ack` and terminal `goal_event` (drops stale unsent frames)
+- Ordering barriers on `ack`, terminal `goal_event`, and `actions_updated` (drops stale unsent frames)
+- Ordered non-frame delivery for `handoff` and omniscient `thought_event`
 - `warn` aggregation over a configurable sliding window (default 1000 ms)
 """
 
@@ -18,8 +20,10 @@ from typing import Any
 
 from .types import TERMINAL_GOAL_STATUSES
 
-FORBIDDEN_STATE_PREFIXES: tuple[str, ...] = ("debug_", "_internal_")
-FORBIDDEN_STATE_KEYS: frozenset[str] = frozenset({"seed", "god_view"})
+FORBIDDEN_STATE_PREFIXES: tuple[str, ...] = ("debug_", "_internal_", "omniscient_")
+FORBIDDEN_STATE_KEYS: frozenset[str] = frozenset({"seed", "god_view", "device_id", "device_instance_id"})
+OMNISCIENT_FORBIDDEN_STATE_PREFIXES: tuple[str, ...] = ("debug_", "_internal_")
+OMNISCIENT_FORBIDDEN_STATE_KEYS: frozenset[str] = frozenset({"seed", "device_id", "device_instance_id"})
 _SNAKE_CASE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
@@ -37,21 +41,40 @@ def validate_exposed_name(name: str) -> None:
         raise ValueError(f"exposed.name must be lowercase snake_case, got {name!r}")
 
 
-def _scan_state_value(value: Any, path: str) -> None:
+def _scan_state_value(
+    value: Any,
+    path: str,
+    *,
+    forbidden_keys: frozenset[str],
+    forbidden_prefixes: tuple[str, ...],
+    label: str,
+) -> None:
     if isinstance(value, dict):
         for k, v in value.items():
             if not isinstance(k, str):
                 continue
-            if k in FORBIDDEN_STATE_KEYS or k.startswith(FORBIDDEN_STATE_PREFIXES):
-                raise ValueError(f"Forbidden key {k!r} in player state at {path}.{k}")
-            _scan_state_value(v, f"{path}.{k}")
+            if k in forbidden_keys or k.startswith(forbidden_prefixes):
+                raise ValueError(f"Forbidden key {k!r} in {label} at {path}.{k}")
+            _scan_state_value(
+                v,
+                f"{path}.{k}",
+                forbidden_keys=forbidden_keys,
+                forbidden_prefixes=forbidden_prefixes,
+                label=label,
+            )
     elif isinstance(value, (list, tuple)):
         for idx, item in enumerate(value):
-            _scan_state_value(item, f"{path}[{idx}]")
+            _scan_state_value(
+                item,
+                f"{path}[{idx}]",
+                forbidden_keys=forbidden_keys,
+                forbidden_prefixes=forbidden_prefixes,
+                label=label,
+            )
 
 
 def validate_player_state(state: dict[str, Any]) -> None:
-    """Validate that player `state` does not leak forbidden debug/hidden keys.
+    """Validate that player / public spectator `state` does not leak forbidden debug/hidden keys.
 
     Top-level `untrusted` subtree is skipped because it carries user-generated data.
     """
@@ -64,7 +87,36 @@ def validate_player_state(state: dict[str, Any]) -> None:
             continue
         if k in FORBIDDEN_STATE_KEYS or k.startswith(FORBIDDEN_STATE_PREFIXES):
             raise ValueError(f"Forbidden key {k!r} in player state at state.{k}")
-        _scan_state_value(v, f"state.{k}")
+        _scan_state_value(
+            v,
+            f"state.{k}",
+            forbidden_keys=FORBIDDEN_STATE_KEYS,
+            forbidden_prefixes=FORBIDDEN_STATE_PREFIXES,
+            label="player state",
+        )
+
+
+def validate_omniscient_state(state: dict[str, Any]) -> None:
+    """Validate omniscient spectator `state` (allows gameplay hidden truth, still forbids debug/seed/device IDs).
+
+    Top-level `untrusted` subtree is skipped because it carries user-generated data.
+    """
+    if not isinstance(state, dict):
+        raise ValueError("frame.state must be an object")
+    for k, v in state.items():
+        if not isinstance(k, str):
+            continue
+        if k == "untrusted":
+            continue
+        if k in OMNISCIENT_FORBIDDEN_STATE_KEYS or k.startswith(OMNISCIENT_FORBIDDEN_STATE_PREFIXES):
+            raise ValueError(f"Forbidden key {k!r} in omniscient state at state.{k}")
+        _scan_state_value(
+            v,
+            f"state.{k}",
+            forbidden_keys=OMNISCIENT_FORBIDDEN_STATE_KEYS,
+            forbidden_prefixes=OMNISCIENT_FORBIDDEN_STATE_PREFIXES,
+            label="omniscient state",
+        )
 
 
 @dataclass
@@ -91,6 +143,9 @@ class OutPipeline:
         self._last_sent_seq: dict[str, int] = {}
         self._spectator_pending: OrderedDict[str | None, OutboundRecord] = OrderedDict()
         self._last_spectator_seq: int = 0
+        self._omniscient_pending: OrderedDict[str | None, OutboundRecord] = OrderedDict()
+        self._last_omniscient_seq: int = 0
+        self._omniscient_events: list[OutboundRecord] = []
         self._warn_windows: OrderedDict[tuple[str | None, str, str, str], _WarnWindow] = OrderedDict()
 
     def _bucket(self, actor: str | None) -> _ActorOutBucket:
@@ -115,6 +170,33 @@ class OutPipeline:
             bucket.pending_frame = None
         bucket.non_frames.append(OutboundRecord(conn_id=conn_id, message=copy.deepcopy(msg)))
 
+    def enqueue_barrier_event(
+        self,
+        conn_id: str | None,
+        msg: dict[str, Any],
+        actor: str | None = None,
+    ) -> None:
+        """Enqueue an ordered barrier message (e.g., `actions_updated`) dropping stale unsent frames."""
+        target_actor = actor if actor is not None else (msg.get("actor") if isinstance(msg.get("actor"), str) else None)
+        bucket = self._bucket(target_actor)
+        bucket.pending_frame = None
+        bucket.non_frames.append(OutboundRecord(conn_id=conn_id, message=copy.deepcopy(msg)))
+
+    def enqueue_non_frame(
+        self,
+        conn_id: str | None,
+        msg: dict[str, Any],
+        actor: str | None = None,
+    ) -> None:
+        """Enqueue a non-frame control message (e.g., `handoff`) without dropping pending frames."""
+        target_actor = actor if actor is not None else (msg.get("actor") if isinstance(msg.get("actor"), str) else None)
+        bucket = self._bucket(target_actor)
+        bucket.non_frames.append(OutboundRecord(conn_id=conn_id, message=copy.deepcopy(msg)))
+
+    def enqueue_thought_event(self, conn_id: str | None, msg: dict[str, Any]) -> None:
+        """Enqueue an omniscient spectator `thought_event` (never coalesced or dropped)."""
+        self._omniscient_events.append(OutboundRecord(conn_id=conn_id, message=copy.deepcopy(msg)))
+
     def enqueue_error(
         self,
         conn_id: str | None,
@@ -131,7 +213,10 @@ class OutPipeline:
         if not isinstance(actor, str) or not actor:
             raise ValueError("frame.actor must be a non-empty string")
         state = msg.get("state")
-        validate_player_state(state)  # type: ignore[arg-type]
+        if actor == "spectator_omniscient":
+            validate_omniscient_state(state)  # type: ignore[arg-type]
+        else:
+            validate_player_state(state)  # type: ignore[arg-type]
 
         seq = msg.get("seq")
         if not isinstance(seq, int) or isinstance(seq, bool):
@@ -147,6 +232,18 @@ class OutPipeline:
             if seq < min_spec_seq:
                 raise ValueError(f"Non-monotonic frame.seq for actor {actor!r}: {seq} < {min_spec_seq}")
             self._spectator_pending[conn_id] = OutboundRecord(conn_id=conn_id, message=copy.deepcopy(msg))
+            return
+
+        if actor == "spectator_omniscient":
+            min_omni_seq = self._last_omniscient_seq
+            existing = self._omniscient_pending.get(conn_id)
+            if existing is not None:
+                pending_seq = int(existing.message["seq"])
+                if pending_seq > min_omni_seq:
+                    min_omni_seq = pending_seq
+            if seq < min_omni_seq:
+                raise ValueError(f"Non-monotonic frame.seq for actor {actor!r}: {seq} < {min_omni_seq}")
+            self._omniscient_pending[conn_id] = OutboundRecord(conn_id=conn_id, message=copy.deepcopy(msg))
             return
 
         min_seq = self._last_sent_seq.get(actor, 0)
@@ -169,7 +266,7 @@ class OutPipeline:
         now_ms: int,
         extra: dict[str, Any] | None = None,
     ) -> None:
-        """Aggregate a signal `warn` within the sliding `warn_window_ms` window (Spec 8.4)."""
+        """Aggregate a signal/thought `warn` within the sliding `warn_window_ms` window (Spec 8.4)."""
         key = (conn_id, actor, action, code)
         win = self._warn_windows.get(key)
         if win is not None:
@@ -227,6 +324,7 @@ class OutPipeline:
                     self._last_sent_seq[actor] = int(bucket.pending_frame.message["seq"])
                 flushed.append(bucket.pending_frame)
         self._buckets.clear()
+
         if self._spectator_pending:
             for rec in self._spectator_pending.values():
                 rec_seq = int(rec.message["seq"])
@@ -234,4 +332,18 @@ class OutPipeline:
                     self._last_spectator_seq = rec_seq
                 flushed.append(rec)
             self._spectator_pending.clear()
+
+        # Emit omniscient frames BEFORE omniscient thought_events so thoughts never overtake their frame
+        if self._omniscient_pending:
+            for rec in self._omniscient_pending.values():
+                rec_seq = int(rec.message["seq"])
+                if rec_seq > self._last_omniscient_seq:
+                    self._last_omniscient_seq = rec_seq
+                flushed.append(rec)
+            self._omniscient_pending.clear()
+
+        if self._omniscient_events:
+            flushed.extend(self._omniscient_events)
+            self._omniscient_events.clear()
+
         return flushed

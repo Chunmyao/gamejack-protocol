@@ -3,8 +3,8 @@
 | 项目 | 内容 |
 |---|---|
 | 协议名称 | GameJack Protocol |
-| 线版本 | `"1"`（仅主版本） |
-| 文档状态 | 草案演进中（未冻结）；2027-01-01 澄清设备模型与按住语义（待定事项见附录 B） |
+| 线版本 | `"1"`（仅主版本，Core 基线已冻结） |
+| 文档状态 | Core 基线已冻结，扩展演进中（2027-01-02 增补 `auth`、`thought`、`spectator_omniscient`、`dynamic_actions`、`handoff` 五项可选扩展并关闭 TBD-5、TBD-12；参考 SDK `1.0.0a2`） |
 | 机器可读定义 | [`schema/protocol.schema.json`](schema/protocol.schema.json) |
 | 一致性样本 | [`conformance/`](conformance/README.md) |
 
@@ -328,7 +328,8 @@ GameJack In 是游戏的原生输入总线。物理手柄、键盘、无障碍�
 | `code` | string | 是 | 小写 `snake_case` 错误码。见第 9 章 |
 | `message` | string | 否 | 人类可读说明。客户端不得依赖其文本判定错误类型 |
 | `token_index` | integer | 条件必填 | 批量 `tokens` 重连时第一个失效项的下标，从 0 起。见第 5.1 节 |
-| `retry_after_ms` | integer | 否 | `room_full` 时建议的重试等待毫秒数，必须为非负整数 |
+| `retry_after_ms` | integer | 否 | `room_full` 或 `auth_failed` 限频时建议的重试等待毫秒数，必须为非负整数 |
+| `schemes` | string[] | 否 | `auth_required` 时服务端支持的鉴权方案名称列表，非空数组。见第 11.6 节 |
 | `current_seq` | integer | 否 | 恢复字段。见第 9.4 节 |
 | `exposed_name` | string | 否 | 恢复字段。见第 9.4 节 |
 | `actions` | string[] | 否 | 恢复字段。见第 9.4 节 |
@@ -338,7 +339,7 @@ GameJack In 是游戏的原生输入总线。物理手柄、键盘、无障碍�
 
 ### 5.6 `capabilities` 与 `limits`
 
-`capabilities` 是服务端广告：键为扩展名，值为布尔值，表示该扩展是否已为本 Session 启用。键不存在或值为 `false` 时，扩展未启用，客户端不得假设其存在。当前已定义的扩展名仅为 `copilot`。未定义规范的扩展不得预占名称。
+`capabilities` 是服务端广告：键为扩展名，值为布尔值，表示该扩展是否已为本 Session 启用。键不存在或值为 `false` 时，扩展未启用，客户端不得假设其存在。当前已定义的扩展名为：`copilot`、`spectator`、`spectator_omniscient`、`auth`、`thought`、`dynamic_actions`、`handoff`。未定义规范的扩展不得预占名称。
 
 `limits` 包含：
 
@@ -346,6 +347,8 @@ GameJack In 是游戏的原生输入总线。物理手柄、键盘、无障碍�
 |---|---|---|---|
 | `max_message_size` | integer | 是 | 单条消息字节上限。超过时返回 `message_too_large` 并关闭连接 |
 | `max_actors_per_join` | integer | 是 | 单次 `join` 申请 Actor 的上限 |
+| `max_spectators` | integer | 否 | 允许同时在线的观战连接上限（启用 `spectator` 或 `spectator_omniscient` 时下发） |
+| `max_thought_length` | integer | 否 | 单条 `thought` 文本字符上限（启用 `thought` 扩展时下发） |
 
 ### 5.7 `token`
 
@@ -483,7 +486,7 @@ Host 必须对本地设备与网络终端的输入执行同一暴露门控、动
 | `action` | string | 是 | 动作名。对应 `action_defs` 中 `kind` 为 `"signal"` 的动作 |
 | `actor` | string | 否 | 见第 7.1 节 |
 | `value` | number \| number[] \| boolean | 条件必填 | 除显式撤销外必须出现。数值必须有限 |
-| `ttl_ms` | number | 条件必填 | `state` 型必须出现。`delta` 型不得出现 |
+| `ttl_ms` | integer | 条件必填 | `state` 型必须出现，且必须为整数。`delta` 型不得出现 |
 
 `signal` 不携带 `params`。
 
@@ -711,8 +714,9 @@ Host 必须对本地设备与网络终端的输入执行同一暴露门控、动
 | `exposed_name` | string | 条件必填 | `code` 为 `not_controllable` 时必须出现，为该 Actor 当前 `exposed.name`。见第 9.4 节 |
 | `actions` | string[] | 条件必填 | `code` 为 `not_controllable` 时必须出现，为该 Actor 当前合法动作。见第 9.4 节 |
 | `param_path` | string | 条件必填 | `code` 为 `invalid_params` 时必须出现，指出不合规参数位置。见第 9.4 节 |
+| `message` | string | 否 | 人类可读诊断说明。客户端不得依赖其文本判定错误类型 |
 
-同一 `(actor, action, code)` 在 1000 毫秒窗口内必须合并计数，窗口结束时发送一条汇总。`warn` 是诊断信号。服务端不得因 `warn` 断开连接或降低服务等级。客户端收到 `warn` 后应当修正发送内容。
+同一 `(actor, action, code)` 在 1000 毫秒窗口内必须合并计数，窗口结束时发送一条汇总。`warn` 是诊断信号，用于汇总被丢弃的 `signal` 及未通过校验的 `thought`（此时 `action` 为 `"thought"`）。服务端不得因 `warn` 断开连接或降低服务等级。客户端收到 `warn` 后应当修正发送内容。
 
 ### 8.5 `slot`
 
@@ -735,8 +739,9 @@ Host 必须对本地设备与网络终端的输入执行同一暴露门控、动
 
 - 在某请求的 `ack` 之后发送的任何 `frame`，必须包含该请求的结果。服务端不得在 `ack` 之后发送该请求执行前生成的旧帧。
 - 在任务终态 `goal_event` 之后发送的任何 `frame`，必须包含该终态。服务端不得在终态 `goal_event` 之后发送该终态发生前生成的旧帧。
+- 启用 `dynamic_actions` 时，`actions_updated` 同样构成排序屏障：服务端必须丢弃该 Actor 在变更前尚未发送的旧帧，并在 `actions_updated` 之后发送已反映最新动作集的新帧。
 - 同一 Actor 的 `frame.seq` 单调不减。客户端必须丢弃 `seq` 小于已处理最大值的帧，并只保留最新状态。
-- 服务端可以合并或丢弃同一 Actor 尚未发送的旧 `frame`，仅保留最新一帧；不得丢弃 `ack`、`goal_event`、`warn` 或 `error`。被合并覆盖的旧帧若已推进 `seq`，保留的最新帧的 `seq` 不得小于被覆盖帧的 `seq`，客户端以最新帧为准。「推进必推帧」的要求由该最新帧满足。帧合并不得违反本节前两条：`ack` 或终态 `goal_event` 之后保留并发送的帧必须已经包含对应结果或终态。
+- 服务端可以合并或丢弃同一 Actor 尚未发送的旧 `frame`，仅保留最新一帧；不得丢弃 `ack`、`goal_event`、`warn`、`error`、`actions_updated`、`handoff` 或 `thought_event`。全知观战模式下，同批次刷新时全知 `frame` 必须先于对应的 `thought_event` 发送，避免思考流抢跑剧透。被合并覆盖的旧帧若已推进 `seq`，保留的最新帧的 `seq` 不得小于被覆盖帧的 `seq`，客户端以最新帧为准。「推进必推帧」的要求由该最新帧满足。帧合并不得违反本节前三条：`ack`、终态 `goal_event` 或 `actions_updated` 之后保留并发送的帧必须已经包含对应结果、终态或动作变更。
 
 ## 9. 错误处理
 
@@ -766,8 +771,10 @@ Host 必须对本地设备与网络终端的输入执行同一暴露门控、动
 |---|---|---|---|---|
 | `version_mismatch` | Session | 客户端主版本不受支持 | `error.code` | 是 |
 | `malformed` | Session / 输入 | 缺少必填字段、类型错误、互斥字段混传、`tokens` 重复、首条消息不是 `join`、已加入后重复 `join`、客户端未知 `type` | `error.code`、`ack.code`、`warn.code` | 握手期是，运行期否 |
-| `actor_unauthorized` | Session / 输入 | `token` 无效或失效、`actor` 未注册、越权或已被接管 | `error.code`、`ack.code`、`warn.code` | 握手期是，运行期否 |
-| `room_full` | Session | 无可用 Actor 槽位，或 `count` 超过上限 | `error.code` | 是 |
+| `actor_unauthorized` | Session / 输入 | `token` 无效或失效、`actor` 未注册、越权或已被接管、观战端发送操控/思考消息 | `error.code`、`ack.code`、`warn.code` | 握手期是，运行期否 |
+| `auth_required` | Session（`auth` 扩展） | 服务端要求握手鉴权但缺失 `auth`，或 `auth.scheme` 不受支持 | `error.code` | 是 |
+| `auth_failed` | Session（`auth` 扩展） | `auth` 凭据验签失败、角色无权限或来源处于鉴权限频封禁期 | `error.code` | 是 |
+| `room_full` | Session | 无可用 Actor 槽位、无可用观战席，或 `count` 超过上限 | `error.code` | 是 |
 | `message_too_large` | Session | 单条消息超过 `max_message_size` | `error.code` | 是 |
 | `internal_error` | Session | 服务端内部异常 | `error.code` | 按握手期或运行期规则 |
 | `id_conflict` | 输入 | 去重窗口内以新 `id` 复用 `goal_id` | `ack.code` | 否 |
@@ -787,7 +794,7 @@ Host 必须对本地设备与网络终端的输入执行同一暴露门控、动
 | `not_controllable` | `exposed_name`、`actions` | 该 Actor 当前局面名与当前合法动作 |
 | `invalid_params` | `param_path` | 不合规参数位置。`act` 与 `goal.start` 填 `params` 内路径，例如 `params.target_id`，无法定位到具体字段时为 `params`；`signal` 没有 `params`，填 `value` 或 `ttl_ms`。可以另带 `message` 说明 |
 
-`room_full` 可以携带 `retry_after_ms`。批量 `tokens` 失效的 `error` 必须携带 `token_index`，见第 5.1 节。`actor_unauthorized` 不得携带额外恢复信息，以防枚举 Actor 或凭据状态；`token_index` 是该禁令的唯一例外。
+`room_full` 可以携带 `retry_after_ms`；`auth_required` 可以携带 `schemes` 公布受支持的鉴权方案；`auth_failed` 在触发限频时可以携带 `retry_after_ms`，但不得携带其他凭据诊断信息。批量 `tokens` 失效的 `error` 必须携带 `token_index`，见第 5.1 节。`actor_unauthorized` 不得携带额外恢复信息，以防枚举 Actor 或凭据状态；`token_index` 是该禁令的唯一例外。
 
 ### 9.5 游戏业务错误码
 
@@ -803,23 +810,24 @@ Host 必须对本地设备与网络终端的输入执行同一暴露门控、动
 - 每个 Actor 拥有独立的 `current_seq`。某 Actor 的决策局面变化不得使其他 Actor 的 `strict_seq` 指令过期。
 - 设备实例标识只允许保留在 Host 内部。服务端不得在线格式输入、输出、`state` 或观战帧中携带设备实例标识，也不得把该标识发送给 agent 客户端或观战者。
 
-`state` 必须满足信息对等：仅包含该 Actor 可见的信息。隐藏真值、随机种子、内部类名、引擎内部名、设备实例标识，以及 `debug_*`、`_internal_*`、`god_view` 等调试或全知字段不得进入玩家帧。不可信文本的位置与处理见第 8.1 节。
+`state` 必须满足信息对等：仅包含该 Actor 可见的信息。隐藏真值、随机种子（`seed`）、内部类名、引擎内部名、设备实例标识（`device_id`、`device_instance_id`），以及 `debug_*`、`_internal_*`、`omniscient_*`、`god_view` 等调试或全知字段不得进入玩家帧或公开观战帧。不可信文本的位置与处理见第 8.1 节。
 
 `destructive` 为 `true` 的动作默认不得暴露，见第 6.2 节。已释放或被踢除的 `actor` 名称在同一 Session 内不得复用，见第 4.4 节与第 4.6 节。
 
-### 10.2 `token` 保密与鉴权限频
+### 10.2 `token`、`auth` 保密与鉴权限频
 
-- 客户端与服务端必须将 `token` 作为凭据保密，不得写入公开日志。
-- 回环来源握手鉴权失败时，服务端必须延迟 1 秒再返回 `error` 并关闭连接，不得对回环来源做来源级封禁。
-- 非回环来源在 1 分钟内鉴权失败达到 5 次后，服务端必须拒绝该来源的新连接 60 秒。
+- 客户端与服务端必须将 `token` 与 `auth.credential` 作为凭据保密，不得写入公开日志或 URL 查询参数。
+- 回环来源握手鉴权失败（`auth_failed` 或 `actor_unauthorized`）时，服务端必须延迟 1 秒再返回 `error` 并关闭连接，不得对回环来源做来源级封禁。
+- 非回环来源在 1 分钟内鉴权失败达到 5 次后，服务端必须拒绝该来源的新连接 60 秒（返回 `auth_failed` 并可携带 `retry_after_ms`）。
+- 缺失 `auth` 或 `scheme` 不匹配返回的 `auth_required` 不计入限频封禁；客户端已通过有效 `auth` 鉴权但在游戏重启后批量重连旧 `tokens` 触发 `actor_unauthorized` 时，不得计入非回环限频封禁。
 
 ### 10.3 跨网加入
 
-跨网传输必须满足第 3.4 节。跨网首次加入的鉴权方式尚未确定，见附录 B TBD-5；游戏重启后批量重连的失效处理与鉴权限频问题亦并入该项。在该事项确定前，部署者不得假设跨网首次加入已经获得协议层鉴权保护。
+跨网传输必须满足第 3.4 节（显式开启且使用 `wss://`），并应当启用第 11.6 节定义的 `auth` 扩展以完成首次加入与跨服入场鉴权。
 
 ### 10.4 观战扩展隔离
 
-观战思考流与意图流属于扩展，不属于 Core。扩展启用时，其信息隔离边界必须由扩展规范定义；观战帧仍只认 Actor，不得携带设备实例标识。
+只读公开观战见第 11.5 节；Actor 上行思考流与分级全知观战见第 11.7 节。无论采用何种观战模式，观战帧仍只认 Actor，严禁携带 `seed`、`_internal_*`、`debug_*` 或任何设备实例标识。
 
 ## 11. 扩展与兼容性
 
@@ -859,7 +867,62 @@ Co-Pilot 是多台终端抢控同一 Actor 槽位的可选扩展，当前状态�
 - **握手申请（`join`）**：客户端携带 `"role": "spectator"` 与 `"extensions": ["spectator"]`。`"role": "spectator"` 不得与 `token`、`tokens` 或 `count` 同时出现（违反时返回 `malformed`）；未知 `role` 值同样返回 `malformed`。
 - **握手响应（`joined`）**：服务端支持观战时在 `capabilities` 中广告 `"spectator": true`，并在 `limits` 中返回 `max_spectators`。观战连接收到的 `joined` 携带 `"role": "spectator"` 与 `"actors": []`，随后立即收到一帧初始只读 `frame`。若服务端未启用或观战席已满，必须返回 `room_full` 并关闭连接。
 - **信息隔离与推送**：观战帧的 `actor` 固定为 `"spectator"`，`exposed.actions` 固定为 `[]`。`state` 仅包含允许公开观战的信息（严禁包含任何玩家私密手牌、未翻开真值、随机种子或设备实例标识）。
-- **只读约束**：观战连接发送 `sync` 时，服务端返回最新观战帧且不得推进 `seq`；发送 `leave` 时仅关闭本观战连接，不得影响或退席任何 Actor。观战连接发送任何操控消息（`act`、`signal`、`goal.start`、`goal.cancel`）必须返回运行期 `error`（`code: "actor_unauthorized"`），不关闭连接且不得转发给 Host。
+- **只读约束**：观战连接发送 `sync` 时，服务端返回最新观战帧且不得推进 `seq`；发送 `leave` 时仅关闭本观战连接，不得影响或退席任何 Actor。观战连接发送任何操控或思考消息（`act`、`signal`、`goal.start`、`goal.cancel`、`thought`）必须返回运行期 `error`（`code: "actor_unauthorized"`），不关闭连接且不得转发给 Host。
+
+### 11.6 Auth 通用握手鉴权扩展（`auth`）
+
+`auth` 扩展为跨网自托管服、平台护照验签、指定座位绑定及全知观战授权提供不透明握手鉴权，不向协议 Core 引入具体业务身份概念（仍维持驱动者盲视）。
+
+- **握手请求（`join`）**：允许携带 `auth: { "scheme": string, "credential": string }`（均为非空字符串），可与 `token` / `tokens` / `count` / `role` 并存。
+- **方案发现与失败语义**：
+  - 服务端要求鉴权但缺失 `auth`，或 `auth.scheme` 不在支持列表中时，必须返回握手期 `error`（`code: "auth_required"`，可附 `schemes: string[]`）并关闭连接；此错误不计入第 10.2 节限频封禁。
+  - 凭据验签失败或请求的角色超出授权范围时，必须返回握手期 `error`（`code: "auth_failed"`）并关闭连接，适用第 10.2 节回环延迟与非回环限频规则。
+- **座位绑定与重启豁免**：验签回调可限定允许的角色（含是否允许 `spectator_omniscient`）及允许绑定的 Actor 槽位集合。携带有效 `auth` 的网关在游戏重启后批量重连旧 `tokens` 遇到 `actor_unauthorized` 时，豁免非回环限频封禁，便于按 `token_index` 安全清理失效凭据。
+- **能力广告**：服务端支持鉴权时在 `joined.capabilities` 广告 `"auth": true`。
+
+### 11.7 Thought 上行思考流与分级全知观战扩展（`thought` & `spectator_omniscient`）
+
+本节定义两个正交扩展：`thought` 面向 Actor 上报内心独白，`spectator_omniscient` 面向经授权的观战端接收玩法隐藏状态与思考流。
+
+#### 11.7.1 `thought`（Actor 上行思考）
+
+- **消息格式（客户端 → 服务端，无 `ack`）**：`{ "type": "thought", "actor"?: string, "text": string, "ref_id"?: string, "seq"?: integer }`。`text` 必须为非空字符串且长度不超过 `joined.limits.max_thought_length`。
+- **隔离与降级**：服务端严禁将任何 `thought` 内容写入玩家 `frame.state` 或公开观战帧。文本为空、超长、字段类型非法或扩展未启用时，服务端必须丢弃并通过 `warn`（`action: "thought"`）汇总报告，不得断开连接。观战连接发送 `thought` 必须返回运行期 `error`（`code: "actor_unauthorized"`）。
+
+#### 11.7.2 `spectator_omniscient`（分级全知观战）
+
+- **握手申请与降级**：客户端以 `"role": "spectator"` 且 `extensions` 同时包含 `"spectator"` 与 `"spectator_omniscient"` 发起握手。非回环部署启用全知观战时必须同时启用 `auth` 鉴权。若服务端未启用或连接未获全知授权，服务端可静默降级为公开只读观战，并在 `joined.capabilities` 广告 `"spectator_omniscient": false`。
+- **视图声明（`joined.spectator_view`）**：观战握手 `joined` 携带 `spectator_view: { "mode": "public" | "omniscient", "release_policy": "live" | "delayed" | "post_match", "delay_ms": integer }`。
+- **服务端强制反作弊水位线**：
+  - `live`（`delay_ms: 0`）：实时推送全知 `frame`（`actor: "spectator_omniscient"`）与 `thought_event`。
+  - `delayed`（`delay_ms > 0`）：服务端缓冲全知帧与思考事件，直至单调时钟跨越 `delay_ms` 后释放；观战端调用 `sync` **只得返回最新已释放的帧**（尚未释放任何全知帧时回退为公开观战帧），严禁通过 `sync` 旁路提前读取未到期底牌。
+  - `post_match`：对局锁定期间仅向全知观战端推送公开观战帧；对局结束并由游戏侧显式解锁后，服务端释放最终全知帧并按时间顺序流式下发缓冲的 `thought_event`。
+- **下行消息 `thought_event`**：`{ "type": "thought_event", "actor": string, "text": string, "emitted_ms": integer, "seq"?: integer, "ref_id"?: string }`，永不合并丢弃，且同批刷新时不得抢跑于对应全知 `frame`。
+- **全知帧隔离底线**：全知帧允许包含玩法隐藏信息（如底牌、阵营），但仍严禁包含 `seed`、`debug_*`、`_internal_*`、`device_id` 或 `device_instance_id`。
+
+### 11.8 Dynamic Actions 动态动作集扩展（`dynamic_actions`）
+
+`dynamic_actions` 扩展允许服务端在单条 WebSocket 会话内，按 **Actor 作用域**动态新增、更新或卸载动作定义（适用于 UGC 卡带切桌、大厅与子玩法叠加等低频上下文切换）。
+
+- **消息格式（服务端 → 客户端）**：`{ "type": "actions_updated", "actor": string, "upsert"?: object, "remove"?: string[], "replace"?: boolean }`。
+  - 至少包含 `upsert`、`remove` 或 `replace: true` 之一；`replace: true` 与 `remove` 互斥。
+  - `upsert` 中每条定义必须符合第 6 章动作定义与受限 JSON Schema 校验规则。
+- **AX 护栏与不变量**：
+  - **禁止替代 `exposed`**：本消息仅用于载入/卸载子玩法或上下文，回合合法性切换仍必须走 `exposed.actions`，避免高频变更破坏客户端/大模型缓存。
+  - **卸载必归零**：被移除（或类型不兼容重定义）的动作若位于该 Actor 的 `exposed.actions` 中，服务端必须同步移出；若为 `state` 型 `signal`，必须立即归零并通知本地后端清除 Toggle。
+  - **排序屏障与帧推进**：`actions_updated` 必须作为第 8.6 节排序屏障丢弃更早未发旧帧，并推进该 Actor 的 `current_seq` 后紧随发送最新 `frame`。
+  - **重连同步**：若某 Actor 存在偏离会话基础 `action_defs` 的动态动作集，重连时的 `joined.actors[].action_defs` 必须返回该 Actor 当前生效的完整动作表。
+
+### 11.9 Handoff 跨服/跨实例移交扩展（`handoff`）
+
+`handoff` 扩展允许服务端在先建后断（Make-Before-Break）语义下引导客户端将某 Actor 移交至另一个 GameJack Host（如跨自托管服务器跳转或独立卡带进程）。
+
+- **消息格式（服务端 → 客户端）**：`{ "type": "handoff", "actor": string, "target_uri": string, "auth"?: { "scheme": string, "credential": string }, "expires_ms"?: integer, "reason"?: string }`。`target_uri` 必须为 `ws://` 或 `wss://` 地址。
+- **先建后断语义**：源服务端发送 `handoff` 后不得立即释放或踢除原 Actor 槽位。客户端应当先向 `target_uri` 建立连接并完成 `join` 握手，确认收到目标端 `joined` 后，再向源服务端发送 `leave`；若目标端连接失败或被拒，源槽位保持完好可用。
+- **防 SSRF 与防死循环安全红线**：
+  - 来自非回环远程服务端的 `handoff`，客户端**必须拒绝**指向回环地址（`127.0.0.1`、`::1`、`localhost`）、私有/链路本地内网 IP 或明文 `ws://` 的 `target_uri`。
+  - 跨主机名跳转应当经客户端白名单或授权人确认；客户端必须限制连续移交频率（建议 60 秒内不超过 3 次），防止恶意互相重定向死循环。
+  - `handoff` 属于客户端/网关层连接编排消息，不应当直接作为工具参数暴露给驱动者模型。
 
 ## 12. 一致性
 
@@ -899,24 +962,16 @@ Co-Pilot 是多台终端抢控同一 Actor 槽位的可选扩展，当前状态�
 
 一致性样本位于 [`conformance/`](conformance/README.md)，分为合法样本与非法样本。样本覆盖消息结构与可由单条消息判定的约束。依赖连接状态、暴露清单、动作模式或时序的规则不能仅由单条样本判定，必须通过行为测试验证。行为测试至少必须覆盖：本地设备与网络终端走同一暴露门控和 FIFO；boolean 按住状态在松开、租约到期、断开、`leave`、踢除、设备拔出或解绑时归零；设备实例标识不进入线格式、`state` 或观战帧。
 
-### 12.4 当前实现状态与未实现项
+### 12.4 当前实现状态
 
-下列事项已经写入本规范，但参考实现尚未完成：
+截至 `2027-01-02`（Python 参考 SDK `1.0.0a2`），本规范的 Core 全部要求与 6 项可选扩展均已完成参考实现、JSON Schema 校验与一致性测试（60 份官方单消息样本 + 44 项单元与端到端行为测试全量通过）：
 
-1. `current_seq` 按 Actor 独立维护，仅在该 Actor 决策局面变化时由游戏显式推进，推进与向该 Actor 推帧联动；`deadline_ms` 自然减少不推进，截止时刻设置、重置或取消才推进；
-2. `goal.cancel` 不受暴露门控；
-3. `joined.actors[]` 附带每 Actor 的 `current_seq` 与去重窗口内 `finished_goals`；
-4. `leave` 释放槽位、使 `token` 失效、归零 `signal` 并通知游戏；释放全部 Actor 后关闭连接；`actor` 名称同 Session 不复用；游戏侧可踢除已断线 Actor；
-5. `ack.ok` 按第 8.2 节语义实现；被拒的 `goal.start` 与 `goal.cancel` 不带 `goal_status`；`goal.cancel` 的成功 `ack` 携带 `goal_status` 与 `reason`，`goal.start` 重发返回最新状态；
-6. `action_defs` 下发 `description`、`params` 与 `destructive`，服务端按 `params` 校验参数，破坏性动作默认不暴露；
-7. `ack` 之后发送的任何帧包含该请求的结果、终态 `goal_event` 之后发送的任何帧包含该终态，不得在二者之后发送更早生成的旧帧；未发送旧帧可合并，`ack`、`goal_event`、`warn`、`error` 不得丢弃；
-8. 错误按第 9.4 节携带恢复字段；批量 `tokens` 失效报告 `token_index`；构造不出 `ack` 或 `warn` 的错误以 `error` 表达；
-9. `state` 信息对等与 `state.untrusted` 不可信文本隔离；
-10. 本地设备经 Host 内部接口进入同一输入总线，并与网络终端共用暴露门控、动作校验和 FIFO / 逻辑帧消费；设备拔出或解绑时归零 `signal`；
-11. boolean 按住状态的租约刷新、松开与全部归零路径；
-12. 设备实例标识仅保留在 Host 内部，不进入线格式、`state` 或观战帧。
+- **Core（`v="1"` 冻结基线）**：按 Actor 独立维护 `current_seq` / 暴露门控 / 去重窗口 / 任务集合；`goal.cancel` 免门控；`leave` / 断线 / 踢除与 `actor` 同 Session 不复用；`action_defs` 参数模式校验与破坏性动作默认不暴露；`OutPipeline` 排序屏障与 `warn` 窗口聚合；`state` 信息对等与 `state.untrusted` 隔离；本地设备与网络终端共用 FIFO 门控；boolean 按住归零；回环 1s 鉴权延迟与非回环 5 次/60s 限频。
+- **已实现扩展**：`spectator`（§11.5）、`auth`（§11.6）、`thought` 与 `spectator_omniscient`（§11.7）、`dynamic_actions`（§11.8）、`handoff`（§11.9）。
+- **暂缓扩展**：`copilot`（§11.4）暂无实现与测试，服务端固定广告 `"copilot": false`。
+- **尚未定义的后续方向**：多模态按需拉图（`vision`）、增量帧（`delta_frame`）与附录 B 剩余待定项（`TBD-6` / `TBD-8` / `TBD-9` / `TBD-10`）。
 
-Co-Pilot 扩展无实现、无测试。输出消息封装与完整端到端验证尚未完成。帧体积预算见附录 B。
+版本治理与 Core 冻结策略见 [`../docs/adr/0003-versioning-and-extension-policy.md`](../docs/adr/0003-versioning-and-extension-policy.md)。
 
 ## 附录 A. 完整消息示例（非规范性）
 
@@ -1024,12 +1079,12 @@ Co-Pilot 扩展无实现、无测试。输出消息封装与完整端到端验�
 
 | 编号 | 事项 | 当前状态 |
 |---|---|---|
-| TBD-5 | 跨网首次加入鉴权 | 跨网传输要求已定义，首次加入凭据未定义。游戏重启后旧 `tokens` 全部失效时，批量重连须逐轮去掉失效项，且非回环来源鉴权失败限频可能误封网关；该问题与跨网首次加入鉴权一并处理 |
+| TBD-5 | 跨网首次加入鉴权 | **已关闭（2027-01-02）**：由第 11.6 节 `auth` 扩展与第 10.2 节已鉴权网关重启限频豁免解决 |
 | TBD-6 | 帧体积预算 | 未定义字节或 token 预算、截断标记与分页方式 |
 | TBD-8 | 去重窗口保证 | 60 秒或 1000 条仅为建议，保留下限未定义 |
 | TBD-9 | 业务错误码登记与枚举 | 业务码格式已定义，登记位置与可发现性未定义 |
 | TBD-10 | 实时约束发现 | 冷却、资源、距离等实时边界未通过协议下发 |
-| TBD-12 | 观战扩展隔离 | 思考流与意图流的可见范围未定义 |
+| TBD-12 | 观战扩展隔离 | **已关闭（2027-01-02）**：由第 11.5 节 `spectator` 与第 11.7 节 `thought` / `spectator_omniscient`（含 `delayed` / `post_match` 水位线隔离）解决 |
 
 ## 附录 C. 参考资料
 

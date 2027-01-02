@@ -1,0 +1,8 @@
+{
+  "type": "thought_event",
+  "actor": "ai_1",
+  "text": "2号发言逻辑自相矛盾，本轮先保警徽再投票试探。",
+  "ref_id": "r_01",
+  "seq": 1042,
+  "emitted_ms": 123456
+}

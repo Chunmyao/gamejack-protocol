@@ -33,6 +33,14 @@
 | `valid/023-error-token-index.json` | 批量 `tokens` 失效带 `token_index`，规范第 5.1 节 |
 | `valid/024-error-room-full.json` | `room_full` 带 `retry_after_ms`，规范第 5.1、9.4 节 |
 | `valid/025-warn-not-controllable.json` | `warn` 的 `not_controllable` 带 `exposed_name` 与 `actions`，规范第 8.4、9.4 节 |
+| `valid/026-join-auth.json` | `auth` 握手扩展携带 `scheme`/`credential`，规范第 11.6 节 |
+| `valid/027-join-spectator-omniscient.json` | 鉴权申请全知观战扩展，规范第 11.7 节 |
+| `valid/028-joined-spectator-omniscient.json` | 全知观战 `joined` 含 `spectator_view` 与 `max_thought_length`，规范第 11.7 节 |
+| `valid/029-thought.json` | Actor 上行思考消息，规范第 11.7 节 |
+| `valid/030-thought-event.json` | 全知观战下行思考流事件，规范第 11.7 节 |
+| `valid/031-actions-updated.json` | 按 Actor 增量更新动作定义，规范第 11.8 节 |
+| `valid/032-handoff.json` | 先建后断跨服移交指令，规范第 11.9 节 |
+| `valid/033-error-auth-required.json` | 缺少鉴权或不支持方案返回 `auth_required` 与 `schemes`，规范第 11.6 节 |
 
 ## 非法样本
 
@@ -59,3 +67,9 @@
 | `invalid/019-action-def-state-signal-no-default-no-value-type.json` | `state` 型 `signal` 无 `default` 且无 `value_type`，规范第 6.1、6.4 节 |
 | `invalid/020-ack-seq-stale-missing-current-seq.json` | `seq_stale` 缺少 `current_seq` 恢复字段，规范第 9.4 节 |
 | `invalid/021-ack-not-controllable-missing-actions.json` | `not_controllable` 缺少 `actions` 恢复字段，规范第 9.4 节 |
+| `invalid/022-join-spectator-with-count.json` | `role: "spectator"` 与 `count` 混传，规范第 11.5 节 |
+| `invalid/023-signal-float-ttl.json` | `signal.ttl_ms` 为非整数浮点数，规范第 7.3 节 |
+| `invalid/024-thought-empty-text.json` | `thought.text` 为空字符串，规范第 11.7 节 |
+| `invalid/025-actions-updated-replace-with-remove.json` | `actions_updated` 中 `replace: true` 与 `remove` 混传，规范第 11.8 节 |
+| `invalid/026-handoff-invalid-uri.json` | `handoff.target_uri` 非 `ws://`/`wss://` 地址，规范第 11.9 节 |
+| `invalid/027-join-auth-missing-credential.json` | `join.auth` 缺少 `credential`，规范第 11.6 节 |

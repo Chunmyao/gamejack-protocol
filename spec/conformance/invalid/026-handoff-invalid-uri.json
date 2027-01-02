@@ -1,0 +1,5 @@
+{
+  "type": "handoff",
+  "actor": "ai_1",
+  "target_uri": "http://island-b.example/gj"
+}

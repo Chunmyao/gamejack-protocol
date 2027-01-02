@@ -1,0 +1,8 @@
+{
+  "type": "error",
+  "code": "auth_required",
+  "schemes": [
+    "passport_ed25519",
+    "bearer"
+  ]
+}

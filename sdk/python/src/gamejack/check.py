@@ -19,6 +19,7 @@ from .client import GameJackClient
 
 _TOKEN_RE = re.compile(r"^tok_[0-9a-fA-F]{32,}$")
 _FORBIDDEN_STATE_PREFIXES = ("_internal_", "debug_", "omniscient_")
+_FORBIDDEN_STATE_KEYS = frozenset({"seed", "god_view", "device_id", "device_instance_id"})
 
 
 def _is_loopback_uri(uri: str) -> bool:
@@ -74,18 +75,20 @@ def _validate_schema(msg: dict[str, Any], label: str) -> None:
     assert not errors, f"{label}: schema violation: {errors[0].message} | payload={msg}"
 
 
-def _find_forbidden_keys(obj: Any, path: str = "state") -> list[str]:
+def _find_forbidden_keys(obj: Any, path: str = "state", *, is_root: bool = True) -> list[str]:
     bad: list[str] = []
     if isinstance(obj, dict):
         for k, v in obj.items():
             key_str = str(k)
+            if is_root and key_str == "untrusted":
+                continue
             cur = f"{path}.{key_str}"
-            if key_str.startswith(_FORBIDDEN_STATE_PREFIXES):
+            if key_str in _FORBIDDEN_STATE_KEYS or key_str.startswith(_FORBIDDEN_STATE_PREFIXES):
                 bad.append(cur)
-            bad.extend(_find_forbidden_keys(v, cur))
+            bad.extend(_find_forbidden_keys(v, cur, is_root=False))
     elif isinstance(obj, list):
         for idx, item in enumerate(obj):
-            bad.extend(_find_forbidden_keys(item, f"{path}[{idx}]"))
+            bad.extend(_find_forbidden_keys(item, f"{path}[{idx}]", is_root=False))
     return bad
 
 
@@ -130,9 +133,9 @@ async def probe_protocol_version(uri: str, *, timeout: float = 3.0) -> str:
         await ws.send(json.dumps({"type": "join", "v": "999"}))
         raw = await asyncio.wait_for(ws.recv(), timeout=timeout)
         reply = json.loads(raw)
-        if isinstance(reply, dict) and reply.get("type") == "error" and "message" in reply:
-            return "1.0"
-        return PROTOCOL_VERSION
+        if isinstance(reply, dict) and reply.get("type") == "error" and reply.get("code") == "version_mismatch":
+            return PROTOCOL_VERSION
+        return "1.0"
 
 
 async def _expect_error_and_close(
@@ -216,7 +219,7 @@ async def _recv_matching(
             validate_frame(msg, action_defs=action_defs, label="pushed frame")
             if expected_actor is None or msg.get("actor") == expected_actor:
                 last_frame = msg
-        elif mtype in ("ack", "error", "warn", "goal_event"):
+        elif mtype in ("ack", "error", "warn", "goal_event", "actions_updated", "handoff", "thought_event"):
             _validate_schema(msg, f"msg:{mtype}")
 
         if mtype == target_type:

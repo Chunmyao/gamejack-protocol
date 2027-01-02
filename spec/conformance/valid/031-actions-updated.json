@@ -1,0 +1,27 @@
+{
+  "type": "actions_updated",
+  "actor": "ai_1",
+  "upsert": {
+    "card.vote": {
+      "kind": "act",
+      "strict_seq": true,
+      "description": "在当前卡带牌桌中投票",
+      "params": {
+        "type": "object",
+        "required": [
+          "target"
+        ],
+        "properties": {
+          "target": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "remove": [
+    "card.old_pass"
+  ],
+  "replace": false
+}

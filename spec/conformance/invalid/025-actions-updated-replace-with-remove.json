@@ -1,0 +1,8 @@
+{
+  "type": "actions_updated",
+  "actor": "ai_1",
+  "replace": true,
+  "remove": [
+    "card.vote"
+  ]
+}

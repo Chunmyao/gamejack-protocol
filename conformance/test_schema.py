@@ -26,7 +26,7 @@ class TestOfficialSchemaFixtures(unittest.TestCase):
     def test_all_valid_fixtures_pass_schema(self) -> None:
         valid_dir = CONFORMANCE_DIR / "valid"
         files = sorted(valid_dir.glob("*.json"))
-        self.assertGreaterEqual(len(files), 25, "Expected at least 25 valid fixtures")
+        self.assertGreaterEqual(len(files), 33, "Expected at least 33 valid fixtures")
         for path in files:
             with self.subTest(fixture=path.name):
                 data = json.loads(path.read_text(encoding="utf-8"))
@@ -35,7 +35,7 @@ class TestOfficialSchemaFixtures(unittest.TestCase):
     def test_all_invalid_fixtures_fail_schema(self) -> None:
         invalid_dir = CONFORMANCE_DIR / "invalid"
         files = sorted(invalid_dir.glob("*.json"))
-        self.assertGreaterEqual(len(files), 21, "Expected at least 21 invalid fixtures")
+        self.assertGreaterEqual(len(files), 27, "Expected at least 27 invalid fixtures")
         for path in files:
             with self.subTest(fixture=path.name):
                 data = json.loads(path.read_text(encoding="utf-8"))

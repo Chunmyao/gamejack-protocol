@@ -2,6 +2,31 @@
 
 本文档记录 **GameJack (`gamejack-protocol`)** 协议规范与参考实现的重要变更。
 
+## 2027-01-02 — GameJack `v="1"` Core 基线冻结与 5 项平台级可选扩展（SDK `1.0.0a2`）
+
+### Added
+- **5 项向后兼容可选扩展（`spec/protocol.zh-CN.md §11.6–11.9`、`protocol.schema.json`、Python SDK `1.0.0a2`）**：
+  - **`auth`**：通用不透明握手鉴权（`join.auth: {scheme, credential}`）、`auth_required`（含 `schemes` 发现且不计限频）与 `auth_failed` 错误码、角色/固定座位授权绑定，以及已鉴权网关重启后批量 `tokens` 失效限频豁免（关闭 `TBD-5`）。
+  - **`thought`**：Actor 侧无 `ack` 单向上行思考消息（`type: "thought"`，受 `limits.max_thought_length` 约束并以 `warn` 降级，严禁进入玩家 `frame.state`）。
+  - **`spectator_omniscient`**：分级全知观战扩展（`joined.spectator_view` 声明 `live` / `delayed` / `post_match`、`thought_event` 流式推送、服务端强制已释放水位线防止 `sync` 旁路偷看底牌，非回环部署强制配合 `auth`，关闭 `TBD-12`）。
+  - **`dynamic_actions`**：按 Actor 作用域增量更新动作表（`actions_updated`：`upsert` / `remove` / `replace`，作为 `OutPipeline` 排序屏障丢弃旧帧，卸载动作同步移出 `exposed` 并归零 `state` 信号，重连经 `joined.actors[].action_defs` 同步）。
+  - **`handoff`**：先建后断（Make-Before-Break）跨服/跨实例移交指令与客户端 `follow_handoff()` / `validate_handoff_target()` 防 SSRF（拦截远程向回环/私网/明文 `ws://` 降级）与连续跳转死循环保护。
+- **治理与一致性资产**：
+  - 新增 [`docs/adr/0003-versioning-and-extension-policy.md`](docs/adr/0003-versioning-and-extension-policy.md) 固化 `v="1"` Core 冻结与 `capabilities` 演进规则；重写 [`GLOSSARY.md`](GLOSSARY.md) 修正 `Actor` 漂移并补全序列号与扩展术语。
+  - 新增 14 份官方 Schema 样本（总计 33 合法 + 27 非法 = 60 份）与 `conformance/test_extensions.py`（全套件 44 项测试全绿）。
+
+### Fixed & Changed
+- **Core 地基修复（B1–B6）与 Schema 收紧**：
+  - `host_in.py`：默认 `exposed.name` 改为合法 `"waiting"`；`set_exposed` 重置相同 `deadline_ms` 时强制刷新截止时刻并推进 `current_seq`；`emit_spectator_frame` 缓存前强制执行防泄漏校验；`emit_ack` 优先路由至重连后的活跃连接。
+  - `agent_backend.py`：补齐第 10.2 节回环鉴权失败 1 秒延迟与非回环 1 分钟 5 次失败封禁 60 秒机制。
+  - `out_pipeline.py` & `check.py`：统一玩家/公开观战防泄漏黑名单（`seed` / `god_view` / `device_id` / `device_instance_id` / `debug_*` / `_internal_*` / `omniscient_*`）并在 `check.validate_frame` 中跳过 `state.untrusted`；修复 `probe_protocol_version` 误判带可选 `message` 的 `v="1"` 服务端。
+  - 字段与 Schema 收紧：`signal.ttl_ms` 收紧为严格 `integer`；补齐 `join` 的 `role: "spectator"` 互斥、`action_defs[].max_ttl_ms >= 1`、`bool` 按住信号 `default: false`、`warn.message`、非负 `seq` 与非空标识符；修复 `ActionDef.to_wire()` 丢失 `signal.destructive`。
+- **文档纠偏**：同步更新 `spec/protocol.zh-CN.md` 的 `§5.6`（完整扩展列表与 `limits`）、`§12.4`（最新实现状态）与附录 B。
+
+## 2027-01-01 — GameJack `v="1"` 三原语架构重构与只读观战扩展（SDK `1.0.0a1`）
+
+- 完成 UX / Host / AX 三层拆分架构（`ADR-0001`、`ADR-0002`），线版本切换为 `"1"`，推出 Python 参考 SDK `1.0.0a1`、本机实例自动发现、`gj check` / `gj list` 黑盒体检仪、`examples/2048/` 样板与只读 `spectator` 扩展（`fe2b87d`）。
+
 ## 2026-12-29 — GameJack v0.4 正式版（结算回执、增量网格与实机防剧透沉淀）
 
 ### Added & Changed

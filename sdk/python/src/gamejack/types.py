@@ -12,6 +12,8 @@ SignalValueType = Literal["number", "bool", "vec2", "vec3"]
 AllowedBackends = Literal["local", "agent", "any"]
 ActorEventType = Literal["joined", "reconnected", "disconnected", "left", "sync_requested"]
 GoalStatus = Literal["running", "succeeded", "failed", "cancelled"]
+SpectatorMode = Literal["public", "omniscient"]
+ReleasePolicy = Literal["live", "delayed", "post_match"]
 
 TERMINAL_GOAL_STATUSES: frozenset[str] = frozenset({"succeeded", "failed", "cancelled"})
 
@@ -60,6 +62,8 @@ class ActionDef:
             if self.mode == "state":
                 out["default"] = self.resolved_default()
                 out["max_ttl_ms"] = self.max_ttl_ms
+            if self.destructive:
+                out["destructive"] = True
         return out
 
 
@@ -149,6 +153,58 @@ class GoalInstance:
         if self.status != "running" and self.reason is not None:
             out["reason"] = self.reason
         return out
+
+
+@dataclass(frozen=True)
+class AuthResult:
+    """Authorization verdict returned by an `AgentBackend` auth verifier callback."""
+
+    ok: bool
+    allowed_roles: tuple[str, ...] = ("actor", "spectator")
+    allow_omniscient: bool = False
+    actors: tuple[str, ...] | None = None
+    code: str = "auth_failed"
+    schemes: tuple[str, ...] | None = None
+
+
+@dataclass(frozen=True)
+class ThoughtMessage:
+    """Actor upstream monologue recorded via the `thought` extension."""
+
+    actor: str
+    text: str
+    emitted_ms: int
+    ref_id: str | None = None
+    seq: int | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "type": "thought_event",
+            "actor": self.actor,
+            "text": self.text,
+            "emitted_ms": self.emitted_ms,
+        }
+        if self.seq is not None:
+            out["seq"] = self.seq
+        if self.ref_id is not None:
+            out["ref_id"] = self.ref_id
+        return out
+
+
+@dataclass(frozen=True)
+class SpectatorView:
+    """Effective spectator view contract advertised in `joined.spectator_view`."""
+
+    mode: SpectatorMode = "public"
+    release_policy: ReleasePolicy = "live"
+    delay_ms: int = 0
+
+    def to_wire(self) -> dict[str, Any]:
+        return {
+            "mode": self.mode,
+            "release_policy": self.release_policy,
+            "delay_ms": self.delay_ms,
+        }
 
 
 class LocalBackendCallback(Protocol):

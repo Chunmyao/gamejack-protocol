@@ -14,4 +14,4 @@ GameJack 协议线版本为 `"1"`。本目录按读者角色与 **UX / Host / AX
 
 主规范是唯一规范性文本。架构总览、GJ API、Backend API 与集成指南用于指导 `GameJack Host`、外设后端及引擎接入，不增加额外的线协议要求。Schema 与一致性样本与主规范冲突时，以主规范为准。
 
-当前状态：草案演进中（未冻结），2027-01-01 澄清设备模型与按住语义，并拆分 UX / Host / AX 文档边界。实现状态与待定事项见主规范第 12.4 节与附录 B。
+当前状态：Core 基线已冻结（线版本 `"1"`），2027-01-02 增补 `auth`、`thought`、`spectator_omniscient`、`dynamic_actions`、`handoff` 五项可选扩展并关闭 TBD-5 与 TBD-12。实现状态与待定事项见主规范第 12.4 节与附录 B。

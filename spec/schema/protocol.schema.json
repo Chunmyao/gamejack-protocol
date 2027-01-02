@@ -2,7 +2,452 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "protocol.schema.json",
   "title": "GameJack Protocol",
-  "description": "Machine-readable message definitions for the GameJack protocol specification. Unknown fields are ignored per specification section 2.5, so additionalProperties is true throughout, except joined.current_seq which must not appear (current_seq is per-actor). State-dependent rules are defined in the specification text and are not encoded here.",
+  "description": "Machine-readable message definitions for the GameJack protocol specification (v='1'). Unknown fields are ignored per specification section 2.5, so additionalProperties is true throughout, except joined.current_seq which must not appear (current_seq is per-actor). State-dependent rules are defined in the specification text and are not encoded here.",
+  "$defs": {
+    "auth": {
+      "type": "object",
+      "required": [
+        "scheme",
+        "credential"
+      ],
+      "properties": {
+        "scheme": {
+          "type": "string",
+          "minLength": 1
+        },
+        "credential": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": true
+    },
+    "action_def": {
+      "type": "object",
+      "required": [
+        "kind",
+        "description"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "act",
+            "signal",
+            "goal"
+          ]
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "params": {
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "const": "object"
+            }
+          },
+          "additionalProperties": true
+        },
+        "destructive": {
+          "type": "boolean"
+        },
+        "mode": {
+          "enum": [
+            "state",
+            "delta"
+          ]
+        },
+        "default": {},
+        "max_ttl_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "strict_seq": {
+          "type": "boolean"
+        },
+        "value_type": {
+          "enum": [
+            "number",
+            "bool",
+            "vec2",
+            "vec3"
+          ]
+        }
+      },
+      "additionalProperties": true,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "signal"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "mode"
+            ],
+            "not": {
+              "required": [
+                "params"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "state"
+              }
+            },
+            "required": [
+              "mode"
+            ]
+          },
+          "then": {
+            "anyOf": [
+              {
+                "required": [
+                  "default"
+                ]
+              },
+              {
+                "required": [
+                  "value_type"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "signal"
+              },
+              "mode": {
+                "const": "state"
+              },
+              "value_type": {
+                "const": "bool"
+              }
+            },
+            "required": [
+              "kind",
+              "mode",
+              "value_type",
+              "default"
+            ]
+          },
+          "then": {
+            "properties": {
+              "default": {
+                "const": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "act",
+                  "goal"
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "params"
+            ]
+          }
+        }
+      ]
+    },
+    "action_defs": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "kind",
+          "description"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "act",
+              "signal",
+              "goal"
+            ]
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1
+          },
+          "params": {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "const": "object"
+              }
+            },
+            "additionalProperties": true
+          },
+          "destructive": {
+            "type": "boolean"
+          },
+          "mode": {
+            "enum": [
+              "state",
+              "delta"
+            ]
+          },
+          "default": {},
+          "max_ttl_ms": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "strict_seq": {
+            "type": "boolean"
+          },
+          "value_type": {
+            "enum": [
+              "number",
+              "bool",
+              "vec2",
+              "vec3"
+            ]
+          }
+        },
+        "additionalProperties": true,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "signal"
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
+            "then": {
+              "required": [
+                "mode"
+              ],
+              "not": {
+                "required": [
+                  "params"
+                ]
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "mode": {
+                  "const": "state"
+                }
+              },
+              "required": [
+                "mode"
+              ]
+            },
+            "then": {
+              "anyOf": [
+                {
+                  "required": [
+                    "default"
+                  ]
+                },
+                {
+                  "required": [
+                    "value_type"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "signal"
+                },
+                "mode": {
+                  "const": "state"
+                },
+                "value_type": {
+                  "const": "bool"
+                }
+              },
+              "required": [
+                "kind",
+                "mode",
+                "value_type",
+                "default"
+              ]
+            },
+            "then": {
+              "properties": {
+                "default": {
+                  "const": false
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "act",
+                    "goal"
+                  ]
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
+            "then": {
+              "required": [
+                "params"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "exposed": {
+      "type": "object",
+      "required": [
+        "name",
+        "actions"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "deadline_ms": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": true
+    },
+    "running_goal": {
+      "type": "object",
+      "required": [
+        "goal_id",
+        "action",
+        "status"
+      ],
+      "properties": {
+        "goal_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "const": "running"
+        },
+        "progress": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "additionalProperties": true
+    },
+    "finished_goal": {
+      "type": "object",
+      "required": [
+        "goal_id",
+        "action",
+        "status"
+      ],
+      "properties": {
+        "goal_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "succeeded",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        }
+      },
+      "additionalProperties": true
+    },
+    "spectator_view": {
+      "type": "object",
+      "required": [
+        "mode",
+        "release_policy",
+        "delay_ms"
+      ],
+      "properties": {
+        "mode": {
+          "enum": [
+            "public",
+            "omniscient"
+          ]
+        },
+        "release_policy": {
+          "enum": [
+            "live",
+            "delayed",
+            "post_match"
+          ]
+        },
+        "delay_ms": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": true
+    }
+  },
   "oneOf": [
     {
       "type": "object",
@@ -34,12 +479,14 @@
           "additionalProperties": true
         },
         "token": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "tokens": {
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           },
           "minItems": 1,
           "uniqueItems": true
@@ -57,8 +504,12 @@
         "extensions": {
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           }
+        },
+        "auth": {
+          "$ref": "#/$defs/auth"
         }
       },
       "additionalProperties": true,
@@ -86,6 +537,39 @@
               "count"
             ]
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "role": {
+                "const": "spectator"
+              }
+            },
+            "required": [
+              "role"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "token"
+                  ]
+                },
+                {
+                  "required": [
+                    "tokens"
+                  ]
+                },
+                {
+                  "required": [
+                    "count"
+                  ]
+                }
+              ]
+            }
+          }
         }
       ]
     },
@@ -109,7 +593,8 @@
           "const": "1"
         },
         "session_id": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "game": {
           "type": "object",
@@ -133,6 +618,9 @@
             "spectator"
           ]
         },
+        "spectator_view": {
+          "$ref": "#/$defs/spectator_view"
+        },
         "actors": {
           "type": "array",
           "items": {
@@ -147,231 +635,41 @@
             ],
             "properties": {
               "actor": {
-                "type": "string"
+                "type": "string",
+                "minLength": 1
               },
               "token": {
                 "type": "string",
                 "pattern": "^tok_[0-9a-fA-F]{32,}$"
               },
               "exposed": {
-                "type": "object",
-                "required": [
-                  "name",
-                  "actions"
-                ],
-                "properties": {
-                  "name": {
-                    "type": "string",
-                    "pattern": "^[a-z][a-z0-9_]*$"
-                  },
-                  "actions": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    }
-                  },
-                  "deadline_ms": {
-                    "type": "integer",
-                    "minimum": 1
-                  }
-                },
-                "additionalProperties": true
+                "$ref": "#/$defs/exposed"
               },
               "goals": {
                 "type": "array",
                 "items": {
-                  "type": "object",
-                  "required": [
-                    "goal_id",
-                    "action",
-                    "status"
-                  ],
-                  "properties": {
-                    "goal_id": {
-                      "type": "string"
-                    },
-                    "action": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "const": "running"
-                    },
-                    "progress": {
-                      "type": "number",
-                      "minimum": 0,
-                      "maximum": 1
-                    }
-                  },
-                  "additionalProperties": true
+                  "$ref": "#/$defs/running_goal"
                 }
               },
               "finished_goals": {
                 "type": "array",
                 "items": {
-                  "type": "object",
-                  "required": [
-                    "goal_id",
-                    "action",
-                    "status"
-                  ],
-                  "properties": {
-                    "goal_id": {
-                      "type": "string"
-                    },
-                    "action": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "enum": [
-                        "succeeded",
-                        "failed",
-                        "cancelled"
-                      ]
-                    },
-                    "reason": {
-                      "type": "string",
-                      "pattern": "^[a-z][a-z0-9_]*$"
-                    }
-                  },
-                  "additionalProperties": true
+                  "$ref": "#/$defs/finished_goal"
                 }
               },
               "current_seq": {
-                "type": "integer"
+                "type": "integer",
+                "minimum": 0
+              },
+              "action_defs": {
+                "$ref": "#/$defs/action_defs"
               }
             },
             "additionalProperties": true
           }
         },
         "action_defs": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "object",
-            "required": [
-              "kind",
-              "description"
-            ],
-            "properties": {
-              "kind": {
-                "enum": [
-                  "act",
-                  "signal",
-                  "goal"
-                ]
-              },
-              "description": {
-                "type": "string",
-                "minLength": 1
-              },
-              "params": {
-                "type": "object",
-                "required": [
-                  "type"
-                ],
-                "properties": {
-                  "type": {
-                    "const": "object"
-                  }
-                },
-                "additionalProperties": true
-              },
-              "destructive": {
-                "type": "boolean"
-              },
-              "mode": {
-                "enum": [
-                  "state",
-                  "delta"
-                ]
-              },
-              "default": {},
-              "max_ttl_ms": {
-                "type": "integer"
-              },
-              "strict_seq": {
-                "type": "boolean"
-              },
-              "value_type": {
-                "enum": [
-                  "number",
-                  "bool",
-                  "vec2",
-                  "vec3"
-                ]
-              }
-            },
-            "additionalProperties": true,
-            "allOf": [
-              {
-                "if": {
-                  "properties": {
-                    "kind": {
-                      "const": "signal"
-                    }
-                  },
-                  "required": [
-                    "kind"
-                  ]
-                },
-                "then": {
-                  "required": [
-                    "mode"
-                  ],
-                  "not": {
-                    "required": [
-                      "params"
-                    ]
-                  }
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "mode": {
-                      "const": "state"
-                    }
-                  },
-                  "required": [
-                    "mode"
-                  ]
-                },
-                "then": {
-                  "anyOf": [
-                    {
-                      "required": [
-                        "default"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "value_type"
-                      ]
-                    }
-                  ]
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "kind": {
-                      "enum": [
-                        "act",
-                        "goal"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "kind"
-                  ]
-                },
-                "then": {
-                  "required": [
-                    "params"
-                  ]
-                }
-              }
-            ]
-          }
+          "$ref": "#/$defs/action_defs"
         },
         "capabilities": {
           "type": "object",
@@ -391,6 +689,14 @@
               "minimum": 1
             },
             "max_actors_per_join": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "max_spectators": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "max_thought_length": {
               "type": "integer",
               "minimum": 1
             }
@@ -445,7 +751,8 @@
           "const": "sync"
         },
         "actor": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         }
       },
       "additionalProperties": true
@@ -460,7 +767,8 @@
           "const": "leave"
         },
         "actor": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         }
       },
       "additionalProperties": true
@@ -490,8 +798,17 @@
           "type": "integer",
           "minimum": 0
         },
+        "schemes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
         "current_seq": {
-          "type": "integer"
+          "type": "integer",
+          "minimum": 0
         },
         "exposed_name": {
           "type": "string",
@@ -500,7 +817,8 @@
         "actions": {
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           }
         },
         "param_path": {
@@ -523,19 +841,23 @@
           "const": "act"
         },
         "id": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "action": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "actor": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "params": {
           "type": "object"
         },
         "state_seq": {
-          "type": "integer"
+          "type": "integer",
+          "minimum": 0
         }
       },
       "additionalProperties": true
@@ -551,10 +873,12 @@
           "const": "signal"
         },
         "action": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "actor": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "value": {
           "anyOf": [
@@ -573,7 +897,7 @@
           ]
         },
         "ttl_ms": {
-          "type": "number"
+          "type": "integer"
         }
       },
       "additionalProperties": true
@@ -592,22 +916,27 @@
           "const": "goal.start"
         },
         "id": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "goal_id": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "action": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "actor": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "params": {
           "type": "object"
         },
         "state_seq": {
-          "type": "integer"
+          "type": "integer",
+          "minimum": 0
         }
       },
       "additionalProperties": true
@@ -624,13 +953,45 @@
           "const": "goal.cancel"
         },
         "id": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "goal_id": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "actor": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": true
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "const": "thought"
+        },
+        "actor": {
+          "type": "string",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ref_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "additionalProperties": true
@@ -649,34 +1010,15 @@
           "const": "frame"
         },
         "actor": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "seq": {
-          "type": "integer"
+          "type": "integer",
+          "minimum": 0
         },
         "exposed": {
-          "type": "object",
-          "required": [
-            "name",
-            "actions"
-          ],
-          "properties": {
-            "name": {
-              "type": "string",
-              "pattern": "^[a-z][a-z0-9_]*$"
-            },
-            "actions": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            },
-            "deadline_ms": {
-              "type": "integer",
-              "minimum": 1
-            }
-          },
-          "additionalProperties": true
+          "$ref": "#/$defs/exposed"
         },
         "state": {
           "type": "object"
@@ -684,29 +1026,7 @@
         "goals": {
           "type": "array",
           "items": {
-            "type": "object",
-            "required": [
-              "goal_id",
-              "action",
-              "status"
-            ],
-            "properties": {
-              "goal_id": {
-                "type": "string"
-              },
-              "action": {
-                "type": "string"
-              },
-              "status": {
-                "const": "running"
-              },
-              "progress": {
-                "type": "number",
-                "minimum": 0,
-                "maximum": 1
-              }
-            },
-            "additionalProperties": true
+            "$ref": "#/$defs/running_goal"
           }
         }
       },
@@ -725,10 +1045,12 @@
           "const": "ack"
         },
         "actor": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "id": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "ok": {
           "type": "boolean"
@@ -738,7 +1060,8 @@
           "pattern": "^[a-z][a-z0-9_]*$"
         },
         "goal_id": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "goal_status": {
           "enum": [
@@ -753,7 +1076,8 @@
           "pattern": "^[a-z][a-z0-9_]*$"
         },
         "current_seq": {
-          "type": "integer"
+          "type": "integer",
+          "minimum": 0
         },
         "exposed_name": {
           "type": "string",
@@ -762,7 +1086,8 @@
         "actions": {
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           }
         },
         "param_path": {
@@ -883,10 +1208,12 @@
           "const": "goal_event"
         },
         "actor": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "goal_id": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "status": {
           "enum": [
@@ -922,10 +1249,12 @@
           "const": "warn"
         },
         "actor": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "action": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "code": {
           "type": "string",
@@ -942,12 +1271,16 @@
         "actions": {
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           }
         },
         "param_path": {
           "type": "string",
           "minLength": 1
+        },
+        "message": {
+          "type": "string"
         }
       },
       "additionalProperties": true,
@@ -1002,12 +1335,14 @@
           "const": "slot"
         },
         "channel": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "owner_actor": {
           "anyOf": [
             {
-              "type": "string"
+              "type": "string",
+              "minLength": 1
             },
             {
               "type": "null"
@@ -1016,6 +1351,150 @@
         },
         "priority": {
           "type": "number"
+        }
+      },
+      "additionalProperties": true
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "actor",
+        "text",
+        "emitted_ms"
+      ],
+      "properties": {
+        "type": {
+          "const": "thought_event"
+        },
+        "actor": {
+          "type": "string",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ref_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "emitted_ms": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": true
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "actor"
+      ],
+      "properties": {
+        "type": {
+          "const": "actions_updated"
+        },
+        "actor": {
+          "type": "string",
+          "minLength": 1
+        },
+        "upsert": {
+          "$ref": "#/$defs/action_defs"
+        },
+        "remove": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "replace": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": true,
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "required": [
+                "upsert"
+              ]
+            },
+            {
+              "required": [
+                "remove"
+              ]
+            },
+            {
+              "properties": {
+                "replace": {
+                  "const": true
+                }
+              },
+              "required": [
+                "replace"
+              ]
+            }
+          ]
+        },
+        {
+          "if": {
+            "properties": {
+              "replace": {
+                "const": true
+              }
+            },
+            "required": [
+              "replace"
+            ]
+          },
+          "then": {
+            "not": {
+              "required": [
+                "remove"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "actor",
+        "target_uri"
+      ],
+      "properties": {
+        "type": {
+          "const": "handoff"
+        },
+        "actor": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target_uri": {
+          "type": "string",
+          "pattern": "^wss?://.+"
+        },
+        "auth": {
+          "$ref": "#/$defs/auth"
+        },
+        "expires_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reason": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
         }
       },
       "additionalProperties": true

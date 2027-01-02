@@ -6,7 +6,7 @@ English | [简体中文](README.zh-CN.md)
 > **Naming & Non-Affiliation**: This project (`gamejack-protocol`) is a **non-visual, semantic-native game peripheral protocol**. It is **not affiliated** with the GameJack disc-imaging software by Engelmann Software.
 
 > [!NOTE]
-> **Status**: `main` carries the **GameJack** protocol (wire major version `"1"`, feature evolution via `capabilities`, UX/Host/AX split architecture, reference Python SDK `1.0.0a1`, auto-discovery, black-box conformance checker `gj check` / `gj list`, and `examples/2048/`).
+> **Status**: `main` carries the **GameJack** protocol (wire major version `"1"` with frozen Core baseline, feature evolution via `capabilities`, UX/Host/AX split architecture, reference Python SDK `1.0.0a2` with 6 opt-in extensions, auto-discovery, black-box conformance checker `gj check` / `gj list`, and `examples/2048/`).
 
 **GameJack (GJ)** is a **non-visual, semantic-native peripheral protocol** designed with a clean **UX / Host / AX** three-layer architecture serving **AI Agents, accessibility screen readers, and automated terminals**:
 
