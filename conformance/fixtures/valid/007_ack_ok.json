@@ -1,7 +1,0 @@
-{
-  "type": "ack",
-  "id": "act_001",
-  "ok": true,
-  "seq": 2,
-  "message": "Turn passed."
-}

@@ -6,7 +6,7 @@
 > **命名与免责声明**：本项目（开源仓库 `gamejack-protocol`）为**非视觉、语义原生游戏外设协议**，与德国 Engelmann Software 旗下的 GameJack 光驱/镜像软件**无任何关联**。
 
 > [!NOTE]
-> **当前分支状态**：`main` 为当前主干的 **GameJack** 协议草案（线版本 `"2"`、UX / Host / AX 三层拆分架构、Python 参考 SDK、本机自动发现与 `examples/2048_v2/` 完整样板）。已冻结的 **v1.0** 兼容层仍保留在 `spec/`、`examples/2048/` 与独立 `v1` 分支中，供既有 v1 Mod 使用。
+> **当前分支状态**：`main` 为当前主干的 **GameJack** 协议（线版本 `"2"`、UX / Host / AX 三层拆分架构、Python 参考 SDK、本机自动发现、黑盒一致性检查器 `gj check` / `gj list` 与 `examples/2048_v2/` 完整样板）。既有 v1.0 规范、示例与测试已从 `main` 移除，完整归档于 `v1` 分支（`sdk/python/` 下的 v1 兼容模块将在下一步移除）。
 
 **GameJack（GJ）** 是一个面向 **AI Agent、无障碍读屏软件与自动化终端** 的**非视觉、语义原生（Semantic-Native）游戏外设协议**，采用清晰的 **UX / Host / AX** 三层解耦架构：
 
@@ -36,7 +36,8 @@ gamejack-protocol/
 │   │   ├── params.py               # 受限 JSON Schema 参数校验器
 │   │   ├── agent_backend.py        # 默认回环 WS AgentBackend 与 ThreadedAgentBackend
 │   │   ├── client.py               # 异步 GameJackV2Client（act/signal/goal）
-│   │   └── discovery.py            # 零密钥本机运行态实例自动发现
+│   │   ├── discovery.py            # 零密钥本机运行态实例自动发现
+│   │   └── check.py                # 黑盒协议一致性检查器
 │   └── *.py                        # （v1.0 兼容层）adapter、server、client、check、mcp、cli
 ├── conformance/
 │   ├── test_v2_schema.py           # 官方 JSON Schema 样本校验
@@ -44,20 +45,16 @@ gamejack-protocol/
 │   ├── test_v2_out.py              # Out 管线与震动旁路测试
 │   ├── test_v2_session.py          # 真实 WS 握手、重连、Origin 与模式测试
 │   ├── test_v2_discovery.py        # 自动发现与客户端 goal 线格式测试
-│   └── test_{schema,core,in_processor}.py  # （v1.0 兼容层）一致性测试
+│   └── test_v2_check.py            # 黑盒检查器与 `gj` CLI 测试
 ├── examples/
-│   ├── 2048_v2/                    # 完整样板（gui / headless / watch / assist）
-│   │   ├── board_2048.py           # 符合 AX 规范的 2048 引擎与 GameSettings
-│   │   ├── dualsense_backend.py    # SDL2 手柄 UX 后端与震动反馈
-│   │   ├── play_dualsense.py       # 支持游戏内实时切换模式的单 exe 入口
-│   │   ├── demo_bot.py             # 极简 WebSocket 示例 bot
-│   │   ├── ai_console.{py,html}    # 独立 AI 控制台（语义视角 + 多模型驱动）
-│   │   └── start_*.bat             # Windows 快捷启动脚本
-│   ├── 2048/                       # （v1.0 兼容层）2048 网页示例
-│   ├── undercover/                 # （v1.0 兼容层）谁是卧底示例
-│   ├── guess.py                    # （v1.0 兼容层）单人极简示例
-│   └── mini_poker.py               # （v1.0 兼容层）双人暗牌示例
-└── spec/                           # （v1.0 兼容层）已冻结 v1.0 规范与 Schema
+│   └── 2048_v2/                    # 完整样板（gui / headless / watch / assist）
+│       ├── board_2048.py           # 符合 AX 规范的 2048 引擎与 GameSettings
+│       ├── dualsense_backend.py    # SDL2 手柄 UX 后端与震动反馈
+│       ├── play_dualsense.py       # 支持游戏内实时切换模式的单 exe 入口
+│       ├── demo_bot.py             # 极简 WebSocket 示例 bot
+│       ├── ai_console.{py,html}    # 独立 AI 控制台（语义视角 + 多模型驱动）
+│       └── start_*.bat             # Windows 快捷启动脚本
+└── docs/adr/                       # 架构决策记录
 ```
 
 ---
@@ -69,7 +66,7 @@ gamejack-protocol/
 python -m pip install -e "./sdk/python[dev]"
 
 # 运行全套一致性测试
-python -m unittest conformance/test_v2_schema.py conformance/test_v2_in.py conformance/test_v2_out.py conformance/test_v2_session.py conformance/test_v2_discovery.py -v
+python -m unittest conformance/test_v2_schema.py conformance/test_v2_in.py conformance/test_v2_out.py conformance/test_v2_session.py conformance/test_v2_discovery.py conformance/test_v2_check.py -v
 
 # 运行 2048 引擎与独立 AI 控制台自检
 python examples/2048_v2/board_2048.py
@@ -79,17 +76,13 @@ python examples/2048_v2/ai_console.py --self-test
 python examples/2048_v2/play_dualsense.py --mode headless --port 8765
 python examples/2048_v2/demo_bot.py --uri ws://127.0.0.1:8765 --steps 30 --restart-on-over
 
+# 发现本机运行中的实例并运行黑盒一致性检查
+gj list
+gj check ws://127.0.0.1:8765
+
 # （可选）安装 pygame-ce 体验窗口 / DualSense 手柄 / 观战与无障碍模式
 python -m pip install pygame-ce
 python examples/2048_v2/play_dualsense.py --mode gui
-```
-
-### 既有 v1.0 兼容检查
-
-```bash
-python conformance/test_schema.py
-python conformance/test_core.py
-python conformance/test_in_processor.py
 ```
 
 ---

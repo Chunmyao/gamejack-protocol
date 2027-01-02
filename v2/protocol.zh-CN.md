@@ -842,7 +842,7 @@ Host 必须对本地设备与网络终端的输入执行同一暴露门控、动
 
 ### 11.4 Co-Pilot 扩展状态
 
-Co-Pilot 是多台终端抢控同一 Actor 槽位的可选扩展，当前状态为未来方向，暂缓实现，不属于 Core。多台设备绑定不同 Actor 不属于 Co-Pilot。同一 Actor 的多设备来源标识只允许在 Host 内部用于仲裁，不得进入线格式、游戏逻辑或观战帧。其现行草案见 [`../spec/in-copilot-ext.zh-CN.md`](../spec/in-copilot-ext.zh-CN.md)。
+Co-Pilot 是多台终端抢控同一 Actor 槽位的可选扩展，当前状态为未来方向，暂缓实现，不属于 Core。多台设备绑定不同 Actor 不属于 Co-Pilot。同一 Actor 的多设备来源标识只允许在 Host 内部用于仲裁，不得进入线格式、游戏逻辑或观战帧。其早期草案归档于 `v1` 分支的 `spec/in-copilot-ext.zh-CN.md`，决策背景见 [`../docs/adr/0002-slim-in-core-and-extract-copilot.md`](../docs/adr/0002-slim-in-core-and-extract-copilot.md)。
 
 重新启动 Co-Pilot 设计前，必须先解决下列已知问题：
 

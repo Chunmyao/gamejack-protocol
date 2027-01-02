@@ -6,7 +6,7 @@ English | [简体中文](README.zh-CN.md)
 > **Naming & Non-Affiliation**: This project (`gamejack-protocol`) is a **non-visual, semantic-native game peripheral protocol**. It is **not affiliated** with the GameJack disc-imaging software by Engelmann Software.
 
 > [!NOTE]
-> **Branch Status**: `main` carries the current **GameJack** protocol draft (wire version `"2"`, UX/Host/AX split architecture, reference Python SDK, auto-discovery, and `examples/2048_v2/`). The frozen **v1.0** compatibility layer remains preserved under `spec/` / `examples/2048/` and on branch `v1` for legacy v1 mods.
+> **Branch Status**: `main` carries the current **GameJack** protocol (wire version `"2"`, UX/Host/AX split architecture, reference Python SDK, auto-discovery, black-box conformance checker `gj check` / `gj list`, and `examples/2048_v2/`). Legacy v1.0 specs, examples, and tests have been removed from `main` and remain archived on branch `v1` (with v1 SDK compatibility modules under `sdk/python/` scheduled for removal next).
 
 **GameJack (GJ)** is a **non-visual, semantic-native peripheral protocol** designed with a clean **UX / Host / AX** three-layer architecture serving **AI Agents, accessibility screen readers, and automated terminals**:
 
@@ -36,7 +36,8 @@ gamejack-protocol/
 │   │   ├── params.py               # Restricted JSON Schema parameter validator
 │   │   ├── agent_backend.py        # Loopback WS AgentBackend & ThreadedAgentBackend
 │   │   ├── client.py               # Async GameJackV2Client (`act`/`signal`/`goal`)
-│   │   └── discovery.py            # Local secret-free instance auto-discovery
+│   │   ├── discovery.py            # Local secret-free instance auto-discovery
+│   │   └── check.py                # Black-box protocol conformance checker
 │   └── *.py                        # (v1.0 legacy) adapter, server, client, check, mcp, cli
 ├── conformance/
 │   ├── test_v2_schema.py           # Official JSON Schema fixture validation
@@ -44,20 +45,16 @@ gamejack-protocol/
 │   ├── test_v2_out.py              # Out pipeline & haptic bypass tests
 │   ├── test_v2_session.py          # Live WS handshake, reconnect, origin & modes tests
 │   ├── test_v2_discovery.py        # Auto-discovery & client goal wire-shape tests
-│   └── test_{schema,core,in_processor}.py  # (v1.0 legacy) conformance tests
+│   └── test_v2_check.py            # Black-box checker & `gj` CLI tests
 ├── examples/
-│   ├── 2048_v2/                    # Complete reference game (gui/headless/watch/assist)
-│   │   ├── board_2048.py           # AX-compliant 2048 engine & GameSettings
-│   │   ├── dualsense_backend.py    # SDL2 GameController UX backend + haptics
-│   │   ├── play_dualsense.py       # Single-exe runner with live mode switching
-│   │   ├── demo_bot.py             # Minimal WebSocket demo bot
-│   │   ├── ai_console.{py,html}    # Standalone AI console (semantic view + LLM driver)
-│   │   └── start_*.bat             # Windows quick-launchers
-│   ├── 2048/                       # (v1.0 legacy) 2048 web example
-│   ├── undercover/                 # (v1.0 legacy) Who is the Undercover example
-│   ├── guess.py                    # (v1.0 legacy) minimal single-player example
-│   └── mini_poker.py               # (v1.0 legacy) minimal 2-player example
-└── spec/                           # (v1.0 legacy) frozen v1.0 specs & schema
+│   └── 2048_v2/                    # Complete reference game (gui/headless/watch/assist)
+│       ├── board_2048.py           # AX-compliant 2048 engine & GameSettings
+│       ├── dualsense_backend.py    # SDL2 GameController UX backend + haptics
+│       ├── play_dualsense.py       # Single-exe runner with live mode switching
+│       ├── demo_bot.py             # Minimal WebSocket demo bot
+│       ├── ai_console.{py,html}    # Standalone AI console (semantic view + LLM driver)
+│       └── start_*.bat             # Windows quick-launchers
+└── docs/adr/                       # Architecture decision records
 ```
 
 ---
@@ -69,7 +66,7 @@ gamejack-protocol/
 python -m pip install -e "./sdk/python[dev]"
 
 # Run conformance suite
-python -m unittest conformance/test_v2_schema.py conformance/test_v2_in.py conformance/test_v2_out.py conformance/test_v2_session.py conformance/test_v2_discovery.py -v
+python -m unittest conformance/test_v2_schema.py conformance/test_v2_in.py conformance/test_v2_out.py conformance/test_v2_session.py conformance/test_v2_discovery.py conformance/test_v2_check.py -v
 
 # Run 2048 engine & standalone AI console self-tests
 python examples/2048_v2/board_2048.py
@@ -79,17 +76,13 @@ python examples/2048_v2/ai_console.py --self-test
 python examples/2048_v2/play_dualsense.py --mode headless --port 8765
 python examples/2048_v2/demo_bot.py --uri ws://127.0.0.1:8765 --steps 30 --restart-on-over
 
+# Discover running local instances & run black-box conformance check
+gj list
+gj check ws://127.0.0.1:8765
+
 # (Optional) Install pygame-ce for windowed GUI / DualSense watch & assist modes
 python -m pip install pygame-ce
 python examples/2048_v2/play_dualsense.py --mode gui
-```
-
-### Legacy v1.0 Checks
-
-```bash
-python conformance/test_schema.py
-python conformance/test_core.py
-python conformance/test_in_processor.py
 ```
 
 ---
