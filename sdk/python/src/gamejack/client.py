@@ -232,6 +232,8 @@ class GameJackClient:
             self.tokens = {a["actor"]: a["token"] for a in self.actors}
             self.current_seq = {a["actor"]: int(a["current_seq"]) for a in self.actors}
             self.last_frame = {}
+        else:
+            await self.close()
         return reply
 
     def get_action_defs(self, actor: str | None = None) -> dict[str, dict[str, Any]]:

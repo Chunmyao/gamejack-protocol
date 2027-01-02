@@ -1164,6 +1164,9 @@ class ProtocolUpgradeAuditRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(validate_params_value({"enum": [big_a]}, big_b)[0])
         self.assertFalse(validate_params_value({"type": "integer", "minimum": big_b}, big_a)[0])
         self.assertTrue(validate_params_value({"const": 1.0}, 1)[0])
+        # Oversized integers (>10**308) MUST NOT bypass integer min/max checks
+        self.assertFalse(validate_params_value({"type": "integer", "minimum": 0, "maximum": 10}, 10**309)[0])
+        self.assertFalse(validate_params_value({"type": "integer", "minimum": 0, "maximum": 10}, -(10**309))[0])
 
         # P2-7: single-actor reconnect syncs client.action_defs from joined.actors[0].action_defs
         host.register_actions(_street_actions())
@@ -1331,6 +1334,7 @@ class ProtocolUpgradeAuditRegressionTests(unittest.IsolatedAsyncioTestCase):
                 spec_err = _validate(await spec.connect(role="spectator"))
                 self.assertEqual(spec_err["type"], "error")
                 self.assertEqual(spec_err["code"], "room_full")
+                self.assertIsNone(spec._ws)
 
                 # Thought rejected with extension_disabled warn
                 await c.thought("hello")
@@ -1442,12 +1446,21 @@ class ProtocolUpgradeAuditRegressionTests(unittest.IsolatedAsyncioTestCase):
         flushed = out.flush(now_ms=2500)
         self.assertLessEqual(len(flushed), 10)
 
-        # 3. send_records isolates NaN error and closes timed-out socket without blocking peers
+        # 3. send_records isolates NaN error and closes/aborts timed-out socket without blocking peers
+        class _FakeTransport:
+            def __init__(self) -> None:
+                self.aborted = False
+
+            def abort(self) -> None:
+                self.aborted = True
+
         class _FakeWs:
-            def __init__(self, *, timeout: bool = False) -> None:
+            def __init__(self, *, timeout: bool = False, close_timeout: bool = False) -> None:
                 self.sent: list[str] = []
                 self.closed = False
                 self._timeout = timeout
+                self._close_timeout = close_timeout
+                self.transport = _FakeTransport()
 
             async def send(self, payload: str) -> None:
                 if self._timeout:
@@ -1456,25 +1469,32 @@ class ProtocolUpgradeAuditRegressionTests(unittest.IsolatedAsyncioTestCase):
 
             async def close(self, code: int = 1000, reason: str = "") -> None:
                 _ = (code, reason)
+                if self._close_timeout:
+                    raise asyncio.TimeoutError("close stalled")
                 self.closed = True
 
         backend = AgentBackend(host, game_name="send-iso", port=0, register_instance=False)
         ws_ok = _FakeWs()
         ws_slow = _FakeWs(timeout=True)
+        ws_wedged = _FakeWs(timeout=True, close_timeout=True)
         backend._conns["ok"] = _ConnState(conn_id="ok", ws=ws_ok)  # type: ignore[arg-type]
         backend._conns["slow"] = _ConnState(conn_id="slow", ws=ws_slow)  # type: ignore[arg-type]
+        backend._conns["wedged"] = _ConnState(conn_id="wedged", ws=ws_wedged)  # type: ignore[arg-type]
 
         sent = await backend.send_records(
             [
                 OutboundRecord(conn_id="ok", message={"type": "frame", "bad": float("nan")}),
                 OutboundRecord(conn_id="slow", message={"type": "error", "code": "malformed"}),
+                OutboundRecord(conn_id="wedged", message={"type": "error", "code": "malformed"}),
                 OutboundRecord(conn_id="ok", message={"type": "error", "code": "malformed"}),
             ]
         )
         self.assertEqual(sent, 1)
         self.assertEqual(len(ws_ok.sent), 1)
         self.assertTrue(ws_slow.closed)
+        self.assertTrue(ws_wedged.transport.aborted)
         self.assertNotIn("slow", backend._conns)
+        self.assertNotIn("wedged", backend._conns)
 
 
 if __name__ == "__main__":

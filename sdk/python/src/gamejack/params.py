@@ -55,7 +55,7 @@ def _is_number(val: Any) -> bool:
 
 
 def _is_integer(val: Any) -> bool:
-    return isinstance(val, int) and not isinstance(val, bool)
+    return isinstance(val, int) and not isinstance(val, bool) and abs(val) <= 10**308
 
 
 def _json_equal(a: Any, b: Any) -> bool:

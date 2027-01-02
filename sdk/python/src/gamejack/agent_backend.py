@@ -300,7 +300,12 @@ class AgentBackend:
                 try:
                     await asyncio.wait_for(conn.ws.close(code=1011, reason="send timeout"), timeout=1.0)
                 except Exception:
-                    pass
+                    transport = getattr(conn.ws, "transport", None)
+                    if transport is not None:
+                        try:
+                            transport.abort()
+                        except Exception:
+                            pass
             except (ConnectionClosed, OSError, TypeError, ValueError):
                 pass
         return sent
