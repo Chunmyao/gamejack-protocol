@@ -11,8 +11,8 @@ GameJack 的核心形态是**“嵌入式 Host（插座）+ 可插拔 Backend（
 | **`GJ API`** | 面向游戏代码的“插座正面” | `gj-api.zh-CN.md`（合并 `In` / `Out`） | 游戏主循环唯一调用的接口，含门控、输入读取、状态输出与基础震动 |
 | **`GameJack Host`** | 嵌在游戏进程里的运行时实体 | `libgj` / `gamejack-host` | 维护 Actor 槽位、FIFO 队列、暴露门控、参数校验与信号归零 |
 | **`Backend`** | 挂在 Host 背面的“插头” | `backend-agent`、`backend-gamepad`、`backend-siapi` | 负责把特定输入源翻译成统一动作语义，并消费对应通道的输出 |
-| **`GJ AX Protocol`** | 网络线协议规范 | `protocol.zh-CN.md` | 仅约束 `Agent Backend` 对外的 WebSocket + JSON 线格式 |
-| **`gj-mcp`** | 面向大模型的客户端桥接 | 独立客户端 / MCP Server | 走 `GJ AX Protocol` 连接 Host，把动作与帧包装为 LLM 工具 |
+| **`GameJack Protocol`** | 网络线协议规范 | `protocol.zh-CN.md` | 仅约束 `Agent Backend` 对外的 WebSocket + JSON 线格式 |
+| **`gj-mcp`** | 面向大模型的客户端桥接 | 独立客户端 / MCP Server | 走 `GameJack Protocol` 连接 Host，把动作与帧包装为 LLM 工具 |
 
 > **命名避坑**：`Actor`、`Slot`、`Channel`、`Target` 均已在 `GLOSSARY.md` 中有协议含义；`Client` 专指网络客户端（如 `gj-mcp`），`Plugin` 留给 Unity/UE 等引擎插件。后端驱动统一称为 **`Backend`**。
 
@@ -24,7 +24,7 @@ GameJack 的核心形态是**“嵌入式 Host（插座）+ 可插拔 Backend（
 |---|---|---|---|
 | **UX 映射与前端 UI** | 人类玩家（键鼠、Xbox、DualSense、无障碍设备） | 图形 HUD、快捷栏/轮盘、手柄 `Action Set` / `Action Layer`、修饰键、Hold/Toggle 偏好、死区、游戏内改键与按键图标（`Origin`） | 不进入线协议，不进入 `action_defs`，不干预 Agent |
 | **Host 控制与规则层** | **人机共用**（`GJ API` + `GameJack Host`） | Actor 槽位绑定、`SetExposed` 门控、参数与合法性校验、`state` 信号归零、FIFO 逻辑帧消费、统一游戏命令执行 | 不管物理键位映射，不管图形 UI 或 LLM Prompt 包装 |
-| **AX 语义层** | AI Agent（`GJ AX Protocol` + `gj-mcp`） | `frame.state` 结构化语义帧、细粒度 `exposed`、带参 `act` / `goal`、`ack` 恢复载荷、`state.untrusted` 隔离、基于 `act + exposed` 的模态前置展开 | 不感知物理设备实例，不模拟修饰键或光标挪动 |
+| **AX 语义层** | AI Agent（`GameJack Protocol` + `gj-mcp`） | `frame.state` 结构化语义帧、细粒度 `exposed`、带参 `act` / `goal`、`ack` 恢复载荷、`state.untrusted` 隔离、基于 `act + exposed` 的模态前置展开 | 不感知物理设备实例，不模拟修饰键或光标挪动 |
 
 按此分层，同一款游戏可以天然为键鼠、Xbox 手柄、DualSense 手柄和 Agent 提供完全不同的前端界面，而底层只需维护一套游戏规则与合法性裁决。
 
@@ -43,7 +43,7 @@ GameJack 的核心形态是**“嵌入式 Host（插座）+ 可插拔 Backend（
 
 v1 聚焦**最小可运行闭环**，不追求一次性包办重型外设生态：
 
-- **必做核心**：`GameJack Host` + `GJ API` + `Agent Backend`（完整支持 `GJ AX Protocol` v2 与 `gj-mcp`）。
+- **必做核心**：`GameJack Host` + `GJ API` + `Agent Backend`（完整支持 `GameJack Protocol` v2 与 `gj-mcp`）。
 - **可选轻量手柄**：通用双摇杆/线性扳机/基础双马达震动（如基于 SDL3 / gilrs 的 `Gamepad Backend`）。
 - **延后预留**：`SIAPI Backend`、DualSense 自适应扳机曲线、复杂手势等作为独立 `Backend` 插件在后续演进，不在 v1 阻塞核心交付。
 
