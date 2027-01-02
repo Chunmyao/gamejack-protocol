@@ -1,0 +1,987 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "protocol.schema.json",
+  "title": "GameJack Protocol v2",
+  "description": "Machine-readable message definitions for the GameJack protocol specification. Unknown fields are ignored per specification section 2.5, so additionalProperties is true throughout, except joined.current_seq which must not appear (current_seq is per-actor). State-dependent rules are defined in the specification text and are not encoded here.",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "v"
+      ],
+      "properties": {
+        "type": {
+          "const": "join"
+        },
+        "v": {
+          "const": "2"
+        },
+        "client_info": {
+          "type": "object",
+          "required": [
+            "name",
+            "version"
+          ],
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": true
+        },
+        "token": {
+          "type": "string"
+        },
+        "tokens": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "extensions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": true,
+      "allOf": [
+        {
+          "not": {
+            "required": [
+              "token",
+              "tokens"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "token",
+              "count"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "tokens",
+              "count"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "v",
+        "session_id",
+        "game",
+        "actors",
+        "action_defs",
+        "capabilities",
+        "limits"
+      ],
+      "properties": {
+        "type": {
+          "const": "joined"
+        },
+        "v": {
+          "const": "2"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "game": {
+          "type": "object",
+          "required": [
+            "name",
+            "version"
+          ],
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": true
+        },
+        "actors": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "actor",
+              "current_seq",
+              "token",
+              "exposed",
+              "goals",
+              "finished_goals"
+            ],
+            "properties": {
+              "actor": {
+                "type": "string"
+              },
+              "token": {
+                "type": "string",
+                "pattern": "^tok_[0-9a-fA-F]{32,}$"
+              },
+              "exposed": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "actions"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_]*$"
+                  },
+                  "actions": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "deadline_ms": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                },
+                "additionalProperties": true
+              },
+              "goals": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "goal_id",
+                    "action",
+                    "status"
+                  ],
+                  "properties": {
+                    "goal_id": {
+                      "type": "string"
+                    },
+                    "action": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "const": "running"
+                    },
+                    "progress": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              },
+              "finished_goals": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "goal_id",
+                    "action",
+                    "status"
+                  ],
+                  "properties": {
+                    "goal_id": {
+                      "type": "string"
+                    },
+                    "action": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "enum": [
+                        "succeeded",
+                        "failed",
+                        "cancelled"
+                      ]
+                    },
+                    "reason": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9_]*$"
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              },
+              "current_seq": {
+                "type": "integer"
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "action_defs": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "kind",
+              "description"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "act",
+                  "signal",
+                  "goal"
+                ]
+              },
+              "description": {
+                "type": "string",
+                "minLength": 1
+              },
+              "params": {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "const": "object"
+                  }
+                },
+                "additionalProperties": true
+              },
+              "destructive": {
+                "type": "boolean"
+              },
+              "mode": {
+                "enum": [
+                  "state",
+                  "delta"
+                ]
+              },
+              "default": {},
+              "max_ttl_ms": {
+                "type": "integer"
+              },
+              "strict_seq": {
+                "type": "boolean"
+              },
+              "value_type": {
+                "enum": [
+                  "number",
+                  "bool",
+                  "vec2",
+                  "vec3"
+                ]
+              }
+            },
+            "additionalProperties": true,
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "kind": {
+                      "const": "signal"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "mode"
+                  ],
+                  "not": {
+                    "required": [
+                      "params"
+                    ]
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "mode": {
+                      "const": "state"
+                    }
+                  },
+                  "required": [
+                    "mode"
+                  ]
+                },
+                "then": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "default"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "value_type"
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "act",
+                        "goal"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "params"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "capabilities": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          }
+        },
+        "limits": {
+          "type": "object",
+          "required": [
+            "max_message_size",
+            "max_actors_per_join"
+          ],
+          "properties": {
+            "max_message_size": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "max_actors_per_join": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true,
+      "allOf": [
+        {
+          "not": {
+            "required": [
+              "current_seq"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "sync"
+        },
+        "actor": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "leave"
+        },
+        "actor": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "code"
+      ],
+      "properties": {
+        "type": {
+          "const": "error"
+        },
+        "code": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "message": {
+          "type": "string"
+        },
+        "token_index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "retry_after_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "current_seq": {
+          "type": "integer"
+        },
+        "exposed_name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "param_path": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": true
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "action",
+        "params"
+      ],
+      "properties": {
+        "type": {
+          "const": "act"
+        },
+        "id": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        },
+        "actor": {
+          "type": "string"
+        },
+        "params": {
+          "type": "object"
+        },
+        "state_seq": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": true
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "action"
+      ],
+      "properties": {
+        "type": {
+          "const": "signal"
+        },
+        "action": {
+          "type": "string"
+        },
+        "actor": {
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "number"
+              }
+            }
+          ]
+        },
+        "ttl_ms": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": true
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "goal_id",
+        "action",
+        "params"
+      ],
+      "properties": {
+        "type": {
+          "const": "goal.start"
+        },
+        "id": {
+          "type": "string"
+        },
+        "goal_id": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        },
+        "actor": {
+          "type": "string"
+        },
+        "params": {
+          "type": "object"
+        },
+        "state_seq": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": true
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "goal_id"
+      ],
+      "properties": {
+        "type": {
+          "const": "goal.cancel"
+        },
+        "id": {
+          "type": "string"
+        },
+        "goal_id": {
+          "type": "string"
+        },
+        "actor": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "actor",
+        "seq",
+        "exposed",
+        "state"
+      ],
+      "properties": {
+        "type": {
+          "const": "frame"
+        },
+        "actor": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "exposed": {
+          "type": "object",
+          "required": [
+            "name",
+            "actions"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*$"
+            },
+            "actions": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "deadline_ms": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": true
+        },
+        "state": {
+          "type": "object"
+        },
+        "goals": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "goal_id",
+              "action",
+              "status"
+            ],
+            "properties": {
+              "goal_id": {
+                "type": "string"
+              },
+              "action": {
+                "type": "string"
+              },
+              "status": {
+                "const": "running"
+              },
+              "progress": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "actor",
+        "id",
+        "ok"
+      ],
+      "properties": {
+        "type": {
+          "const": "ack"
+        },
+        "actor": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "code": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "goal_id": {
+          "type": "string"
+        },
+        "goal_status": {
+          "enum": [
+            "running",
+            "succeeded",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "current_seq": {
+          "type": "integer"
+        },
+        "exposed_name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "param_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "ok": {
+                "const": false
+              }
+            },
+            "required": [
+              "ok"
+            ]
+          },
+          "then": {
+            "required": [
+              "code"
+            ],
+            "not": {
+              "required": [
+                "goal_status"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "noop"
+              }
+            },
+            "required": [
+              "code"
+            ]
+          },
+          "then": {
+            "not": {
+              "required": [
+                "goal_status"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "seq_stale"
+              }
+            },
+            "required": [
+              "code"
+            ]
+          },
+          "then": {
+            "required": [
+              "current_seq"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "not_controllable"
+              }
+            },
+            "required": [
+              "code"
+            ]
+          },
+          "then": {
+            "required": [
+              "exposed_name",
+              "actions"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "invalid_params"
+              }
+            },
+            "required": [
+              "code"
+            ]
+          },
+          "then": {
+            "required": [
+              "param_path"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "actor",
+        "goal_id",
+        "status"
+      ],
+      "properties": {
+        "type": {
+          "const": "goal_event"
+        },
+        "actor": {
+          "type": "string"
+        },
+        "goal_id": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "running",
+            "succeeded",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "progress": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "additionalProperties": true
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "actor",
+        "action",
+        "code",
+        "count"
+      ],
+      "properties": {
+        "type": {
+          "const": "warn"
+        },
+        "actor": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "exposed_name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "param_path": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": true,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "not_controllable"
+              }
+            },
+            "required": [
+              "code"
+            ]
+          },
+          "then": {
+            "required": [
+              "exposed_name",
+              "actions"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "invalid_params"
+              }
+            },
+            "required": [
+              "code"
+            ]
+          },
+          "then": {
+            "required": [
+              "param_path"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "channel",
+        "owner_actor",
+        "priority"
+      ],
+      "properties": {
+        "type": {
+          "const": "slot"
+        },
+        "channel": {
+          "type": "string"
+        },
+        "owner_actor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "priority": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": true
+    }
+  ]
+}

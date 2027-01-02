@@ -10,11 +10,19 @@ import jsonschema
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_PATH = REPO_ROOT / "v2" / "schema" / "protocol.schema.json"
+SDK_SCHEMA_PATH = REPO_ROOT / "sdk" / "python" / "src" / "gamejack" / "schemas" / "protocol.schema.json"
 CONFORMANCE_DIR = REPO_ROOT / "v2" / "conformance"
 V2_SCHEMA = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
 
 
 class TestV2OfficialSchemaFixtures(unittest.TestCase):
+    def test_sdk_bundled_v2_schema_matches_spec(self) -> None:
+        self.assertTrue(SDK_SCHEMA_PATH.is_file(), f"Missing bundled SDK schema: {SDK_SCHEMA_PATH}")
+        self.assertEqual(
+            SDK_SCHEMA_PATH.read_text(encoding="utf-8"),
+            SCHEMA_PATH.read_text(encoding="utf-8"),
+        )
+
     def test_all_valid_fixtures_pass_schema(self) -> None:
         valid_dir = CONFORMANCE_DIR / "valid"
         files = sorted(valid_dir.glob("*.json"))

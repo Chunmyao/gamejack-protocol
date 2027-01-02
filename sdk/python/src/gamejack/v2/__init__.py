@@ -1,6 +1,7 @@
 """GameJack v2 reference implementation (In/Out host, AgentBackend, Client)."""
 
 from .agent_backend import AgentBackend, PROTOCOL_MAJOR_V2, ThreadedAgentBackend, loads_strict
+from .check import probe_protocol_version, run_v2_conformance, validate_v2_frame
 from .client import GameJackV2Client
 from .discovery import (
     default_registry_dir,
@@ -50,10 +51,13 @@ __all__ = [
     "is_pid_alive",
     "list_live_instances",
     "loads_strict",
+    "probe_protocol_version",
     "register_instance",
+    "run_v2_conformance",
     "unregister_instance",
     "validate_exposed_name",
     "validate_params_schema_def",
     "validate_params_value",
     "validate_player_state",
+    "validate_v2_frame",
 ]
